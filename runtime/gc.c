@@ -73,6 +73,7 @@ void lite_gc_collect(void) {
         const LiteLayout *layout = b->layout;
         for (uint64_t i = 0; i < layout->string_count; ++i)
             lite_release(field(b, layout->strings[i]));
+        if (layout->finalize) layout->finalize(b + 1);
         *link = b->next;
 #ifndef LITE_TEST
         heap_bytes -= sizeof(Block) + layout->size;

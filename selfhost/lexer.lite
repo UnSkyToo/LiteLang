@@ -1,0 +1,205 @@
+import std.io;
+import scanner;
+
+enum RunError {
+    Input(io.InputError),
+    Lexical(scanner.Diagnostic),
+    Output(io.OutputError)
+}
+
+string EncodeEvent(string kind, scanner.Span at) {
+    return $"{{\"kind\":\"{kind}\",\"start\":{at.Start},\"end\":{at.End}}}";
+}
+
+string EncodeLiteral(string kind, scanner.Span at, int value) {
+    return $"{{\"kind\":\"{kind}\",\"start\":{at.Start},\"end\":{at.End},\"value\":{value}}}";
+}
+
+string EncodeToken(scanner.Token token) {
+    let at = token.Location;
+    return match (token.Kind) {
+        scanner.TokenKind.Word => EncodeEvent("Word", at),
+        scanner.TokenKind.Digits => EncodeEvent("Digits", at),
+        scanner.TokenKind.Symbol => EncodeEvent("Symbol", at),
+        scanner.TokenKind.ByteLiteral(b) => EncodeLiteral("ByteLiteral", at, b),
+        scanner.TokenKind.CharLiteral(ch) => EncodeLiteral("CharLiteral", at, ch.ToInt()),
+        scanner.TokenKind.StringStart => EncodeEvent("StringStart", at),
+        scanner.TokenKind.InterpolatedStart => EncodeEvent("InterpolatedStart", at)
+    };
+}
+
+bool StartsString(scanner.TokenKind kind) {
+    match (kind) {
+        scanner.TokenKind.Word => { return false; }
+        scanner.TokenKind.Digits => { return false; }
+        scanner.TokenKind.Symbol => { return false; }
+        scanner.TokenKind.ByteLiteral(_) => { return false; }
+        scanner.TokenKind.CharLiteral(_) => { return false; }
+        scanner.TokenKind.StringStart => { return true; }
+        scanner.TokenKind.InterpolatedStart => { return true; }
+    }
+}
+
+bool NeedsEscape(byte b) {
+    return b < 32 || b == b'"' || b == b'\\';
+}
+
+void AppendJsonChar(mut StringBuilder builder, char ch) {
+    let value = ch.ToInt();
+    if (value < 32) {
+        let hex = "0123456789abcdef";
+        builder.Append("\\u00");
+        builder.AppendChar(hex.CharAtByte(value / 16));
+        builder.AppendChar(hex.CharAtByte(value % 16));
+        return;
+    }
+    if (ch == '"' || ch == '\\') { builder.AppendChar('\\'); }
+    builder.AppendChar(ch);
+}
+
+// Write unescaped values directly. Bound the extra storage even when every
+// input byte expands to six JSON bytes, and never split a UTF-8 scalar.
+void WriteJsonValue(string value) throws io.OutputError {
+    var pos = 0;
+    while (pos < value.ByteLength && !NeedsEscape(value.ByteAt(pos))) {
+        pos += 1;
+    }
+    if (pos == value.ByteLength) {
+        io.Write(value)?;
+        return;
+    }
+    pos = 0;
+    while (pos < value.ByteLength) {
+        let limit = pos + 16384;
+        var builder = StringBuilder();
+        while (pos < limit && pos < value.ByteLength) {
+            let ch = value.CharAtByte(pos);
+            AppendJsonChar(mut builder, ch);
+            pos += ch.Utf8Length;
+        }
+        io.Write(string.From(move builder))?;
+    }
+}
+
+void WriteText(scanner.Span at, string value) throws io.OutputError {
+    io.Write($"{{\"kind\":\"Text\",\"start\":{at.Start},\"end\":{at.End},\"value\":\"")?;
+    WriteJsonValue(value)?;
+    io.WriteLine("\"}")?;
+}
+
+void EmitTokenAndParts(string source, mut scanner.Cursor cursor, scanner.Token token,
+                       int depth) throws RunError {
+    let hasBody = StartsString(token.Kind);
+    if (hasBody && depth == 64) {
+        throw RunError.Lexical(scanner.Diagnostic("E0006", token.Location, "字符串嵌套超过 64 层"));
+    }
+    io.WriteLine(EncodeToken(token))?(RunError.Output);
+    if (!hasBody) { return; }
+
+    while (true) {
+        // Release the decoded text before descending into the next hole.
+        let hole = {
+            let part = scanner.NextStringPart(source, mut cursor, token)?(RunError.Lexical);
+            if (part.Location.Start != part.Location.End) {
+                WriteText(part.Location, part.Value)?(RunError.Output);
+            }
+            if (part.End == scanner.PartEnd.Quote) {
+                io.WriteLine(EncodeEvent("StringEnd", part.Delimiter))?(RunError.Output);
+                return;
+            }
+            io.WriteLine(EncodeEvent("HoleStart", part.Delimiter))?(RunError.Output);
+            yield part.Delimiter;
+        };
+        ScanCode(source, mut cursor, depth + 1, hole)?;
+    }
+}
+
+// Depth zero scans the file. Each recursive call consumes exactly one hole,
+// including its closing brace. Only code tokens can change the brace count.
+void ScanCode(string source, mut scanner.Cursor cursor, int depth, scanner.Span hole) throws RunError {
+    var braces = 0;
+    while (true) {
+        match (scanner.Next(source, mut cursor)?(RunError.Lexical)) {
+            scanner.LexStep.Found(token) => {
+                if (depth > 0) {
+                    let spelling = source.ViewBytes(token.Location.Start, token.Location.End);
+                    if (spelling.Equals("{")) { braces += 1; }
+                    if (spelling.Equals("}")) {
+                        if (braces == 0) {
+                            io.WriteLine(EncodeEvent("HoleEnd", token.Location))?(RunError.Output);
+                            return;
+                        }
+                        braces -= 1;
+                    }
+                }
+                EmitTokenAndParts(source, mut cursor, token, depth)?;
+            }
+            scanner.LexStep.End(at) => {
+                if (depth > 0) {
+                    throw RunError.Lexical(scanner.Diagnostic("E0003", hole, "插值洞缺少右花括号"));
+                }
+                io.WriteLine(EncodeEvent("Eof", at))?(RunError.Output);
+                return;
+            }
+        }
+    }
+}
+
+void ScanAndEmit(string source) throws RunError {
+    var cursor = scanner.Cursor(0);
+    ScanCode(source, mut cursor, 0, scanner.Span(0, 0))?;
+}
+
+void RunLexer() throws RunError {
+    let source = io.ReadStdinUtf8()?(RunError.Input);
+    ScanAndEmit(source)?;
+    io.FlushStdout()?(RunError.Output);
+}
+
+int ToolFailure(string message) {
+    return match (io.WriteErrorLine(message)) {
+        Ok => 2,
+        Err(_) => 2
+    };
+}
+
+int OutputFailure(io.OutputError error) {
+    return match (error) {
+        io.OutputError.Stdout(code) => ToolFailure($"stdout {code}"),
+        io.OutputError.Stderr(_) => 2
+    };
+}
+
+void WriteSourceError(string code, int start, int end) throws io.OutputError {
+    io.WriteLine($"{{\"kind\":\"Error\",\"code\":\"{code}\",\"start\":{start},\"end\":{end}}}")?;
+    io.FlushStdout()?;
+}
+
+int EmitSourceError(string code, int start, int end) {
+    return match (WriteSourceError(code, start, end)) {
+        Ok => 1,
+        Err(error) => OutputFailure(error)
+    };
+}
+
+int InputFailure(io.InputError error) {
+    return match (error) {
+        io.InputError.InvalidUtf8(at) => EmitSourceError("E0000", at.Start, at.End),
+        io.InputError.IoError(code) => {
+            if (code == -1) { yield ToolFailure("stdin -1, redirect a file or pipe to stdin"); }
+            yield ToolFailure($"stdin {code}");
+        },
+        io.InputError.TooLarge(limit) => ToolFailure($"input limit {limit}")
+    };
+}
+
+int Main() {
+    return match (RunLexer()) {
+        Ok => 0,
+        Err(error) => match (error) {
+            RunError.Input(reason) => InputFailure(reason),
+            RunError.Lexical(diag) => EmitSourceError(diag.Code, diag.Location.Start, diag.Location.End),
+            RunError.Output(reason) => OutputFailure(reason)
+        }
+    };
+}

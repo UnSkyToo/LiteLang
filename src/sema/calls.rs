@@ -9,6 +9,10 @@ impl Checker<'_, '_> {
         let value = match &callee.kind {
             ExprKind::Name(n) => match n.text.as_str() {
                 "print" => {
+                    self.facts
+                        .io
+                        .entry(self.function_name.clone())
+                        .or_insert_with(|| vec!["stdout".into()]);
                     self.arguments(span, args, [(Mode::Read, &Ty::String)]);
                     Value::new(Ty::Void)
                 }
@@ -27,7 +31,11 @@ impl Checker<'_, '_> {
                     if let Some(&f) = self.symbols.functions.get(name) {
                         self.user_call(span, name.to_owned(), f, args)
                     } else {
-                        self.error("E0103", n.span, format!("找不到函数或类型 {name}"));
+                        self.error(
+                            "E0103",
+                            n.span,
+                            format!("找不到函数或类型 {}", display_name(name)),
+                        );
                         Value::new(Ty::Error)
                     }
                 }
@@ -44,6 +52,30 @@ impl Checker<'_, '_> {
 
     fn method(&mut self, span: Span, base: &Expr, method: &Name, args: &[Arg]) -> Value {
         let name = method.text.as_str();
+        if let Some(en) = self.enum_base(base) {
+            return self.variant(en, method, Some(args), span);
+        }
+        if let ExprKind::Name(n) = &base.kind
+            && matches!(n.text.as_str(), "byte" | "char")
+        {
+            if name != "FromInt" {
+                self.error(
+                    "E0108",
+                    method.span,
+                    format!("{} 没有静态方法 {name}", n.text),
+                );
+                return Value::new(Ty::Error);
+            }
+            let (ty, error) = if n.text == "byte" {
+                (Ty::Byte, "ByteError")
+            } else {
+                (Ty::Char, "ScalarError")
+            };
+            self.arguments(span, args, [(Mode::Read, &Ty::Int)]);
+            self.facts.throws.insert(span, Ty::Named(error.into()));
+            self.call_sites.insert(span, method.span);
+            return Value::new(ty);
+        }
         if matches!(&base.kind, ExprKind::Name(n) if n.text == "string") {
             if name == "From" {
                 self.arguments(span, args, [(Mode::Move, &Ty::Builder)]);
@@ -54,14 +86,31 @@ impl Checker<'_, '_> {
         }
         let receiver = self.expr(base);
         match &receiver.ty {
-            Ty::String if name == "RuneCount" => {
+            Ty::Byte | Ty::Char if name == "ToInt" => {
                 self.arity(span, 0, args.len());
-                return Value::new(Ty::Int);
+                return Value {
+                    constant: receiver.constant,
+                    ..Value::new(Ty::Int)
+                };
             }
-            Ty::Builder if name == "Append" => {
+            Ty::String | Ty::View => return self.text_method(span, base, &receiver, method, args),
+            Ty::Builder if name == "ViewBytes" => {
+                self.error(
+                    "E0901",
+                    base.span,
+                    "不能借用构建器缓冲区，请先用 string.From(move ...) 取得字符串并绑定到 let",
+                );
+                return Value::new(Ty::Error);
+            }
+            Ty::Builder if matches!(name, "Append" | "AppendChar") => {
                 self.writable(base, &receiver, false);
                 self.borrow(base, true);
-                self.arguments(span, args, [(Mode::Read, &Ty::String)]);
+                let ty = if name == "AppendChar" {
+                    Ty::Char
+                } else {
+                    Ty::String
+                };
+                self.arguments(span, args, [(Mode::Read, &ty)]);
                 return Value::new(Ty::Void);
             }
             Ty::Shared(..) | Ty::Named(_) if receiver.shared_path => {
@@ -73,8 +122,9 @@ impl Checker<'_, '_> {
                 return Value::new(Ty::Error);
             }
             Ty::Named(owner) => {
-                let ty = self.symbols.types[owner.as_str()];
-                if let Some(f) = ty.methods.iter().find(|f| f.name.text == name) {
+                if let Some(ty) = self.symbols.types.get(owner.as_str())
+                    && let Some(f) = ty.methods.iter().find(|f| f.name.text == name)
+                {
                     if f.mutable {
                         self.writable(base, &receiver, false);
                     }
@@ -95,6 +145,10 @@ impl Checker<'_, '_> {
 
     fn user_call(&mut self, span: Span, name: String, f: &Function, args: &[Arg]) -> Value {
         self.arguments(span, args, f.params.iter().map(|p| (p.mode, &p.ty.ty)));
+        self.call_sites.insert(span, f.name.span);
+        if let Some(error) = &f.throws {
+            self.facts.throws.insert(span, error.ty.clone());
+        }
         self.flow.record(Op::Call(name, span));
         Value::new(f.ret.ty.clone())
     }
@@ -107,7 +161,11 @@ impl Checker<'_, '_> {
         shared: bool,
     ) -> Value {
         let Some(&ty) = self.symbols.types.get(name.text.as_str()) else {
-            self.error("E0103", name.span, format!("找不到类型 {}", name.text));
+            self.error(
+                "E0103",
+                name.span,
+                format!("找不到类型 {}", display_name(&name.text)),
+            );
             return Value::new(Ty::Error);
         };
         let result = if shared {
@@ -120,7 +178,10 @@ impl Checker<'_, '_> {
                 self.error(
                     "E0402",
                     name.span,
-                    format!("{} 含共享字段，必须用 shared 构造", name.text),
+                    format!(
+                        "{} 含共享字段，必须用 shared 构造",
+                        display_name(&name.text)
+                    ),
                 );
             }
             Ty::Named(name.text.clone())
@@ -146,7 +207,7 @@ impl Checker<'_, '_> {
         Value::new(result)
     }
 
-    fn arity(&mut self, span: Span, expected: usize, actual: usize) {
+    pub(super) fn arity(&mut self, span: Span, expected: usize, actual: usize) {
         if expected != actual {
             self.error(
                 "E0109",
@@ -156,7 +217,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn arguments<'p, P>(&mut self, span: Span, args: &[Arg], params: P)
+    pub(super) fn arguments<'p, P>(&mut self, span: Span, args: &[Arg], params: P)
     where
         P: IntoIterator<Item = (Mode, &'p Ty)>,
         P::IntoIter: ExactSizeIterator,
@@ -164,59 +225,71 @@ impl Checker<'_, '_> {
         let params = params.into_iter();
         self.arity(span, params.len(), args.len());
         for (arg, (mode, ty)) in args.iter().zip(params) {
-            let expr = &arg.expr;
-            let value = self.expr(expr);
+            self.argument(arg, mode, ty);
+        }
+    }
+    pub(super) fn argument(&mut self, arg: &Arg, mode: Mode, ty: &Ty) -> Value {
+        let expr = &arg.expr;
+        let value = self.expr(expr);
+        if mode == Mode::Mut && value.ty == Ty::Byte && ty == &Ty::Int {
+            self.errors
+                .push(mismatch("E0104", expr.span, ty, &value.ty).suggest(
+                    "exact_type",
+                    "可写借用必须使用原类型，不能把 byte 作为 mut int 传入",
+                ));
+        } else {
             self.expect(expr.span, ty, &value);
-            if mode != arg.mode {
-                let expected = match mode {
-                    Mode::Read => "普通实参，去掉 mut 或 move",
-                    Mode::Mut => "显式 mut 实参",
-                    Mode::Move => "显式 move 实参",
-                };
-                self.error("E0206", arg.span, format!("此处需要{expected}"));
-                continue;
-            }
-            if value.ty == Ty::Error {
-                continue;
-            }
-            match mode {
-                Mode::Read => self.borrow(expr, false),
-                Mode::Mut => {
-                    if value.shared_path {
-                        self.error("E0405", expr.span, "不能将共享路径作为 mut 实参");
-                    } else if !matches!(expr.kind, ExprKind::Name(_)) {
-                        self.error(
-                            "E0206",
-                            expr.span,
-                            "mut 实参必须是可写局部变量或可转借的参数",
-                        );
-                    } else {
-                        self.writable(expr, &value, true);
-                        self.borrow(expr, true);
-                    }
+        }
+        if mode != arg.mode {
+            let expected = match mode {
+                Mode::Read => "普通实参，去掉 mut 或 move",
+                Mode::Mut => "显式 mut 实参",
+                Mode::Move => "显式 move 实参",
+            };
+            self.error("E0206", arg.span, format!("此处需要{expected}"));
+            return value;
+        }
+        if value.ty == Ty::Error {
+            return value;
+        }
+        match mode {
+            Mode::Read => self.borrow(expr, false),
+            Mode::Mut => {
+                if value.shared_path {
+                    self.error("E0405", expr.span, "不能将共享路径作为 mut 实参");
+                } else if !matches!(expr.kind, ExprKind::Name(_)) {
+                    self.error(
+                        "E0206",
+                        expr.span,
+                        "mut 实参必须是可写局部变量或可转借的参数",
+                    );
+                } else {
+                    self.writable(expr, &value, true);
+                    self.borrow(expr, true);
                 }
-                Mode::Move => {
-                    if let ExprKind::Name(n) = &expr.kind
-                        && let Some(id) = self.index(n)
-                        && value.ty == Ty::Builder
-                        && self.locals[id].owned
-                    {
-                        // The owner is gone, not on loan. Future reads should
-                        // point directly to the transfer, even in this call.
-                        self.flow.record(Op::Move(self.locals[id].slot, n.span));
-                    } else {
-                        self.error(
-                            "E0203",
-                            expr.span,
-                            "只能移交整个独占构建器，借用参数不能移交",
-                        );
-                    }
+            }
+            Mode::Move => {
+                if let ExprKind::Name(n) = &expr.kind
+                    && let Some(id) = self.index(n)
+                    && value.ty == Ty::Builder
+                    && self.locals[id].owned
+                {
+                    // The owner is gone, not on loan. Future reads should
+                    // point directly to the transfer, even in this call.
+                    self.flow.record(Op::Move(self.locals[id].slot, n.span));
+                } else {
+                    self.error(
+                        "E0203",
+                        expr.span,
+                        "只能移交整个独占构建器，借用参数不能移交",
+                    );
                 }
             }
         }
+        value
     }
 
-    fn borrow(&mut self, expr: &Expr, write: bool) {
+    pub(super) fn borrow(&mut self, expr: &Expr, write: bool) {
         let Some(name) = root_name(expr) else { return };
         let Some(id) = self.index(name) else { return };
         if let Some(first) = self.loans.iter().find(|l| l.local == id) {

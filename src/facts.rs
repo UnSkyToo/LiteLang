@@ -7,6 +7,10 @@ pub struct Facts {
     /// Every expression with a value, including void calls, receivers, and lvalues.
     /// Excludes the syntactic callee itself and the static string in string.From.
     pub types: HashMap<Span, Ty>,
+    /// Separate error type keyed by the inner Call span. types stores its success type.
+    pub throws: HashMap<Span, Ty>,
+    /// Direct stream effects. Graph propagation is independent of GC.
+    pub io: BTreeMap<String, Vec<String>>,
     pub calls: BTreeMap<String, Vec<(String, Span)>>,
     /// Direct GC uses per function, e.g. ("shared Node", expr.span).
     pub shared: BTreeMap<String, Vec<(String, Span)>>,

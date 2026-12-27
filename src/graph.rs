@@ -1,6 +1,12 @@
 //! Whole-program dependencies, independent of optimization and branch folding.
-use crate::{ast::Span, diag::Diagnostic, facts::Facts};
+use crate::{
+    ast::{Span, display_name},
+    diag::Diagnostic,
+    facts::Facts,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
 
 #[derive(Debug)]
 pub struct Dependencies {
@@ -8,6 +14,7 @@ pub struct Dependencies {
     // One edge toward a nearest allocation. Each step strictly decreases the
     // distance, even if the call graph has mutually recursive functions.
     next: BTreeMap<String, Step>,
+    streams: BTreeMap<String, Vec<&'static str>>,
 }
 
 #[derive(Debug)]
@@ -19,8 +26,12 @@ pub struct Step {
 
 impl Dependencies {
     pub fn analyze(facts: &Facts) -> Self {
-        let mut reachable = BTreeSet::from([String::from("Main")]);
-        let mut pending = vec!["Main"];
+        Self::from_roots(facts, &["Main".into()])
+    }
+
+    pub fn from_roots(facts: &Facts, roots: &[String]) -> Self {
+        let mut reachable = BTreeSet::from_iter(roots.iter().cloned());
+        let mut pending: Vec<_> = roots.iter().collect();
         while let Some(function) = pending.pop() {
             for (callee, _) in facts.calls.get(function).into_iter().flatten() {
                 if reachable.insert(callee.clone()) {
@@ -67,7 +78,53 @@ impl Dependencies {
                 }
             }
         }
-        Self { reachable, next }
+
+        // Propagate each stream independently. A recursive group can reach
+        // several different sources, whereas GC needs only one witness.
+        let mut streams = BTreeMap::<String, Vec<_>>::new();
+        for stream in STREAMS {
+            let mut seen = BTreeSet::new();
+            for (function, direct) in &facts.io {
+                if direct.iter().any(|s| s == stream) {
+                    seen.insert(function.as_str());
+                    queue.push_back(function);
+                }
+            }
+            while let Some(callee) = queue.pop_front() {
+                streams.entry(callee.to_owned()).or_default().push(stream);
+                for &(parent, _) in callers.get(callee).into_iter().flatten() {
+                    if seen.insert(parent) {
+                        queue.push_back(parent);
+                    }
+                }
+            }
+        }
+        Self {
+            reachable,
+            next,
+            streams,
+        }
+    }
+
+    pub fn io(&self, function: &str) -> Vec<String> {
+        self.streams
+            .get(function)
+            .into_iter()
+            .flatten()
+            .map(|s| (*s).into())
+            .collect()
+    }
+
+    pub(crate) fn io_for(&self, roots: &[String]) -> Vec<&'static str> {
+        STREAMS
+            .into_iter()
+            .filter(|stream| {
+                roots
+                    .iter()
+                    .filter_map(|root| self.streams.get(root))
+                    .any(|list| list.contains(stream))
+            })
+            .collect()
     }
 
     pub fn requires_gc(&self, function: &str) -> bool {
@@ -89,10 +146,15 @@ impl Dependencies {
     }
 
     pub fn strict_error(&self, entry: Span) -> Option<Diagnostic> {
-        let path = self.path("Main");
+        self.strict_error_for("Main", entry)
+    }
+
+    pub fn strict_error_for(&self, root: &str, entry: Span) -> Option<Diagnostic> {
+        let path = self.path(root);
         let site = path.last()?;
-        let chain = std::iter::once("Main")
-            .chain(path.iter().map(|s| s.name.as_str()))
+        let root = display_name(root);
+        let chain = std::iter::once(root.clone())
+            .chain(path.iter().map(|s| display_name(&s.name)))
             .collect::<Vec<_>>()
             .join(" → ");
         let mut error = Diagnostic::new(
@@ -100,10 +162,13 @@ impl Dependencies {
             site.span,
             format!("--no-gc 禁止这条路径依赖追踪式 GC。{chain}"),
         )
-        .related(entry, "entry:Main");
-        error.gc_path = path.iter().map(|s| (s.name.clone(), s.span)).collect();
+        .related(entry, format!("entry:{root}"));
+        error.gc_path = path
+            .iter()
+            .map(|s| (display_name(&s.name), s.span))
+            .collect();
         for step in path.iter().filter(|s| !s.allocation) {
-            error = error.related(step.span, format!("call:{}", step.name));
+            error = error.related(step.span, format!("call:{}", display_name(&step.name)));
         }
         Some(error.suggest(
             "enable_gc",
@@ -137,5 +202,41 @@ mod tests {
         assert_eq!(d.primary.start, 5);
         assert!(d.message.contains("Main → A → B → C → shared Node"));
         assert_eq!(d.related.len(), 4);
+    }
+
+    #[test]
+    fn streams_cross_recursive_modules_without_leaking_between_roots() {
+        let mut facts = Facts::default();
+        let edge = |name: &str| (name.into(), Span::default());
+        facts.calls.insert("Log".into(), vec![edge("logs$Write")]);
+        facts.calls.insert(
+            "logs$Write".into(),
+            vec![edge("logs$Trace"), edge("logs$Trace")],
+        );
+        facts
+            .calls
+            .insert("logs$Trace".into(), vec![edge("logs$Write")]);
+        facts.io.insert("logs$Write".into(), vec!["stderr".into()]);
+        facts
+            .io
+            .insert("logs$Trace".into(), vec!["stdout".into(), "stdout".into()]);
+        facts.io.insert("Parser.Read".into(), vec!["stdin".into()]);
+        facts
+            .shared
+            .insert("Dead".into(), vec![edge("shared Node")]);
+        let roots = ["Log".into(), "Parser.Read".into()];
+        let deps = Dependencies::from_roots(&facts, &roots);
+        assert_eq!(deps.io_for(&roots), STREAMS);
+        for f in ["Log", "logs$Trace", "logs$Write"] {
+            assert_eq!(deps.io(f), ["stdout", "stderr"]);
+            assert!(!deps.requires_gc(f));
+        }
+        assert_eq!(deps.io("Parser.Read"), ["stdin"]);
+        assert!(deps.io("Dead").is_empty());
+        assert!(!deps.reachable.contains("Dead"));
+        assert!(deps.requires_gc("Dead"));
+        let empty = Dependencies::from_roots(&facts, &[]);
+        assert!(empty.reachable.is_empty());
+        assert!(empty.io_for(&[]).is_empty());
     }
 }

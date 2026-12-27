@@ -26,10 +26,18 @@ try {
         Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=amd64 -host_arch=amd64" | Out-Null
     }
     & "$root\runtime\tests\run.ps1"
+    $python = if ($env:LITE_PYTHON) { $env:LITE_PYTHON } else { "python" }
     if ($Release) {
-        Invoke-LiteCheck cargo @("build", "--locked", "--release")
-        $python = if ($env:LITE_PYTHON) { $env:LITE_PYTHON } else { "python" }
+        Invoke-LiteCheck cargo @("build", "--locked", "--release", "--bins")
+        Invoke-LiteCheck "$root\target\release\lite.exe" @("build", "selfhost/lexer.lite", "--no-gc")
         Invoke-LiteCheck $python @("-I", "$root\tools\release.py")
+    } else {
+        Invoke-LiteCheck cargo @("build", "--locked", "--bins")
+        $lite = "$root\target\debug\lite.exe"
+        Invoke-LiteCheck $lite @("build", "selfhost/lexer.lite", "--no-gc")
+        Invoke-LiteCheck $python @("-I", "$root\tools\conformance.py", "--lite", $lite,
+            "--lexer", "$root\selfhost\lexer.exe", "--reference", "$root\target\debug\lexer-reference.exe",
+            "--out", "$root\target\conformance.json")
     }
 } finally {
     Pop-Location

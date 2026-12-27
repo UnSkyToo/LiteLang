@@ -1,0 +1,25 @@
+type Label { string Text; }
+enum Payload { Empty, Text(Label), Count(int) }
+mutable type Node {
+    mut Payload Data;
+    mut Shared<Node>? Next;
+}
+
+pub void Allocate() {
+    var a = shared Node(Payload.Text(Label("old" + "!")), null);
+    let saved = a.Data;
+    a.Data = Payload.Count(77);
+    var b = shared Node(Payload.Empty, a);
+    b.Data = Payload.Text(Label("new" + "!"));
+    a.Next = b;
+    match (saved) {
+        Payload.Text(label) => { print(label.Text); }
+        Payload.Empty => { print("lost"); }
+        Payload.Count(_) => { print("wrong"); }
+    }
+    match (b.Data) {
+        Payload.Text(label) => { print(label.Text); }
+        Payload.Empty => { print("lost"); }
+        Payload.Count(_) => { print("wrong"); }
+    }
+}

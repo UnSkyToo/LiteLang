@@ -8,7 +8,10 @@ use crate::facts::Facts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod calls;
+mod control;
 mod expr;
+mod layout;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -25,7 +28,16 @@ declare ptr @lite_bool(i32)
 declare i32 @lite_equal(ptr, ptr)
 declare i32 @lite_bytes(ptr)
 declare i32 @lite_runes(ptr)
-declare void @lite_print(ptr)
+%View = type { ptr, i64 }
+declare void @lite_view(ptr, ptr)
+declare void @lite_view_range(ptr, ptr, i32, i32, i32, i32)
+declare ptr @lite_owned(ptr)
+declare i32 @lite_view_equal(ptr, ptr)
+declare i32 @lite_boundary(ptr, i32)
+declare i32 @lite_byte_at(ptr, i32, i32, i32)
+declare i32 @lite_char_at(ptr, i32, i32, i32)
+declare i32 @lite_utf8_length(i32)
+declare void @lite_append_char(ptr, i32)
 declare ptr @lite_builder()
 declare void @lite_append(ptr, ptr)
 declare ptr @lite_finish(ptr)
@@ -36,9 +48,18 @@ declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32)
 declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
 "#;
 
+const IO: &str = r#"
+declare void @lite_print(ptr)
+declare i32 @lite_io_read(ptr, ptr)
+declare i32 @lite_io_write(ptr, ptr)
+declare i32 @lite_io_flush(ptr)
+declare i32 @lite_io_error_line(ptr, ptr)
+declare i32 @lite_io_end(i32)
+"#;
+
 const GC: &str = r#"
 %Root = type { ptr, ptr }
-%Layout = type { i64, i64, ptr, i64, ptr }
+%Layout = type { i64, i64, ptr, i64, ptr, ptr }
 declare ptr @lite_gc_alloc(ptr)
 declare void @lite_gc_push(ptr, ptr)
 declare void @lite_gc_pop(ptr)
@@ -47,7 +68,9 @@ declare void @lite_gc_pop(ptr)
 fn llvm(ty: &Ty) -> String {
     match ty {
         Ty::Void => "void".into(),
-        Ty::Int => "i32".into(),
+        Ty::Int | Ty::Char => "i32".into(),
+        Ty::Byte => "i8".into(),
+        Ty::View => "%View".into(),
         Ty::Bool => "i1".into(),
         Ty::Named(name) => format!("%T.{name}"),
         Ty::String | Ty::Builder | Ty::Shared(..) | Ty::Null => "ptr".into(),
@@ -62,15 +85,77 @@ pub fn emit(
     source: &str,
     instrumented: bool,
 ) -> Result<String, String> {
+    let io = reachable
+        .iter()
+        .any(|key| facts.io.get(key).is_some_and(|streams| !streams.is_empty()));
+    generate(
+        program,
+        facts,
+        reachable,
+        vec![Lines::new(source)],
+        instrumented,
+        io,
+    )
+}
+
+pub fn emit_project(
+    program: &Program,
+    facts: &Facts,
+    reachable: &BTreeSet<String>,
+    sources: &crate::project::Sources,
+    instrumented: bool,
+    io: bool,
+) -> IrResult<String> {
+    let files = sources
+        .files
+        .iter()
+        .map(|file| Lines::new(&file.text))
+        .collect();
+    generate(program, facts, reachable, files, instrumented, io)
+}
+
+struct Lines<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            starts: std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+                .collect(),
+        }
+    }
+}
+
+fn generate(
+    program: &Program,
+    facts: &Facts,
+    reachable: &BTreeSet<String>,
+    files: Vec<Lines<'_>>,
+    instrumented: bool,
+    io: bool,
+) -> IrResult<String> {
     let gc = reachable
         .iter()
         .any(|key| facts.shared.get(key).is_some_and(|uses| !uses.is_empty()));
     let mut module = Module {
         facts,
-        source,
-        line_starts: std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        files,
+        enums: program
+            .enums
+            .iter()
+            .map(|e| (e.name.text.as_str(), e))
             .collect(),
+        functions: program
+            .functions
+            .iter()
+            .map(|f| (f.name.text.clone(), f))
+            .collect(),
+        shapes: BTreeMap::new(),
+        helpers: BTreeSet::new(),
         instrumented,
         gc,
         types: program
@@ -82,6 +167,9 @@ pub fn emit(
         layouts: BTreeSet::new(),
         globals: PRELUDE.to_owned(),
     };
+    if io {
+        module.globals.push_str(IO);
+    }
     if instrumented {
         module.globals.push_str("declare void @lite_report()\n");
     }
@@ -94,7 +182,13 @@ pub fn emit(
         module.globals.push_str(GC);
         writeln!(module.globals, "declare void @{collect}()").unwrap();
     }
+    module.define_layouts()?;
     for t in &program.types {
+        for f in &t.methods {
+            module
+                .functions
+                .insert(format!("{}.{}", t.name.text, f.name.text), f);
+        }
         let fields = t.fields.iter().map(|f| llvm(&f.ty.ty)).collect::<Vec<_>>();
         writeln!(
             module.globals,
@@ -106,7 +200,7 @@ pub fn emit(
     }
     let mut code = String::new();
     for f in &program.functions {
-        if reachable.contains(&f.name.text) {
+        if !f.external && reachable.contains(&f.name.text) {
             code.push_str(&Emitter::function(&mut module, f, None, &f.name.text)?);
         }
     }
@@ -123,22 +217,33 @@ pub fn emit(
             }
         }
     }
+    module.emit_helpers();
     code.push_str("\ndefine i32 @main() {\nentry:\n  %result = call i32 @F.Main()\n");
     if gc {
         writeln!(code, "  call void @{collect}()").unwrap();
     }
+    if io {
+        code.push_str("  %status = call i32 @lite_io_end(i32 %result)\n");
+    }
     if instrumented {
         code.push_str("  call void @lite_report()\n");
     }
-    code.push_str("  ret i32 %result\n}\n");
+    code.push_str(if io {
+        "  ret i32 %status\n}\n"
+    } else {
+        "  ret i32 %result\n}\n"
+    });
     module.globals.push_str(&code);
     Ok(module.globals)
 }
 
 struct Module<'a> {
     facts: &'a Facts,
-    source: &'a str,
-    line_starts: Vec<usize>,
+    files: Vec<Lines<'a>>,
+    enums: BTreeMap<&'a str, &'a EnumDecl>,
+    functions: BTreeMap<String, &'a Function>,
+    shapes: BTreeMap<String, layout::Shape>,
+    helpers: BTreeSet<(String, &'static str)>,
     instrumented: bool,
     gc: bool,
     types: BTreeMap<&'a str, &'a TypeDecl>,
@@ -163,17 +268,17 @@ impl Module<'_> {
         id
     }
 
-    // Use the very same index paths for RC operations and GC finalization.
-    fn paths(&self, name: &str, prefix: &str, strings: &mut Vec<String>, refs: &mut Vec<String>) {
-        for (i, field) in self.types[name].fields.iter().enumerate() {
-            let path = format!("{prefix}, i32 {i}");
-            match &field.ty.ty {
-                Ty::String => strings.push(path),
-                Ty::Shared(..) => refs.push(path),
-                Ty::Named(n) => self.paths(n, &path, strings, refs),
-                _ => {}
-            }
-        }
+    fn position(&self, span: Span) -> IrResult<(usize, usize)> {
+        let file = self
+            .files
+            .get(span.file)
+            .ok_or_else(|| format!("missing source {}", span.file))?;
+        let line = file.starts.partition_point(|&offset| offset <= span.start);
+        let prefix = file
+            .source
+            .get(file.starts[line - 1]..span.start)
+            .ok_or_else(|| format!("invalid source offset {}", span.start))?;
+        Ok((line, prefix.chars().count() + 1))
     }
 
     fn layout(&mut self, name: &str) -> IrResult<()> {
@@ -182,7 +287,20 @@ impl Module<'_> {
         }
         if self.layouts.insert(name.to_owned()) {
             let (mut strings, mut refs) = (vec![], vec![]);
-            self.paths(name, "", &mut strings, &mut refs);
+            let finalize = if self.shapes[name].dynamic {
+                // One generated function releases *all* string-bearing fields
+                // of this object. The fixed string vector must remain empty.
+                self.helpers.insert((name.into(), "release"));
+                format!("@release.{name}")
+            } else {
+                self.string_paths(name, "", &mut strings);
+                "null".into()
+            };
+            for (i, field) in self.types[name].fields.iter().enumerate() {
+                if matches!(field.ty.ty, Ty::Shared(..)) {
+                    refs.push(format!(", i32 {i}"));
+                }
+            }
             // Let LLVM's target layout determine all padding, even for nested
             // aggregates with a mix of i1, i32 and pointer fields.
             let mut desc = format!(
@@ -203,7 +321,7 @@ impl Module<'_> {
                     write!(desc, ", i64 {n}, ptr @{kind}.{name}").unwrap();
                 }
             }
-            writeln!(self.globals, "{desc} }}").unwrap();
+            writeln!(self.globals, "{desc}, ptr {finalize} }}").unwrap();
         }
         Ok(())
     }
@@ -228,11 +346,20 @@ struct Frame {
     next: usize,
     locals: Vec<(String, Slot)>,
     cleanups: Vec<Cleanup>,
+    yields: Vec<YieldTarget>,
+}
+
+#[derive(Clone)]
+struct YieldTarget {
+    dst: Slot,
+    done: String,
+    mark: usize,
 }
 
 struct Emitter<'m, 'a> {
     module: &'m mut Module<'a>,
     frame: Frame,
+    function: &'a Function,
 }
 
 impl Emitter<'_, '_> {
@@ -312,19 +439,11 @@ impl Emitter<'_, '_> {
         Ok(self.field(base, i))
     }
 
-    fn adjust(&mut self, slot: &Slot, op: &str) {
+    fn adjust(&mut self, slot: &Slot, op: &'static str) {
         match &slot.ty {
-            Ty::Named(name) => {
-                let mut paths = vec![];
-                self.module.paths(name, "", &mut paths, &mut vec![]);
-                for path in paths {
-                    let addr = self.result(format!(
-                        "getelementptr %T.{name}, ptr {}, i32 0{path}",
-                        slot.addr
-                    ));
-                    let s = self.result(format!("load ptr, ptr {addr}"));
-                    self.line(format!("call void @lite_{op}(ptr {s})"));
-                }
+            Ty::Named(name) if self.module.shapes[name].strings => {
+                self.module.helpers.insert((name.clone(), op));
+                self.line(format!("call void @{op}.{name}(ptr {})", slot.addr));
             }
             Ty::String => {
                 let s = self.load(slot);
@@ -353,6 +472,7 @@ impl Emitter<'_, '_> {
                 ));
                 Cleanup::Pop(root)
             }
+            Ty::Named(name) if !self.module.shapes[name].strings => return,
             Ty::Builder | Ty::String | Ty::Named(_) => Cleanup::Drop(slot.clone()),
             _ => return,
         };
@@ -360,8 +480,14 @@ impl Emitter<'_, '_> {
     }
 
     fn unwind(&mut self, mark: usize) {
-        while self.frame.cleanups.len() > mark {
-            match self.frame.cleanups.pop().unwrap() {
+        self.emit_cleanup(mark);
+        self.frame.cleanups.truncate(mark);
+    }
+
+    // A branch exit leaves the compile-time stack intact for sibling paths.
+    fn emit_cleanup(&mut self, mark: usize) {
+        for i in (mark..self.frame.cleanups.len()).rev() {
+            match self.frame.cleanups[i].clone() {
                 Cleanup::Drop(slot) => self.drop_slot(&slot),
                 Cleanup::Pop(root) => self.line(format!("call void @lite_gc_pop(ptr {root})")),
             }

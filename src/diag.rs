@@ -8,6 +8,11 @@ pub struct Diagnostic {
     pub related: Vec<(Span, String)>,
     pub suggestions: Vec<(String, String)>,
     pub gc_path: Vec<(String, Span)>,
+    pub missing_variants: Vec<String>,
+    pub expected_type: Option<String>,
+    pub actual_type: Option<String>,
+    pub candidates: Vec<(String, Span)>,
+    pub callee_signature: Option<String>,
 }
 
 impl Diagnostic {
@@ -19,6 +24,11 @@ impl Diagnostic {
             related: vec![],
             suggestions: vec![],
             gc_path: vec![],
+            missing_variants: vec![],
+            expected_type: None,
+            actual_type: None,
+            candidates: vec![],
+            callee_signature: None,
         }
     }
 

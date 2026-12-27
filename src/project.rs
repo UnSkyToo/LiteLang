@@ -1,0 +1,270 @@
+//! A compilation session owns the original source for every file. Only the
+//! entry path is supplied by the CLI; imports cannot escape its directory.
+use crate::{ProjectError, ast::*, diag::Diagnostic, parser};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::{fs, io};
+
+mod resolve;
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Default)]
+pub struct Sources {
+    pub files: Vec<Source>,
+}
+
+#[derive(Debug)]
+pub struct Source {
+    pub path: String,
+    pub module: String,
+    pub text: String,
+    pub imports: Vec<Name>,
+}
+
+impl Sources {
+    fn fail(self, mut errors: Vec<Diagnostic>) -> ProjectError {
+        self.sort(&mut errors);
+        ProjectError::Source(self, errors)
+    }
+
+    pub(crate) fn sort(&self, errors: &mut [Diagnostic]) {
+        let path = |span: Span| self.files.get(span.file).map_or("", |f| f.path.as_str());
+        errors.sort_by(|a, b| {
+            (path(a.primary), a.primary.start, a.code, a.primary.end).cmp(&(
+                path(b.primary),
+                b.primary.start,
+                b.code,
+                b.primary.end,
+            ))
+        });
+    }
+}
+
+/// Providers are queried only for validated sibling module names. Embedded
+/// standard modules and the supplied entry never go through this interface.
+pub trait Provider {
+    fn sibling(&self, name: &str) -> io::Result<Vec<u8>>;
+}
+
+struct Directory<'a>(&'a Path);
+
+impl Provider for Directory<'_> {
+    fn sibling(&self, name: &str) -> io::Result<Vec<u8>> {
+        let target = format!("{name}.lite");
+        // read_dir checks case even on Windows, without interpreting aliases.
+        for entry in fs::read_dir(self.0)? {
+            let entry = entry?;
+            if entry.file_name() == target.as_str() && entry.file_type()?.is_file() {
+                return fs::read(entry.path());
+            }
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+pub fn standard(name: &str) -> Option<&'static str> {
+    match name {
+        "std.ascii" => Some(include_str!("../std/ascii.lite")),
+        "std.io" => Some(include_str!("../std/io.lite")),
+        _ => None,
+    }
+}
+
+pub(crate) fn load(entry: &str, api: bool) -> Result<(Sources, Program), ProjectError> {
+    let path = Path::new(entry);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let provider = Directory(parent);
+    if api && entry.starts_with("std.") && !entry.ends_with(".lite") {
+        let text =
+            standard(entry).ok_or_else(|| ProjectError::Tool(format!("未知标准模块 {entry}")))?;
+        return load_sources(entry, text.as_bytes(), &provider, api);
+    }
+    if path.extension().is_none_or(|ext| ext != "lite") {
+        return Err(ProjectError::Tool(
+            "需要一个 .lite 文件或内嵌标准模块".into(),
+        ));
+    }
+    let name = path.file_name().unwrap().to_string_lossy();
+    let bytes = fs::read(path).map_err(|e| ProjectError::Tool(format!("无法读取 {entry}，{e}")))?;
+    load_sources(&name, &bytes, &provider, api)
+}
+
+#[derive(Default)]
+struct Unit {
+    tree: Program,
+    imports: BTreeMap<String, (FileId, Span)>,
+}
+
+#[derive(Default)]
+struct Loader {
+    sources: Sources,
+    units: Vec<Unit>,
+    ids: BTreeMap<String, FileId>,
+    errors: Vec<Diagnostic>,
+}
+
+impl Loader {
+    fn parse(&mut self, module: &str, path: &str, bytes: &[u8]) -> FileId {
+        let file = self.units.len();
+        self.ids.insert(module.to_owned(), file);
+        let (text, parsed) = match std::str::from_utf8(bytes) {
+            Ok(text) => (text.to_owned(), parser::parse_file(text, file)),
+            Err(error) => {
+                let start = error.valid_up_to();
+                let end = error.error_len().map_or(bytes.len(), |n| start + n);
+                let d = Diagnostic::new(
+                    "E0000",
+                    Span::at(file, start, end),
+                    "源码包含无效的 UTF-8 字节",
+                );
+                (String::from_utf8_lossy(bytes).into_owned(), Err(vec![d]))
+            }
+        };
+        let tree = parsed.unwrap_or_else(|mut errors| {
+            self.errors.append(&mut errors);
+            Program::default()
+        });
+        self.sources.files.push(Source {
+            module: module.into(),
+            path: path.into(),
+            text,
+            imports: tree.imports.clone(),
+        });
+        self.units.push(Unit {
+            tree,
+            ..Unit::default()
+        });
+        file
+    }
+
+    fn visit_imports(&mut self, provider: &dyn Provider) {
+        // Explicit DFS stack keeps deep import chains off the native stack.
+        let mut active = BTreeMap::from([(0, 0)]);
+        let mut stack = vec![(0, 0, Span::default())];
+        while let Some(&mut (file, ref mut next, _)) = stack.last_mut() {
+            let Some(import) = self.sources.files[file].imports.get(*next).cloned() else {
+                stack.pop();
+                active.remove(&file);
+                continue;
+            };
+            *next += 1;
+            let name = import.text.as_str();
+            let site = import.span;
+            let alias = name.rsplit('.').next().unwrap();
+            if name == "std" || (!valid_segment(name) && standard(name).is_none()) {
+                self.errors.push(Diagnostic::new(
+                    "E0601",
+                    site,
+                    format!("无效的导入路径 {name}，请使用小写同级模块或标准模块"),
+                ));
+                continue;
+            }
+            if let Some(&(_, first)) = self.units[file].imports.get(alias) {
+                self.errors.push(
+                    Diagnostic::new("E0602", site, format!("重复导入或限定名冲突 {alias}"))
+                        .related(first, "previous_import"),
+                );
+                continue;
+            }
+            let before = self.units.len();
+            let id = if let Some(&id) = self.ids.get(name) {
+                id
+            } else if let Some(source) = standard(name) {
+                self.parse(name, name, source.as_bytes())
+            } else {
+                match provider.sibling(name) {
+                    Ok(bytes) => self.parse(name, &format!("{name}.lite"), &bytes),
+                    Err(error) => {
+                        self.errors.push(Diagnostic::new(
+                            "E0601",
+                            site,
+                            format!("无法加载同目录模块 {name}.lite，请核对文件名大小写。{error}"),
+                        ));
+                        continue;
+                    }
+                }
+            };
+            self.units[file].imports.insert(alias.into(), (id, site));
+            if let Some(&start) = active.get(&id) {
+                let chain = stack[start..]
+                    .iter()
+                    .map(|&(key, _, _)| self.sources.files[key].module.as_str())
+                    .chain([name])
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                let mut d = Diagnostic::new("E0603", site, format!("循环导入 {chain}"));
+                for &(_, _, span) in &stack[start + 1..] {
+                    d = d.related(span, "import");
+                }
+                self.errors.push(d);
+            } else if id == before {
+                active.insert(id, stack.len());
+                stack.push((id, 0, site));
+            }
+        }
+    }
+}
+
+fn valid_segment(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+pub(crate) fn load_sources(
+    entry: &str,
+    bytes: &[u8],
+    provider: &dyn Provider,
+    api: bool,
+) -> Result<(Sources, Program), ProjectError> {
+    let mut loader = Loader::default();
+    let module = entry.strip_suffix(".lite").unwrap_or(entry);
+    loader.parse(
+        if entry.ends_with(".lite") && standard(module).is_some() {
+            entry
+        } else {
+            module
+        },
+        entry,
+        bytes,
+    );
+    loader.visit_imports(provider);
+    if !loader.errors.is_empty() {
+        return Err(loader.sources.fail(loader.errors));
+    }
+    let mut program = resolve::merge(&loader.sources, loader.units, &mut loader.errors);
+    if !loader.errors.is_empty() {
+        return Err(loader.sources.fail(loader.errors));
+    }
+    program.allow_library = api && !program.functions.iter().any(|f| f.name.text == "Main");
+    add_builtins(&mut program);
+    Ok((loader.sources, program))
+}
+
+pub fn add_builtins(program: &mut Program) {
+    let span = Span::at(FileId::MAX, 0, 0);
+    for ty in ["ByteError", "ScalarError"] {
+        program.types.push(TypeDecl {
+            name: Name {
+                text: ty.into(),
+                span,
+            },
+            public: false,
+            mutable: false,
+            span,
+            fields: vec![Field {
+                name: Name {
+                    text: "Value".into(),
+                    span,
+                },
+                ty: TypeRef { ty: Ty::Int, span },
+                mutable: false,
+            }],
+            methods: vec![],
+        });
+    }
+}

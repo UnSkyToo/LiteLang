@@ -1,0 +1,36 @@
+type Problem { string Message; }
+enum ResultKind { Present(string), Missing }
+
+ResultKind Fetch(int mode) throws Problem {
+    if (mode == 3) { throw Problem("propagate" + "!"); }
+    if (mode == 0) { return ResultKind.Present("normal" + "!"); }
+    return ResultKind.Missing;
+}
+
+string Route(int mode) throws Problem {
+    var b = StringBuilder();
+    b.Append($"m{mode}");
+    let result = {
+        let local = "local" + "!";
+        if (mode == 1) { yield string.From(move b) + local; }
+        if (mode == 2) { throw Problem("throw" + local); }
+        if (mode == 4) { return string.From(move b); }
+        match (Fetch(mode)?) {
+            ResultKind.Present(value) => { yield value; }
+            ResultKind.Missing => { yield local; }
+        }
+    };
+    return result + ".";
+}
+
+int Main() {
+    var i = 0;
+    while (i < 6) {
+        match (Route(i)) {
+            Ok(s) => { print(s); }
+            Err(e) => { print(e.Message); }
+        }
+        i += 1;
+    }
+    return 0;
+}

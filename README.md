@@ -4,7 +4,34 @@ LiteLang 是一门原生编译型语言。目标是让 AI 能在有限上下文�
 
 我们喜欢 C# 的表达能力，也看重原生程序的执行速度和部署体积。第一条设计原则是**函数内部尽量简洁，函数和模块的边界行为明确**。
 
-## 运行 v0.1.0
+LiteLang 编译器将成为这门语言的第一个大型项目。我们会沿着[自举路线](docs/design/self-hosting.md)逐步用 LiteLang 重写编译器，用实际开发中遇到的问题决定优先加入哪些语言特性。
+
+## 运行 v0.2.0
+
+[v0.2.0](docs/design/v0.2.0/README.md) 的 Rust 种子编译器可以把 [lexer.lite](selfhost/lexer.lite) 和 [scanner.lite](selfhost/scanner.lite) 编译成一个独立的 Windows x64 词法器。扫描、转义、插值和 JSON Lines 编码都用 LiteLang 编写。编译器本身仍使用 Rust 前端。
+
+在 PowerShell 7 中使用 Rust MSVC 工具链、x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。检查和查询不启动 Python 或 LLVM。构建使用项目内固定版本的 LLVM 和内嵌 C 运行库。
+
+```powershell
+.\tools\setup-llvm.ps1
+cargo build --locked --release --bins
+$lite = ".\target\release\lite.exe"
+& $lite api std.io --json
+& $lite api selfhost/scanner.lite --json
+& $lite check selfhost/lexer.lite --no-gc --json
+& $lite build selfhost/lexer.lite --no-gc
+cmd.exe /d /c "selfhost\lexer.exe < selfhost\scanner.lite > target\scanner.jsonl"
+$LASTEXITCODE
+Get-Content target\scanner.jsonl -Tail 1
+```
+
+最后一行应为唯一的 `Eof`，两个偏移都等于原文件字节长度。使用二进制管道或文件重定向，文本管道可能改变换行和编码。输入上限为 64 MiB。源码错误以一条 `Error` 结束，退出 1。输入超限、读写或刷新故障走 stderr，退出 2。运行生成的程序无需安装编译器和 LLVM。
+
+导入同目录模块使用 `import scanner;`，标准库使用 `import std.io;`。公开函数的签名和错误类型可用 `api` 查询。把 `scanner.Next(source, mut cursor)?(RunError.Lexical)` 改成没有传播后缀的调用，会改变匹配对象并产生诊断。显式映射在失败时包装一次，保留原始区间。
+
+执行 `cargo test --locked` 可运行常规测试。`.\tools\verify.ps1 -Release` 会运行所有原生测试、C 故障注入、独立语料对照和 AI 修复回放，用干净源码构建并解压验证两个新包。输出位于 `dist/`。详见[验收记录](docs/experiments/v0.2.0-windows-x64.md)。
+
+## v0.1.0 兼容示例
 
 首版将单个 UTF-8 `.lite` 文件编译成独立的 Windows x64 程序。检查和接口查询只需要编译器。原生构建使用 LLVM 和 MSVC，程序运行时不需要安装 LiteLang、Rust、Python 或 LLVM。
 
@@ -31,7 +58,7 @@ $lite = "$PWD\target\release\lite.exe"
 
 产物与源文件同目录，`.lite/<文件主名>/` 保存 `program.ll`、`program.obj`、`program.map` 和运行库中间文件。请先检查构建退出码，失败不会替换上次的 exe。无 GC 构建仍可为动态字符串和构建器分配内存。
 
-## 验证和打包
+## 验证与历史基线
 
 ```powershell
 cargo test --locked
@@ -39,7 +66,7 @@ cargo test --locked --test native -- --ignored
 .\tools\verify.ps1 -Release
 ```
 
-第一条命令可在没有 LLVM 的环境运行。第二条显式运行 Windows 原生测试。最后一条包含格式、Clippy、全部 Rust 测试和 C 测试，并打包、解压重建、独立重链接和采样。需要 Rust 的 rustfmt、Clippy 和 rust-docs 组件。完整输出位于 `dist/`，包括编译器包、独立示例包和 `baseline.json`。详见[验收记录](docs/experiments/v0.1.0-windows-x64.md)。
+第一条命令可在没有 LLVM 的环境运行。第二条显式运行首版 Windows 原生测试。最后一条验证当前版本。需要 Rust 的 rustfmt、Clippy 和 rust-docs 组件。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
 
 ## 从哪里开始
 
@@ -48,7 +75,7 @@ cargo test --locked --test native -- --ignored
 - [AI 协作指南](AGENTS.md) 说明如何在本仓库查找依据、修改和验证。
 - [内存管理讨论](docs/design/memory.md) 从一个缓冲区被重复使用的例子开始。
 
-首版只面向单文件、单线程的 Windows x64 程序。模块、通用集合、跨函数传递共享句柄和其他目标平台尚未支持。
+v0.2.0 支持同目录模块，仍限定单线程 Windows x64。通用集合、跨函数传递共享句柄和其他目标平台尚未支持。
 
 ## 项目历史
 

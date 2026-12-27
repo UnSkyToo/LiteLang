@@ -1,0 +1,9 @@
+import std.ascii;
+
+pub int CountLeadingDigits(string source) {
+    var pos = 0;
+    while (pos < source.ByteLength && ascii.IsDigit(source.ByteAt(pos))) {
+        pos += 1;
+    }
+    return pos;
+}

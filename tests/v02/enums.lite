@@ -1,0 +1,52 @@
+enum Kind { Word, End }
+type Entry { string Name; int Position; }
+enum Step { Found(Entry), End, Skip(byte) }
+mutable type Cursor { mut int Count; }
+
+Step Next(mut Cursor c) {
+    c.Count += 1;
+    if (c.Count == 1) { return Step.Found(Entry("Ab" + "中", c.Count)); }
+    if (c.Count == 2) { return Step.Skip(b'\xFF'); }
+    return Step.End;
+}
+
+string Unexpected() {
+    print("wrong arm");
+    return "";
+}
+
+string Save(mut Cursor c) {
+    var original = Next(mut c);
+    let copy = original;
+    original = Step.End;
+    match (original) {
+        Step.Found(_) => { return Unexpected(); }
+        Step.Skip(_) => { return Unexpected(); }
+        Step.End => {}
+    }
+    let name = match (copy) {
+        Step.Found(value) => { print($"{value.Position}"); yield value.Name; },
+        Step.End => Unexpected(),
+        Step.Skip(_) => Unexpected()
+    };
+    return name;
+}
+
+int Main() {
+    var cursor = Cursor(0);
+    let name = Save(mut cursor);
+    print(name);
+    match (Next(mut cursor)) {
+        Step.Found(_) => { return 1; }
+        Step.Skip(b) => { print($"{b}"); }
+        Step.End => { return 2; }
+    }
+    let kind = match (Next(mut cursor)) {
+        Step.End => Kind.End,
+        Step.Found(_) => Kind.Word,
+        Step.Skip(_) => Kind.Word
+    };
+    if (kind != Kind.End || kind == Kind.Word) { return 3; }
+    print($"{cursor.Count}");
+    return 0;
+}

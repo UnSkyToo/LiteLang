@@ -1,0 +1,15 @@
+import std.io;
+import scanner;
+
+void ShowCount(string source) throws io.OutputError {
+    let count = scanner.CountLeadingDigits(source);
+    io.WriteLine($"{count}")?;
+    io.FlushStdout()?;
+}
+
+int Main() {
+    return match (ShowCount("123中")) {
+        Ok     => 0,
+        Err(_) => 2
+    };
+}

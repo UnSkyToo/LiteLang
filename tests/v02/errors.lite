@@ -1,0 +1,69 @@
+type Fault { string Message; int At; }
+enum LoadError { Config(Fault), Source(Fault) }
+mutable type Reads { mut int Count; int FailAt; }
+
+void TryRead(mut Reads state, mut StringBuilder out) throws Fault {
+    state.Count += 1;
+    out.Append($"file{state.Count}");
+    if (state.Count == state.FailAt) {
+        let message = "same" + " error";
+        throw Fault(message, 17);
+    }
+}
+
+string Read(mut Reads state) throws Fault {
+    var b = StringBuilder();
+    let result = {
+        TryRead(mut state, mut b)?;
+        yield string.From(move b);
+    };
+    return result;
+}
+
+string Load(mut Reads state) throws LoadError {
+    let config = Read(mut state)?(LoadError.Config);
+    let source = Read(mut state)?(LoadError.Source);
+    return config + source;
+}
+
+string Explicit(mut Reads state) throws LoadError {
+    match (Read(mut state)) {
+        Ok(config) => {
+            match (Read(mut state)) {
+                Ok(source) => { return config + source; }
+                Err(e) => { throw LoadError.Source(e); }
+            }
+        }
+        Err(e) => { throw LoadError.Config(e); }
+    }
+}
+
+string Describe(LoadError error) {
+    return match (error) {
+        LoadError.Config(e) => $"config {e.Message} {e.At}",
+        LoadError.Source(e) => $"source {e.Message} {e.At}"
+    };
+}
+
+void Compare(int failAt) {
+    var a = Reads(0, failAt);
+    var b = Reads(0, failAt);
+    let first = match (Load(mut a)) { Ok(text) => text, Err(e) => Describe(e) };
+    let second = match (Explicit(mut b)) { Ok(text) => text, Err(e) => Describe(e) };
+    print($"{first} {a.Count}");
+    print($"{second} {b.Count}");
+    var c = Reads(0, failAt);
+    var buf = StringBuilder();
+    match (TryRead(mut c, mut buf)) {
+        Ok => { print("ok"); }
+        Err(e) => { print(e.Message); }
+    }
+    print(string.From(move buf));
+}
+
+int Main() {
+    Compare(0);
+    Compare(1);
+    Compare(2);
+    return 0;
+}

@@ -68,6 +68,24 @@ impl Flow {
         }
     }
 
+    pub(super) fn current(&self) -> BlockId {
+        self.current
+    }
+
+    // Check a block expression relative to its own entry, even when the
+    // surrounding source is dead. Its exits never jump outside this subgraph:
+    // returns have no successors and yields go to a fresh join block.
+    pub(super) fn reachable_from(&self, start: BlockId) -> std::collections::HashSet<BlockId> {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![start];
+        while let Some(id) = pending.pop() {
+            if seen.insert(id) {
+                pending.extend(&self.blocks[id].successors);
+            }
+        }
+        seen
+    }
+
     pub(super) fn returned(&mut self) {
         // Continue checking dead source without connecting it to this return.
         self.current = self.block();

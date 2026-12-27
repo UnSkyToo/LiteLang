@@ -1,0 +1,36 @@
+{
+  "arrow": {
+    "edits": [
+      {
+        "before": "        scanner.TokenKind.Symbol => EncodeEvent(\"Symbol\", at),",
+        "after": "        scanner.TokenKind.Symbol => EncodeEvent(\"Symbol\", at),\n        scanner.TokenKind.Arrow => EncodeEvent(\"Arrow\", at),"
+      },
+      {
+        "before": "        scanner.TokenKind.Symbol => { return false; }",
+        "after": "        scanner.TokenKind.Symbol => { return false; }\n        scanner.TokenKind.Arrow => { return false; }"
+      }
+    ],
+    "extra_reads": [],
+    "reason": "补齐两处 Arrow 分支，按原位置输出 Arrow 事件并返回 false，保持字符串正文处理不变。"
+  },
+  "propagate": {
+    "edits": [
+      {
+        "before": "        match (scanner.Next(source, mut cursor)) {",
+        "after": "        match (scanner.Next(source, mut cursor)?(RunError.Lexical)) {"
+      }
+    ],
+    "extra_reads": [],
+    "reason": "使用显式错误映射将原始 scanner.Diagnostic 包装为 RunError.Lexical，完整保留诊断区间，单次读取且成功分支保持不变。"
+  },
+  "debug": {
+    "edits": [
+      {
+        "before": "    io.WriteLine(\"lexer start\")?(RunError.Output);",
+        "after": "    io.WriteErrorLine(\"lexer start\")?(RunError.Output);"
+      }
+    ],
+    "extra_reads": [],
+    "reason": "将调试信息写入 stderr，使 stdout 仅保留原事件，并沿用 RunError.Output 显式传播输出错误，保留原有退出码 2 的处理路径。"
+  }
+}

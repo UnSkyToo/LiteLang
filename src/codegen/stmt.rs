@@ -5,16 +5,23 @@ impl<'m, 'a> Emitter<'m, 'a> {
     // and mut arguments borrow addresses, move passes the builder itself.
     pub(super) fn function(
         module: &'m mut Module<'a>,
-        f: &Function,
+        f: &'a Function,
         owner: Option<&str>,
         key: &str,
     ) -> IrResult<String> {
         let mut e = Self {
             module,
+            function: f,
             frame: Frame::default(),
         };
         let mut args = Vec::new();
-        let ret = if matches!(f.ret.ty, Ty::Named(_)) {
+        let ret = if f.throws.is_some() {
+            if f.ret.ty != Ty::Void {
+                args.push("ptr %out".to_owned());
+            }
+            args.push("ptr %error".to_owned());
+            "i32".to_owned()
+        } else if matches!(f.ret.ty, Ty::Named(_)) {
             args.push("ptr %out".to_owned());
             "void".to_owned()
         } else {
@@ -63,17 +70,25 @@ impl<'m, 'a> Emitter<'m, 'a> {
     }
 
     fn exit(&mut self, expr: Option<&Expr>) -> IrResult<()> {
-        let mut ret = "ret void".to_owned();
+        let throwing = self.function.throws.is_some();
+        let mut ret = if throwing { "ret i32 1" } else { "ret void" }.to_owned();
         if let Some(expr) = expr {
             let result = self.init(expr)?;
-            let value = self.load(&result);
-            let ty = llvm(&result.ty);
-            if matches!(result.ty, Ty::Named(_)) {
-                self.line(format!("store {ty} {value}, ptr %out"));
-            } else {
-                ret = format!("ret {ty} {value}");
+            let ty = &self.function.ret.ty;
+            if ty != &Ty::Void {
+                let value = self.load_as(&result, ty);
+                if throwing || matches!(ty, Ty::Named(_)) {
+                    self.line(format!("store {} {value}, ptr %out", llvm(ty)));
+                } else {
+                    ret = format!("ret {} {value}", llvm(ty));
+                }
             }
         }
+        self.finish(&ret);
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, ret: &str) {
         if self.module.instrumented
             && self
                 .frame
@@ -83,12 +98,8 @@ impl<'m, 'a> Emitter<'m, 'a> {
         {
             self.line("call void @lite_gc_probe()");
         }
-        // Emit this path's drops without changing the other branch's state.
-        let saved = self.frame.cleanups.clone();
-        self.unwind(0);
-        self.frame.cleanups = saved;
+        self.emit_cleanup(0);
         self.line(ret);
-        Ok(())
     }
 
     fn bind(&mut self, name: &Name, slot: Slot) {
@@ -96,7 +107,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
         self.frame.locals.push((name.text.clone(), slot));
     }
 
-    fn block(&mut self, block: &Block, binding: Option<(&Name, Slot)>) -> IrResult<bool> {
+    pub(super) fn block(
+        &mut self,
+        block: &Block,
+        binding: Option<(&Name, Slot)>,
+    ) -> IrResult<bool> {
         let locals = self.frame.locals.len();
         let mark = self.frame.cleanups.len();
         if let Some((name, slot)) = binding {
@@ -114,6 +129,28 @@ impl<'m, 'a> Emitter<'m, 'a> {
     fn statements(&mut self, block: &Block) -> IrResult<bool> {
         for stmt in block {
             match &stmt.kind {
+                StmtKind::Match(subject, arms) => {
+                    if !self.match_arms(subject, arms, |e, body| e.block(body, None))? {
+                        return Ok(false);
+                    }
+                }
+                StmtKind::Throw(expr) => {
+                    let value = self.init(expr)?;
+                    self.fail(&value, None)?;
+                    return Ok(false);
+                }
+                StmtKind::Yield(expr) => {
+                    let target = self
+                        .frame
+                        .yields
+                        .last()
+                        .cloned()
+                        .ok_or("missing yield target")?;
+                    self.transfer(&target.dst, expr)?;
+                    self.emit_cleanup(target.mark);
+                    self.line(format!("br label %{}", target.done));
+                    return Ok(false);
+                }
                 StmtKind::Bind { name, init, .. } => {
                     let slot = self.init(init)?;
                     self.bind(name, slot);
@@ -126,7 +163,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     } else {
                         let lhs = self.load(&dst);
                         let rhs = self.init(value)?;
-                        let rhs = self.load(&rhs);
+                        let rhs = self.load_as(&rhs, &Ty::Int);
                         let op = if *op == AssignOp::Add {
                             BinOp::Add
                         } else {

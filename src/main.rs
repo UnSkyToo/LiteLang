@@ -1,21 +1,36 @@
 mod native;
 
-use lite::{ast::Span, diag::Diagnostic, report};
+use lite::{ProjectError, report};
 use serde_json::json;
-use std::{env, fs, path::Path, process::ExitCode};
+use std::{env, path::Path, process::ExitCode};
 
 const USAGE: &str = "lite check FILE.lite [--no-gc] [--json]
-lite api   FILE.lite [--no-gc] [--json]
+lite api   FILE.lite|std.io|std.ascii [--no-gc] [--json]
 lite build FILE.lite [--no-gc] [--json] [--test-runtime]
 
---no-gc         拒绝从 Main 可达的追踪式 GC 依赖
+--no-gc         拒绝从 Main 或库的公开入口可达的追踪式 GC 依赖
 --json          写出版本 1 的 JSON 结果，api 默认启用
 --test-runtime  仅用于验收，强制回收并向 stderr 报告分配与存活计数";
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let json = args.iter().any(|s| s == "--json") || args.first().is_some_and(|s| s == "api");
-    match run(&args, json) {
+    // Nested block expressions can exhaust the Windows main stack in an
+    // unoptimized build before the parser reaches its depth limit.
+    let result = if cfg!(all(windows, debug_assertions)) {
+        std::thread::Builder::new()
+            .stack_size(4 * 1024 * 1024)
+            .spawn(move || run(&args, json))
+            .map_err(|e| format!("无法启动编译线程，{e}"))
+            .and_then(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p))
+            })
+    } else {
+        run(&args, json)
+    };
+    match result {
         Ok(code) => code,
         Err(message) => {
             if json {
@@ -65,55 +80,41 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
         }
     }
     let file = file.ok_or(USAGE)?;
-    let path = Path::new(file);
-    if path.extension().is_none_or(|ext| ext != "lite") {
-        return Err("需要单个 .lite 源文件".into());
-    }
-    let bytes = fs::read(path).map_err(|e| format!("无法读取 {file}，{e}"))?;
-    let fail = |diagnostics: &[Diagnostic]| {
-        if json {
-            println!("{}", report::errors(file, diagnostics));
-        } else {
-            eprint!("{}", report::text(file, &bytes, diagnostics));
-        }
-        Ok(ExitCode::FAILURE)
-    };
-    let source = match std::str::from_utf8(&bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            let start = e.valid_up_to();
-            let end = e.error_len().map_or(bytes.len(), |n| start + n);
-            return fail(&[Diagnostic::new(
-                "E0000",
-                Span::new(start, end),
-                "源码包含无效的 UTF-8 字节",
-            )]);
-        }
-    };
-    let checked = match lite::check(source, no_gc) {
+    let api = command == "api";
+    let checked = match lite::check_project(file, api, no_gc) {
         Ok(checked) => checked,
-        Err(errors) => return fail(&errors),
+        Err(ProjectError::Tool(message)) => return Err(message),
+        Err(ProjectError::Source(sources, mut diagnostics)) => {
+            if json {
+                println!("{}", report::project_errors(&sources, &mut diagnostics));
+            } else {
+                eprint!("{}", report::project_text(&sources, &mut diagnostics));
+            }
+            return Ok(ExitCode::FAILURE);
+        }
     };
-    let deps = &checked.deps;
-    let gc = deps.requires_gc("Main");
-    if command == "api" {
-        println!("{}", report::api(file, &checked.program, deps));
+    if api {
+        println!("{}", report::project_api(&checked));
         return Ok(ExitCode::SUCCESS);
     }
+    let deps = &checked.deps;
+    let gc = deps.requires_gc("Main");
     let output = if command == "build" {
-        let ir = lite::codegen::emit(
+        let io = !deps.io("Main").is_empty();
+        let ir = lite::codegen::emit_project(
             &checked.program,
             &checked.facts,
             &deps.reachable,
-            source,
+            &checked.sources,
             instrumented,
+            io,
         )?;
-        Some(native::build(path, &ir, gc, instrumented)?)
+        Some(native::build(Path::new(file), &ir, gc, instrumented, io)?)
     } else {
         None
     };
     if json {
-        let mut result = report::status(file, deps);
+        let mut result = report::project_status(&checked);
         if let Some(exe) = output {
             result["output"] = json!(exe);
         }

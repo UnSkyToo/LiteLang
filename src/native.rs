@@ -79,7 +79,22 @@ fn write(path: &Path, contents: &str) -> Result<(), String> {
     fs::write(path, contents).map_err(|e| format!("无法写入 {}，{e}", path.display()))
 }
 
-pub fn build(path: &Path, ir: &str, gc: bool, instrumented: bool) -> Result<PathBuf, String> {
+fn clear_generated(dir: &Path, name: &str) -> Result<(), String> {
+    if let Err(error) = fs::remove_file(dir.join(name))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("无法清除上次的 {name}，{error}"));
+    }
+    Ok(())
+}
+
+pub fn build(
+    path: &Path,
+    ir: &str,
+    gc: bool,
+    instrumented: bool,
+    io: bool,
+) -> Result<PathBuf, String> {
     let dir = std::path::absolute(path).map_err(|e| e.to_string())?;
     let stem = path
         .file_stem()
@@ -87,6 +102,18 @@ pub fn build(path: &Path, ir: &str, gc: bool, instrumented: bool) -> Result<Path
         .ok_or_else(|| "源文件名无效".to_owned())?;
     let dir = dir.parent().unwrap().join(".lite").join(stem);
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}，{e}", dir.display()))?;
+    // Never feed a previous result to the next stage, even if a broken
+    // tool exits successfully without writing its advertised output.
+    for name in [
+        "program.obj",
+        "core.obj",
+        "io.obj",
+        "gc.obj",
+        "program.map",
+        "program.exe",
+    ] {
+        clear_generated(&dir, name)?;
+    }
     let ll = dir.join("program.ll");
     write(&ll, ir)?;
     llvm(&ll, &dir.join("program.obj"))?;
@@ -112,18 +139,16 @@ pub fn build(path: &Path, ir: &str, gc: bool, instrumented: bool) -> Result<Path
     if instrumented {
         cl.arg("/DLITE_TEST");
     }
-    if gc {
-        write(&dir.join("gc.c"), include_str!("../runtime/gc.c"))?;
-        cl.arg("gc.c");
-        link.arg("gc.obj");
-    } else {
-        // A previous build of this source may have used the collector.
-        for name in ["gc.c", "gc.obj"] {
-            if let Err(error) = fs::remove_file(dir.join(name))
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(format!("无法清除上次的 {name}，{error}"));
-            }
+    for (enabled, source, object, contents) in [
+        (gc, "gc.c", "gc.obj", include_str!("../runtime/gc.c")),
+        (io, "io.c", "io.obj", include_str!("../runtime/io.c")),
+    ] {
+        if enabled {
+            write(&dir.join(source), contents)?;
+            cl.arg(source);
+            link.arg(object);
+        } else {
+            clear_generated(&dir, source)?;
         }
     }
     run(&mut cl, "MSVC cl")?;

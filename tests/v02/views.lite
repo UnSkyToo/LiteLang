@@ -1,0 +1,30 @@
+bool Check(StringView v) {
+    return v.Equals("中\0💡") && !v.Equals("中") && v.ByteLength == 8
+        && v.ByteAt(1) == 184 && v.ByteAt(3) == 0
+        && v.CharAtByte(0) == '中' && v.CharAtByte(4) == '💡';
+}
+
+bool Borrow(StringView v) {
+    let alias = v;
+    return Check(alias);
+}
+
+string Save(string prefix) {
+    let text = prefix + "中\0💡Z";
+    let word = { let v = text.ViewBytes(1, 9); yield v; };
+    if (!Borrow(word)) { return "wrong"; }
+    return word.ToOwned();
+}
+
+int Main() {
+    let saved = Save("A");
+    print(saved);
+    var source = "A中" + "💡Z";
+    let stable = source;
+    source = "";
+    if (stable.ByteAt(2) != 184 || stable.CharAtByte(4) != '💡') { return 1; }
+    if (stable.IsBoundary(-1) || stable.IsBoundary(10)) { return 2; }
+    if (!stable.ViewBytes(9, 9).Equals("") || !"A".ViewBytes(0, 1).Equals("A")) { return 3; }
+    print(stable.SliceBytes(1, 8));
+    return 0;
+}

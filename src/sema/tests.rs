@@ -374,3 +374,253 @@ fn shared_paths_cannot_bypass_borrow_rules() {
     }
     reject("type P{} int Main(){let s=shared P();return 0;}", "E0402");
 }
+
+#[test]
+fn enum_patterns_and_multiple_omissions_use_declaration_order() {
+    let source = "enum Step { Z, A(byte), Q, End } int Main(){
+        match(Step.Z){ Step.A(_) => {} }
+        return match(Step.End){ Step.End => 0 };
+    }";
+    let errors = run(source).unwrap_err();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].missing_variants, ["Z", "Q", "End"]);
+    assert_eq!(errors[1].missing_variants, ["Z", "A", "Q"]);
+    for d in errors {
+        assert_eq!(d.code, "E0701");
+        for ((span, _), name) in d.related.iter().zip(&d.missing_variants) {
+            assert_eq!(&source[span.start..span.end], name);
+        }
+    }
+    reject("enum K{A,B} int Main(){K.A=K.B;return 0;}", "E0202");
+    reject(
+        "enum K{A} int Main(){let k=K.A;let v=k.A;return 0;}",
+        "E0108",
+    );
+    reject(
+        "enum K{A} int Main(){let x=K.A with {X=1};return 0;}",
+        "E0108",
+    );
+}
+
+#[test]
+fn error_candidates_and_success_facts_are_independent() {
+    let source = "enum E{Bad} enum Outer{Source(E),Unused,Config(E)}
+        type Reader{byte Get() throws E {throw E.Bad;}}
+        int Load(Reader r) throws Outer {return r.Get()?(Outer.Source);}
+        int Main(){ print(\"start\"); return match(Load(Reader())){ Ok(n)=>n, Err(_)=>1 }; }";
+    let facts = run(source).unwrap();
+    let site = |token: &str| {
+        let i = source.find(token).unwrap();
+        Span::new(i, i + token.len())
+    };
+    assert_eq!(facts.throws.len(), 2);
+    assert_eq!(facts.throws[&site("r.Get()")], Ty::Named("E".into()));
+    assert_eq!(
+        facts.throws[&site("Load(Reader())")],
+        Ty::Named("Outer".into())
+    );
+    assert_eq!(facts.types[&site("r.Get()")], Ty::Byte);
+    assert_eq!(facts.types[&site("r.Get()?(Outer.Source)")], Ty::Byte);
+    assert_eq!(facts.calls["Load"][0].0, "Reader.Get");
+    assert_eq!(facts.io["Main"], ["stdout"]);
+    let d = reject(&source.replace("?(Outer.Source)", "?"), "E0802");
+    assert_eq!(d.expected_type.as_deref(), Some("Outer"));
+    assert_eq!(d.actual_type.as_deref(), Some("E"));
+    assert_eq!(
+        d.candidates,
+        [
+            ("Outer.Source".into(), site("Source")),
+            ("Outer.Config".into(), site("Config"))
+        ]
+    );
+    assert!(d.related.iter().any(|(at, _)| *at == site("Get")));
+    reject(&source.replace("?(Outer.Source)", ""), "E0801");
+    reject(
+        &source.replace("?(Outer.Source)", "?(Outer.Unused)"),
+        "E0803",
+    );
+}
+
+#[test]
+fn handling_only_applies_to_the_immediately_matched_or_propagated_call() {
+    let source = "enum E{Bad} enum K{A} K Get() throws E{return K.A;}
+       K Id(K k) throws E{return k;} int Main(){return 0;}";
+    for stmt in [
+        "match(Get()){ K.A => {} }",
+        "match(Id(Get())){ Ok(_) => {} Err(_)=>{} }",
+        "let x=Id(Get())?;",
+        "let x={ yield Get(); };",
+        "var k=K.A; k=Get();",
+    ] {
+        let errors = run(&format!("{source} void F() throws E{{{stmt}}}")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{stmt}: {errors:?}");
+        assert_eq!(errors[0].code, "E0801");
+    }
+    run(&format!(
+        "{source} void F() throws E{{match(Get()?){{ K.A => {{}} }} }}"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn yield_and_failure_edges_do_not_rejoin_terminated_paths() {
+    let prefix = "enum E{Bad} enum K{A,B} void Take(move StringBuilder b) throws E{}
+        int Main(){return 0;} void F(K k,bool run) throws E{var b=StringBuilder();";
+    let f = |stmt: &str| format!(r#"{prefix} {stmt} b.Append("ok");}}"#);
+    run(&f(
+        "let n={match(k){ K.A=>{Take(move b)?;throw E.Bad;} K.B=>{yield 1;} }};",
+    ))
+    .unwrap();
+    run(&f(
+        "let n={while(run){Take(move b)?; b=StringBuilder();} yield 1;};",
+    ))
+    .unwrap();
+    run(&f(
+        "match(Take(move b)){Ok=>{b=StringBuilder();} Err(e)=>{throw e;}}",
+    ))
+    .unwrap();
+    for stmt in [
+        "let n={match(k){ K.A=>{Take(move b)?;yield 1;} K.B=>{yield 2;} }};",
+        "let n={while(run){Take(move b)?;} yield 1;};",
+        "match(Take(move b)){Ok=>{b=StringBuilder();} Err(_)=>{}}",
+        "while(run){let n={Take(move b)?;yield 1;};}",
+    ] {
+        assert_eq!(reject(&f(stmt), "E0205").related[0].1, "moved_here");
+    }
+    for stmt in [
+        "if(false){yield 0;} return;",
+        "while(true){} yield 0;",
+        "throw E.Bad; yield 1;",
+    ] {
+        reject(&f(&format!("let n={{{stmt}}};")), "E0704");
+    }
+}
+
+#[test]
+fn outer_loans_survive_assignments_in_block_arguments() {
+    let src = |stmt: &str| {
+        format!(
+            "mutable type T{{mut int X;mut void Set(int n){{}}}}
+        void Read(T t,int n){{}} void Write(mut T t,int n){{}}
+        int Main(){{var t=T(0); {stmt} return 0;}}"
+        )
+    };
+    for call in ["Read(t,", "Write(mut t,", "t.Set("] {
+        for assign in ["t=T(1);", "t.X+=1;", "t.X=2;"] {
+            let d = reject(&src(&format!("{call}{{{assign}yield 2;}});")), "E0204");
+            assert_eq!(d.related[0].1, "previous_borrow");
+        }
+    }
+    run(&src("Read(t,{var t=T(1); t.X=2;yield t.X;}); t.X=3;")).unwrap();
+    reject(
+        &main_with(r#"var b=StringBuilder(); b.Append({b=StringBuilder();yield "a";});"#),
+        "E0204",
+    );
+}
+
+#[test]
+fn views_track_shortest_lived_source_through_aliases_and_matches() {
+    let source = r#"enum Text{Item(string),Empty}
+        bool IsA(StringView s){return s.Equals("a");}
+        bool F(Text t,string s){
+            let x=match(t){Text.Item(word)=>word.ViewBytes(0,1), Text.Empty=>s.ViewBytes(0,1)};
+            return IsA(x);
+        }
+        int Main(){return 0;}"#;
+    let d = reject(source, "E0902");
+    assert!(
+        d.related
+            .iter()
+            .any(|(at, _)| &source[at.start..at.end] == "word")
+    );
+    run(&source.replace("word.ViewBytes", "s.ViewBytes")).unwrap();
+    let source = r#"bool F(string s,bool f){
+        let x={let t=s+"!";let v={if(f){yield s.ViewBytes(0,1);}yield t.ViewBytes(0,1);};
+              let alias=v;yield alias;};return x.Equals("a");} int Main(){return 0;}"#;
+    let errors = run(source).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, "E0902");
+    assert!(
+        errors[0]
+            .related
+            .iter()
+            .any(|(at, _)| &source[at.start..at.end] == "t.ViewBytes(0,1)")
+    );
+    reject(&source.replace("F(string s", "F(mut string s"), "E0901");
+}
+
+#[test]
+fn view_indices_are_relative_and_known_partial_ranges_are_checked() {
+    let f = |stmt: &str| {
+        main_with(&format!(
+            r#"let s="A中💡";let v=s.ViewBytes(1,4);let w=v; {stmt}"#
+        ))
+    };
+    run(&f(
+        "w.ByteAt(2); w.CharAtByte(0); s.IsBoundary(-1); s.IsBoundary(99);",
+    ))
+    .unwrap();
+    for stmt in [
+        r#"let label=$"A{'中'}{true}"; label.CharAtByte(2);"#,
+        "w.CharAtByte(1);",
+        "w.ByteAt(w.ByteLength);",
+        "w.ToOwned().ByteAt(3);",
+        "s.SliceBytes(1,4).CharAtByte(2);",
+        "s.ByteAt('💡'.Utf8Length+4);",
+        "s.ViewBytes(0,1+1);",
+        "var i=0; s.ViewBytes(i,2);",
+        "var i=0; s.SliceBytes(-1,i);",
+    ] {
+        reject(&f(stmt), "E0903");
+    }
+    for access in [
+        "s.ViewBytes(1,3).ByteAt(2);",
+        "s.SliceBytes(2,5).ByteAt(3);",
+        "s.ViewBytes(0,0).CharAtByte(0);",
+    ] {
+        reject(
+            &format!("void Test(string s){{{access}}} int Main(){{return 0;}}"),
+            "E0903",
+        );
+    }
+}
+
+#[test]
+fn checked_conversion_builtins_keep_call_spans_and_original_types() {
+    let source = "byte B(int n) throws ByteError{return byte.FromInt(n)?;}
+        int Main(){ return match(char.FromInt(42)){ Ok(c)=>c.ToInt(), Err(e)=>e.Value }; }";
+    let mut program = parse(source).unwrap();
+    crate::project::add_builtins(&mut program);
+    let facts = check(&program).unwrap();
+    for (text, ty, error) in [
+        ("byte.FromInt(n)", Ty::Byte, "ByteError"),
+        ("char.FromInt(42)", Ty::Char, "ScalarError"),
+    ] {
+        let at = source.find(text).unwrap();
+        let span = Span::new(at, at + text.len());
+        assert_eq!(facts.types[&span], ty);
+        assert_eq!(facts.throws[&span], Ty::Named(error.into()));
+    }
+}
+
+#[test]
+fn builder_results_can_initialize_but_cannot_copy_an_existing_owner() {
+    let source = r#"enum K { A,B }
+        int Main(){
+            var b=match(K.A){ K.A=>{yield StringBuilder();}, K.B=>StringBuilder() };
+            b.Append("a");
+            print(string.From(move b));
+            b={yield StringBuilder();};
+            b.Append("b");
+            return 0;
+        }"#;
+    run(source).unwrap();
+    reject(
+        &main_with("var b=StringBuilder();let copy={yield b;};"),
+        "E0203",
+    );
+    reject(
+        "enum K{A} int Main(){var b=StringBuilder();let copy=match(K.A){K.A=>b};return 0;}",
+        "E0203",
+    );
+}

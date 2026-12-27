@@ -1,0 +1,45 @@
+enum Choice { Low, High }
+
+void Numbers(Choice choice, bool low) {
+    let a = match (choice) { Choice.Low => b'\xFF', Choice.High => 300 };
+    let b = match (choice) { Choice.High => 300, Choice.Low => b'\xFF' };
+    let c = { if (low) { yield b'\xFF'; } yield 300; };
+    let d = { if (!low) { yield 300; } yield b'\xFF'; };
+    print($"{a + 1} {b + 1} {c + 1} {d + 1}");
+}
+
+bool Finish(move StringBuilder b) {
+    print(string.From(move b));
+    return true;
+}
+
+string Run(bool early, bool take) {
+    var buffer = StringBuilder();
+    buffer.Append("a");
+    let part = {
+        let inner = {
+            if (early) { return "early" + "!"; }
+            if (take && (Finish(move buffer) || true)) { return "took" + "!"; }
+            yield "b" + "c";
+        };
+        var i = 0;
+        while (i < 3) {
+            var step = StringBuilder();
+            step.Append($"{i}");
+            if (i == 2) { yield inner + string.From(move step); }
+            i += 1;
+        }
+        yield "bad";
+    };
+    buffer.Append(part);
+    return string.From(move buffer);
+}
+
+int Main() {
+    Numbers(Choice.Low, true);
+    Numbers(Choice.High, false);
+    print(Run(true, false));
+    print(Run(false, true));
+    print(Run(false, false));
+    return 0;
+}

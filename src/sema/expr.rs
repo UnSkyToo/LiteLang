@@ -32,24 +32,69 @@ impl Checker<'_, '_> {
         use ExprKind::*;
         let span = expr.span;
         let value = match &expr.kind {
+            Byte(b) => Value {
+                constant: Some(Constant::Int(i32::from(*b))),
+                ..Value::new(Ty::Byte)
+            },
+            Char(c) => Value {
+                constant: Some(Constant::Int(*c as i32)),
+                ..Value::new(Ty::Char)
+            },
+            Block(b) => self.block_expr(span, b),
+            Match(subject, arms) => self.match_expr(span, subject, arms),
+            Try(operand, mapping) => self.propagate(span, operand, mapping.as_ref()),
             Int(n) => self.checked_int(span, i32::try_from(*n).ok()),
             Bool(b) => Value {
                 constant: Some(Constant::Bool(*b)),
                 ..Value::new(Ty::Bool)
             },
-            String(_) => Value::new(Ty::String),
+            String(s) => Value {
+                constant: Some(Constant::Text(s.as_str().into())),
+                ..Value::new(Ty::String)
+            },
             Interpolate(parts) => {
+                let mut folded = Some(std::string::String::new());
                 for part in parts {
                     let v = self.expr(part);
-                    if !matches!(v.ty, Ty::Int | Ty::Bool | Ty::String | Ty::Error) {
+                    if !matches!(
+                        v.ty,
+                        Ty::Int | Ty::Byte | Ty::Char | Ty::Bool | Ty::String | Ty::Error
+                    ) {
                         self.error(
                             "E0104",
                             part.span,
-                            format!("插值只接受 int、bool 或 string，实际为 {}", v.ty),
+                            format!(
+                                "插值只接受 int、byte、char、bool 或 string，实际为 {}",
+                                v.ty
+                            ),
                         );
                     }
+                    if let Some(text) = &mut folded {
+                        match (&v.ty, v.constant) {
+                            (Ty::Char, Some(Constant::Int(n)))
+                                if let Some(ch) = char::from_u32(n as u32) =>
+                            {
+                                text.push(ch)
+                            }
+                            (Ty::Int | Ty::Byte, Some(Constant::Int(n))) => {
+                                text.push_str(&n.to_string())
+                            }
+                            (Ty::Bool, Some(Constant::Bool(b))) => {
+                                text.push_str(if b { "true" } else { "false" })
+                            }
+                            (Ty::String, Some(Constant::Text(s)))
+                                if text.len() + s.len() <= text::FOLD_LIMIT =>
+                            {
+                                text.push_str(&s)
+                            }
+                            _ => folded = None,
+                        }
+                    }
                 }
-                Value::new(Ty::String)
+                Value {
+                    constant: folded.map(|s| Constant::Text(s.into())),
+                    ..Value::new(Ty::String)
+                }
             }
             Null => Value::new(Ty::Null),
             Name(n) => self.read(n),
@@ -71,11 +116,22 @@ impl Checker<'_, '_> {
                 }
             }
             Binary(op, left, right) => self.binary(span, *op, left, right),
+            Member(base, field) if let Some(en) = self.enum_base(base) => {
+                self.variant(en, field, None, span)
+            }
             Member(base, field) => {
                 let value = self.expr(base);
                 self.field(value, field)
             }
-            Call(callee, args) => self.call(span, callee, args),
+            Call(callee, args) => {
+                let v = self.call(span, callee, args);
+                if self.facts.throws.contains_key(&span) {
+                    self.check_unhandled(span);
+                    Value::new(Ty::Error)
+                } else {
+                    v
+                }
+            }
             Shared(name, args) => self.construct(span, name, args, true),
             With(base, fields) => self.with(base, fields),
         };
@@ -86,8 +142,9 @@ impl Checker<'_, '_> {
     fn field(&mut self, base: Value, field: &Name) -> Value {
         match &base.ty {
             Ty::Named(name) | Ty::Shared(name, false) => {
-                let ty = self.symbols.types[name.as_str()];
-                if let Some(f) = ty.fields.iter().find(|f| f.name.text == field.text) {
+                if let Some(ty) = self.symbols.types.get(name.as_str())
+                    && let Some(f) = ty.fields.iter().find(|f| f.name.text == field.text)
+                {
                     return Value {
                         readonly: base
                             .readonly
@@ -105,8 +162,20 @@ impl Checker<'_, '_> {
                 );
                 return Value::new(Ty::Error);
             }
-            Ty::String if field.text == "ByteLength" => {
+            Ty::Char if field.text == "Utf8Length" => {
                 return Value {
+                    constant: base
+                        .int()
+                        .and_then(|c| char::from_u32(c as u32))
+                        .map(|c| Constant::Int(c.len_utf8() as i32)),
+                    readonly: Some(field.span),
+                    shared_path: base.shared_path,
+                    ..Value::new(Ty::Int)
+                };
+            }
+            Ty::String | Ty::View if field.text == "ByteLength" => {
+                return Value {
+                    constant: base.byte_length().map(Constant::Int),
                     readonly: Some(field.span),
                     shared_path: base.shared_path,
                     ..Value::new(Ty::Int)
@@ -134,8 +203,11 @@ impl Checker<'_, '_> {
     fn with(&mut self, base: &Expr, fields: &[(Name, Expr)]) -> Value {
         let original = self.expr(base);
         let ty = match &original.ty {
-            Ty::Named(t) if !self.symbols.types[t.as_str()].mutable => {
-                self.symbols.types[t.as_str()]
+            Ty::Named(t)
+                if let Some(&decl) = self.symbols.types.get(t.as_str())
+                    && !decl.mutable =>
+            {
+                decl
             }
             _ => {
                 if original.ty != Ty::Error {
@@ -159,7 +231,7 @@ impl Checker<'_, '_> {
                 self.error(
                     "E0108",
                     name.span,
-                    format!("{} 没有字段 {}", ty.name.text, name.text),
+                    format!("{} 没有字段 {}", display_name(&ty.name.text), name.text),
                 );
             }
         }
@@ -210,24 +282,48 @@ impl Checker<'_, '_> {
         }
         if op == Add && a.ty == Ty::String {
             self.expect(right.span, &Ty::String, &b);
-            return Value::new(Ty::String);
+            let constant = a
+                .text()
+                .zip(b.text())
+                .filter(|(x, y)| x.len() + y.len() <= text::FOLD_LIMIT)
+                .map(|(x, y)| Text(format!("{x}{y}").into()))
+                .or_else(|| Some(ByteLength(a.byte_length()?.checked_add(b.byte_length()?)?)));
+            return Value {
+                constant,
+                ..Value::new(Ty::String)
+            };
         }
         if matches!(op, Eq | Ne) {
-            let valid = (a.ty == b.ty && matches!(a.ty, Ty::Int | Ty::Bool | Ty::String))
+            let numeric = matches!(a.ty, Ty::Byte | Ty::Int) && matches!(b.ty, Ty::Byte | Ty::Int);
+            let tag_only = if let Ty::Named(n) = &a.ty {
+                self.symbols
+                    .enums
+                    .get(n.as_str())
+                    .is_some_and(|e| e.variants.iter().all(|v| v.payload.is_none()))
+            } else {
+                false
+            };
+            let valid = numeric
+                || (a.ty == b.ty && (matches!(a.ty, Ty::Char | Ty::Bool | Ty::String) || tag_only))
                 || matches!(
                     (&a.ty, &b.ty),
                     (Ty::Shared(_, true), Ty::Null) | (Ty::Null, Ty::Shared(_, true))
                 );
             if !valid {
-                self.error(
-                    "E0104",
-                    span,
-                    format!("不能比较 {} 和 {} 是否相等", a.ty, b.ty),
-                );
+                let mut d = mismatch("E0104", span, &a.ty, &b.ty);
+                d.message = format!("不能比较 {} 和 {} 是否相等", a.ty, b.ty);
+                if a.ty == Ty::Char || b.ty == Ty::Char {
+                    d = d.suggest(
+                        "compare_scalar",
+                        "ASCII 字节请使用 b'A'，比较字符请先用 CharAtByte 解码",
+                    );
+                }
+                self.errors.push(d);
             }
             let equal = match (a.constant, b.constant) {
                 (Some(Int(x)), Some(Int(y))) => Some(x == y),
                 (Some(Bool(x)), Some(Bool(y))) => Some(x == y),
+                (Some(Text(x)), Some(Text(y))) => Some(x == y),
                 _ => None,
             };
             return Value {
@@ -235,8 +331,10 @@ impl Checker<'_, '_> {
                 ..Value::new(Ty::Bool)
             };
         }
-        self.expect(left.span, &Ty::Int, &a);
-        self.expect(right.span, &Ty::Int, &b);
+        if !(matches!(op, Lt | Le | Gt | Ge) && a.ty == Ty::Char && b.ty == Ty::Char) {
+            self.expect(left.span, &Ty::Int, &a);
+            self.expect(right.span, &Ty::Int, &b);
+        }
         if matches!(op, Div | Rem) && matches!(b.constant, Some(Int(0))) {
             self.error("E0302", right.span, "除数不能为零");
             return Value::new(Ty::Int);

@@ -4,14 +4,49 @@ impl Emitter<'_, '_> {
     // Transfer the result to the caller. No GC safepoint is allowed between
     // returning a shared result and installing it in a root or object field.
     pub(super) fn init(&mut self, expr: &Expr) -> IrResult<Slot> {
-        let mark = self.frame.cleanups.len();
         let dst = self.slot(self.ty(expr)?);
-        self.write_expr(expr, &dst)?;
-        self.unwind(mark);
+        self.init_slot(&dst, expr)?;
         Ok(dst)
     }
 
-    fn temp(&mut self, expr: &Expr) -> IrResult<Slot> {
+    fn init_slot(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
+        let mark = self.frame.cleanups.len();
+        self.write_expr(expr, dst)?;
+        self.unwind(mark);
+        Ok(())
+    }
+
+    pub(super) fn load_as(&mut self, src: &Slot, ty: &Ty) -> String {
+        let value = self.load(src);
+        if src.ty == Ty::Byte && *ty == Ty::Int {
+            return self.result(format!("zext i8 {value} to i32"));
+        }
+        value
+    }
+
+    pub(super) fn move_to(&mut self, dst: &Slot, src: &Slot) {
+        let value = self.load_as(src, &dst.ty);
+        self.store(dst, &value);
+    }
+
+    pub(super) fn transfer(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
+        // Arm results, yields and constructor fields all have a fresh
+        // destination. Share it across branches instead of allocating a
+        // full-size aggregate for every branch and every nesting level.
+        if self.ty(expr)? == dst.ty {
+            return self.init_slot(dst, expr);
+        }
+        let slot = self.init(expr)?;
+        self.move_to(dst, &slot);
+        Ok(())
+    }
+
+    pub(super) fn enum_name(&self, base: &Expr) -> bool {
+        matches!(&base.kind, ExprKind::Name(n) if self.module.enums.contains_key(n.text.as_str()))
+            && !self.module.facts.types.contains_key(&base.span)
+    }
+
+    pub(super) fn temp(&mut self, expr: &Expr) -> IrResult<Slot> {
         let slot = self.init(expr)?;
         self.own(&slot);
         Ok(slot)
@@ -29,7 +64,18 @@ impl Emitter<'_, '_> {
                 .find(|(n, _)| n == &name.text)
                 .map(|(_, v)| v.clone())
                 .ok_or_else(|| format!("unknown local {}", name.text)),
-            ExprKind::Member(base, field) if self.ty(base)? != Ty::String => {
+            ExprKind::String(text) => {
+                // Literals have static storage. Borrowing one, including for
+                // a view or a comparison, never needs an RC operation.
+                let slot = self.slot(Ty::String);
+                let value = self.module.literal(text);
+                self.store(&slot, &value);
+                Ok(slot)
+            }
+            ExprKind::Member(base, field)
+                if !self.enum_name(base)
+                    && matches!(self.ty(base)?, Ty::Shared(..) | Ty::Named(_)) =>
+            {
                 let object = if let Ty::Shared(name, _) = self.ty(base)? {
                     let handle = self.temp(base)?;
                     Slot {
@@ -48,19 +94,43 @@ impl Emitter<'_, '_> {
     pub(super) fn replace(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
         let next = self.init(expr)?;
         self.drop_slot(dst);
-        let value = self.load(&next);
-        self.store(dst, &value);
+        self.move_to(dst, &next);
         Ok(())
     }
 
     fn write_expr(&mut self, expr: &Expr, dst: &Slot) -> IrResult<()> {
         use ExprKind::*;
         let value = match &expr.kind {
+            Byte(n) => n.to_string(),
+            Char(ch) => (*ch as u32).to_string(),
+            Block(body) => return self.block_value(body, dst),
+            Match(subject, arms) => {
+                self.match_arms(subject, arms, |e, expr| {
+                    e.transfer(dst, expr)?;
+                    Ok(true)
+                })?;
+                return Ok(());
+            }
+            Try(call, mapping) => return self.propagate(call, mapping.as_ref(), dst),
             Int(n) => n.to_string(),
             Bool(b) => b.to_string(),
             Null => "null".into(),
             String(s) => self.module.literal(s),
             Interpolate(parts) => self.interpolate(parts)?,
+            Member(base, variant) if self.enum_name(base) => {
+                return self.construct(dst, &variant.text, None);
+            }
+            Member(base, _) if self.ty(base)? == Ty::View => {
+                let v = self.place(base)?;
+                let v = self.load(&v);
+                let n = self.result(format!("extractvalue %View {v}, 1"));
+                self.result(format!("trunc i64 {n} to i32"))
+            }
+            Member(base, _) if self.ty(base)? == Ty::Char => {
+                let ch = self.place(base)?;
+                let ch = self.load(&ch);
+                self.result(format!("call i32 @lite_utf8_length(i32 {ch})"))
+            }
             Member(base, _) if self.ty(base)? == Ty::String => {
                 let s = self.place(base)?;
                 let s = self.load(&s);
@@ -74,7 +144,7 @@ impl Emitter<'_, '_> {
             Unary(UnOp::Neg, e) if matches!(e.kind, Int(2147483648)) => "-2147483648".into(),
             Unary(op, e) => {
                 let arg = self.temp(e)?;
-                let arg = self.load(&arg);
+                let arg = self.load_as(&arg, &Ty::Int);
                 match op {
                     UnOp::Neg => self.arithmetic(BinOp::Sub, "0", &arg, expr.span)?,
                     UnOp::Not => self.result(format!("xor i1 {arg}, true")),
@@ -101,14 +171,16 @@ impl Emitter<'_, '_> {
                 return Ok(());
             }
             Binary(op, left, right) => self.binary(*op, left, right, expr.span)?,
-            Call(callee, args) => return self.call(callee, args, dst),
+            Call(callee, args) => return self.call(callee, args, dst, expr.span),
             Shared(name, args) => self.shared(&name.text, args)?,
             With(base, fields) => {
-                let copy = self.init(base)?;
+                let mark = self.frame.cleanups.len();
+                let copy = self.temp(base)?;
                 for (name, value) in fields {
                     let field = self.member(&copy, name)?;
                     self.replace(&field, value)?;
                 }
+                self.frame.cleanups.truncate(mark);
                 self.load(&copy)
             }
         };
@@ -120,13 +192,10 @@ impl Emitter<'_, '_> {
         self.module.layout(name)?;
         // The allocation itself collects in test builds. Keep handle arguments
         // rooted through it, then transfer all fields without another safepoint.
+        let mark = self.frame.cleanups.len();
         let mut fields = Vec::new();
         for arg in args {
-            let slot = self.init(&arg.expr)?;
-            if matches!(slot.ty, Ty::Shared(..)) {
-                self.own(&slot);
-            }
-            fields.push(slot);
+            fields.push(self.temp(&arg.expr)?);
         }
         let addr = self.result(format!("call ptr @lite_gc_alloc(ptr @layout.{name})"));
         let object = Slot {
@@ -135,20 +204,35 @@ impl Emitter<'_, '_> {
         };
         for (i, src) in fields.iter().enumerate() {
             let dst = self.field(&object, i);
-            let value = self.load(src);
-            self.store(&dst, &value);
+            self.move_to(&dst, src);
+        }
+        // Strings now belong to the shared object. Only remove the temporary
+        // roots, preserving stack order with respect to outer roots.
+        while self.frame.cleanups.len() > mark {
+            if let Some(Cleanup::Pop(root)) = self.frame.cleanups.pop() {
+                self.line(format!("call void @lite_gc_pop(ptr {root})"));
+            }
         }
         Ok(object.addr)
     }
 
     fn interpolate(&mut self, parts: &[Expr]) -> IrResult<String> {
         let builder = self.result("call ptr @lite_builder()".into());
+        let pending = self.slot(Ty::Builder);
+        self.store(&pending, &builder);
+        self.own(&pending);
         for part in parts {
             let slot = self.init(part)?;
-            let value = self.load(&slot);
+            let value = self.load_as(&slot, &Ty::Int);
             let s = match slot.ty {
+                Ty::Char => {
+                    self.line(format!(
+                        "call void @lite_append_char(ptr {builder}, i32 {value})"
+                    ));
+                    continue;
+                }
                 Ty::String => value,
-                Ty::Int => self.result(format!("call ptr @lite_int(i32 {value})")),
+                Ty::Int | Ty::Byte => self.result(format!("call ptr @lite_int(i32 {value})")),
                 Ty::Bool => {
                     let b = self.result(format!("zext i1 {value} to i32"));
                     self.result(format!("call ptr @lite_bool(i32 {b})"))
@@ -158,101 +242,16 @@ impl Emitter<'_, '_> {
             self.line(format!("call void @lite_append(ptr {builder}, ptr {s})"));
             self.line(format!("call void @lite_release(ptr {s})"));
         }
+        self.frame.cleanups.pop();
         Ok(self.result(format!("call ptr @lite_finish(ptr {builder})")))
-    }
-
-    fn take_builder(&mut self, expr: &Expr) -> IrResult<String> {
-        let src = self.place(expr)?;
-        let builder = self.load(&src);
-        // A move may occur on just one branch. The common drop tolerates NULL.
-        self.store(&src, "null");
-        Ok(builder)
-    }
-
-    fn call(&mut self, callee: &Expr, args: &[Arg], dst: &Slot) -> IrResult<()> {
-        let mut params = vec![];
-        let aggregate = matches!(dst.ty, Ty::Named(_));
-        if aggregate {
-            params.push(format!("ptr {}", dst.addr));
-        }
-        let key = match &callee.kind {
-            ExprKind::Name(n) if n.text == "print" => {
-                let arg = self.place(&args[0].expr)?;
-                let s = self.load(&arg);
-                self.line(format!("call void @lite_print(ptr {s})"));
-                return Ok(());
-            }
-            ExprKind::Name(n) if n.text == "StringBuilder" => {
-                let b = self.result("call ptr @lite_builder()".into());
-                self.store(dst, &b);
-                return Ok(());
-            }
-            ExprKind::Name(n) if self.module.types.contains_key(n.text.as_str()) => {
-                for (i, arg) in args.iter().enumerate() {
-                    let slot = self.init(&arg.expr)?;
-                    let field = self.field(dst, i);
-                    let value = self.load(&slot);
-                    self.store(&field, &value);
-                }
-                return Ok(());
-            }
-            ExprKind::Name(n) => n.text.clone(),
-            ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::Name(n) if n.text == "string") =>
-            {
-                let b = self.take_builder(&args[0].expr)?;
-                let s = self.result(format!("call ptr @lite_finish(ptr {b})"));
-                self.store(dst, &s);
-                return Ok(());
-            }
-            ExprKind::Member(base, method) => {
-                let receiver = self.place(base)?;
-                match &receiver.ty {
-                    Ty::String => {
-                        let s = self.load(&receiver);
-                        let n = self.result(format!("call i32 @lite_runes(ptr {s})"));
-                        self.store(dst, &n);
-                        return Ok(());
-                    }
-                    Ty::Builder => {
-                        let b = self.load(&receiver);
-                        let arg = self.place(&args[0].expr)?;
-                        let s = self.load(&arg);
-                        self.line(format!("call void @lite_append(ptr {b}, ptr {s})"));
-                        return Ok(());
-                    }
-                    Ty::Named(n) => {
-                        params.push(format!("ptr {}", receiver.addr));
-                        format!("{n}.{}", method.text)
-                    }
-                    ty => return Err(format!("invalid method receiver {ty}")),
-                }
-            }
-            _ => return Err(format!("invalid call at byte {}", callee.span.start)),
-        };
-        for arg in args {
-            let param = if arg.mode == Mode::Move {
-                self.take_builder(&arg.expr)?
-            } else {
-                self.place(&arg.expr)?.addr
-            };
-            params.push(format!("ptr {param}"));
-        }
-        let call = format!("@F.{key}({})", params.join(", "));
-        if aggregate || dst.ty == Ty::Void {
-            self.line(format!("call void {call}"));
-        } else {
-            let value = self.result(format!("call {} {call}", llvm(&dst.ty)));
-            self.store(dst, &value);
-        }
-        Ok(())
     }
 
     fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> IrResult<String> {
         use BinOp::*;
         let a = self.temp(left)?;
-        let x = self.load(&a);
+        let x = self.load_as(&a, &Ty::Int);
         let b = self.temp(right)?;
-        let y = self.load(&b);
+        let y = self.load_as(&b, &Ty::Int);
         if a.ty == Ty::String {
             if op == Add {
                 return Ok(self.result(format!("call ptr @lite_concat(ptr {x}, ptr {y})")));
@@ -270,7 +269,8 @@ impl Emitter<'_, '_> {
             Ne => "ne",
             _ => return self.arithmetic(op, &x, &y, span),
         };
-        Ok(self.result(format!("icmp {pred} {} {x}, {y}", llvm(&a.ty))))
+        let ty = if a.ty == Ty::Byte { Ty::Int } else { a.ty };
+        Ok(self.result(format!("icmp {pred} {} {x}, {y}", llvm(&ty))))
     }
 
     pub(super) fn arithmetic(
@@ -306,14 +306,7 @@ impl Emitter<'_, '_> {
     }
 
     fn guard(&mut self, bad: &str, span: Span, kind: i32) -> IrResult<()> {
-        let starts = &self.module.line_starts;
-        let line = starts.partition_point(|&offset| offset <= span.start);
-        let prefix = self
-            .module
-            .source
-            .get(starts[line - 1]..span.start)
-            .ok_or_else(|| format!("invalid source offset {}", span.start))?;
-        let col = prefix.chars().count() + 1;
+        let (line, col) = self.module.position(span)?;
         let (panic, ok) = (self.fresh(), self.fresh());
         self.line(format!("br i1 {bad}, label %{panic}, label %{ok}"));
         self.label(&panic);

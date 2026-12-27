@@ -1,17 +1,21 @@
 //! Single-token lookahead over the original UTF-8 source.
 mod expr;
-mod lexer;
+pub mod lexer;
 #[cfg(test)]
 mod tests;
 
 use crate::ast::*;
 use crate::diag::Diagnostic;
-use lexer::{Lexer, Token};
+use lexer::{Lexer, Token, TokenKind};
 
 type Result<T> = std::result::Result<T, Box<Diagnostic>>;
 
 pub fn parse(source: &str) -> std::result::Result<Program, Vec<Diagnostic>> {
-    Parser::new(source)
+    parse_file(source, 0)
+}
+
+pub fn parse_file(source: &str, file: FileId) -> std::result::Result<Program, Vec<Diagnostic>> {
+    Parser::new(source, file)
         .and_then(|mut parser| parser.program())
         .map_err(|error| vec![*error])
 }
@@ -20,23 +24,26 @@ struct Parser<'s> {
     lexer: Lexer<'s>,
     current: Token<'s>,
     previous_end: usize,
+    // Maximum tree depth reached by statements inside a block expression.
+    deepest: usize,
 }
 
 impl<'s> Parser<'s> {
-    fn new(source: &'s str) -> Result<Self> {
-        let mut lexer = Lexer::new(source);
-        let current = lexer.next()?;
+    fn new(source: &'s str, file: FileId) -> Result<Self> {
+        let mut lexer = Lexer::new(source, file);
+        let current = lexer.next_token()?;
         Ok(Self {
             lexer,
             current,
             previous_end: 0,
+            deepest: 0,
         })
     }
 
     fn advance(&mut self) -> Result<Token<'s>> {
         let token = self.current;
         self.previous_end = token.span.end;
-        self.current = self.lexer.next()?;
+        self.current = self.lexer.next_token()?;
         Ok(token)
     }
 
@@ -70,7 +77,7 @@ impl<'s> Parser<'s> {
     }
 
     fn since(&self, start: usize) -> Span {
-        Span::new(start, self.previous_end)
+        Span::at(self.current.span.file, start, self.previous_end)
     }
 
     fn check_depth(depth: usize, span: Span) -> Result<()> {
@@ -80,27 +87,79 @@ impl<'s> Parser<'s> {
         Ok(())
     }
 
-    fn name(&mut self) -> Result<Name> {
-        if !is_identifier(self.current.text) {
-            return Err(self.expected("标识符"));
+    fn identifier(&mut self) -> Result<Token<'s>> {
+        if !is_identifier(self.current) {
+            let mut error = self.expected("标识符");
+            if self.current.kind == TokenKind::Word {
+                error
+                    .suggestions
+                    .push(("rename".into(), "此处使用了保留字，请更换名称".into()));
+            }
+            return Err(error);
         }
-        Ok(self.advance()?.name())
+        self.advance()
+    }
+
+    fn name(&mut self) -> Result<Name> {
+        Ok(self.identifier()?.name())
+    }
+
+    fn path(&mut self) -> Result<Name> {
+        let mut name = self.name()?;
+        while self.eat(".")? {
+            let part = self.identifier()?;
+            name.text.push('.');
+            name.text.push_str(part.text);
+            name.span.end = part.span.end;
+        }
+        Ok(name)
     }
 
     fn program(&mut self) -> Result<Program> {
-        let mut types = Vec::new();
-        let mut functions = Vec::new();
+        let mut program = Program::default();
+        while self.eat("import")? {
+            program.imports.push(self.path()?);
+            self.expect(";")?;
+        }
         while !self.current.text.is_empty() {
             let start = self.current.span.start;
-            if matches!(self.current.text, "mutable" | "type") {
-                types.push(self.type_decl()?);
-            } else {
-                let ret = self.type_ref()?;
-                let name = self.name()?;
-                functions.push(self.function(start, false, ret, name)?);
+            let public = self.eat("pub")?;
+            match self.current.text {
+                "mutable" | "type" => program.types.push(self.type_decl(start, public)?),
+                "enum" => program.enums.push(self.enum_decl(start, public)?),
+                "import" => return Err(self.expected("顶层声明，import 必须在所有声明之前")),
+                _ => {
+                    let ret = self.type_ref()?;
+                    let name = self.name()?;
+                    program
+                        .functions
+                        .push(self.function(start, public, None, ret, name)?);
+                }
             }
         }
-        Ok(Program { types, functions })
+        Ok(program)
+    }
+
+    fn enum_decl(&mut self, start: usize, public: bool) -> Result<EnumDecl> {
+        self.advance()?;
+        let name = self.name()?;
+        let variants = self.braced_items(|p| {
+            let name = p.name()?;
+            let payload = if p.eat("(")? {
+                let ty = p.type_ref()?;
+                p.expect(")")?;
+                Some(ty)
+            } else {
+                None
+            };
+            Ok(Variant { name, payload })
+        })?;
+        Ok(EnumDecl {
+            public,
+            name,
+            variants,
+            span: self.since(start),
+        })
     }
 
     fn type_ref(&mut self) -> Result<TypeRef> {
@@ -108,13 +167,16 @@ impl<'s> Parser<'s> {
         let ty = match self.current.text {
             "void" => Ty::Void,
             "int" => Ty::Int,
+            "byte" => Ty::Byte,
+            "char" => Ty::Char,
             "bool" => Ty::Bool,
             "string" => Ty::String,
             "StringBuilder" => Ty::Builder,
+            "StringView" => Ty::View,
             "Shared" => {
                 self.advance()?;
                 self.expect("<")?;
-                let inner = self.name()?;
+                let inner = self.path()?;
                 self.expect(">")?;
                 let ty = Ty::Shared(inner.text, self.eat("?")?);
                 return Ok(TypeRef {
@@ -122,7 +184,13 @@ impl<'s> Parser<'s> {
                     span: self.since(start),
                 });
             }
-            text if is_identifier(text) => Ty::Named(text.into()),
+            _ if is_identifier(self.current) => {
+                let name = self.path()?;
+                return Ok(TypeRef {
+                    ty: Ty::Named(name.text),
+                    span: name.span,
+                });
+            }
             _ => return Err(self.expected("类型名")),
         };
         self.advance()?;
@@ -132,8 +200,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    fn type_decl(&mut self) -> Result<TypeDecl> {
-        let start = self.current.span.start;
+    fn type_decl(&mut self, start: usize, public: bool) -> Result<TypeDecl> {
         let mutable = self.eat("mutable")?;
         self.expect("type")?;
         let name = self.name()?;
@@ -149,13 +216,14 @@ impl<'s> Parser<'s> {
             let ty = self.type_ref()?;
             let name = self.name()?;
             if self.current.text == "(" {
-                methods.push(self.function(member_start, mutable, ty, name)?);
+                methods.push(self.function(member_start, public, Some(mutable), ty, name)?);
             } else {
                 self.expect(";")?;
                 fields.push(Field { name, mutable, ty });
             }
         }
         Ok(TypeDecl {
+            public,
             name,
             mutable,
             fields,
@@ -177,7 +245,8 @@ impl<'s> Parser<'s> {
     fn function(
         &mut self,
         start: usize,
-        mutable: bool,
+        public: bool,
+        receiver_mut: Option<bool>,
         ret: TypeRef,
         name: Name,
     ) -> Result<Function> {
@@ -188,15 +257,47 @@ impl<'s> Parser<'s> {
                 name: p.name()?,
             })
         })?;
-        let body = self.block(0)?;
+        let throws = if self.eat("throws")? {
+            let ty = self.type_ref()?;
+            if self.eat(",")? || self.eat("throws")? {
+                let second = self.type_ref()?;
+                return Err(
+                    Diagnostic::new("E0802", second.span, "函数只能声明一种错误类型")
+                        .related(ty.span, "first_error_type")
+                        .suggest("combine_errors", "用具名枚举组合不同来源的错误")
+                        .into(),
+                );
+            }
+            Some(ty)
+        } else {
+            None
+        };
+        let external = receiver_mut.is_none() && self.eat(";")?;
+        let body = if external { Vec::new() } else { self.block(0)? };
         Ok(Function {
+            public,
+            external,
+            throws,
             name,
-            mutable,
+            mutable: receiver_mut.unwrap_or(false),
             params,
             ret,
             body,
             span: self.since(start),
         })
+    }
+
+    // Enums and value-producing matches require an item and allow a trailing comma.
+    fn braced_items<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        self.expect("{")?;
+        let mut items = Vec::new();
+        loop {
+            items.push(item(self)?);
+            if !self.eat(",")? || self.current.text == "}" {
+                self.expect("}")?;
+                return Ok(items);
+            }
+        }
     }
 
     fn list<T>(
@@ -233,30 +334,72 @@ impl<'s> Parser<'s> {
 
     fn statement(&mut self, depth: usize) -> Result<Stmt> {
         Self::check_depth(depth, self.current.span)?;
+        self.deepest = self.deepest.max(depth);
         let start = self.current.span.start;
+        // Keep recursive frames small enough for the Windows main thread in debug builds.
         let kind = match self.current.text {
-            "{" => StmtKind::Block(self.block(depth)?),
-            "if" => self.if_statement(depth)?,
-            "while" => {
-                self.advance()?;
-                self.expect("(")?;
-                let condition = self.expression(depth)?;
-                self.expect(")")?;
-                StmtKind::While {
-                    condition,
-                    body: self.block(depth)?,
-                }
-            }
-            _ => {
-                let kind = self.simple_statement(depth)?;
-                self.expect(";")?;
-                kind
-            }
-        };
+            "{" => self.block(depth).map(StmtKind::Block),
+            "if" => self.if_statement(depth),
+            "match" => self.match_statement(depth),
+            "while" => self.while_statement(depth),
+            _ => self.simple_statement(depth),
+        }?;
         Ok(Stmt {
             kind,
             span: self.since(start),
         })
+    }
+
+    fn while_statement(&mut self, depth: usize) -> Result<StmtKind> {
+        self.advance()?;
+        self.expect("(")?;
+        let condition = self.expression(depth)?;
+        self.expect(")")?;
+        Ok(StmtKind::While {
+            condition,
+            body: self.block(depth)?,
+        })
+    }
+
+    fn match_subject(&mut self, depth: usize, height: &mut usize) -> Result<Expr> {
+        self.advance()?;
+        self.expect("(")?;
+        let subject = self.pratt(depth + 1, 0, height)?;
+        self.expect(")")?;
+        Ok(subject)
+    }
+
+    fn arm<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<Arm<T>> {
+        let pattern = self.path()?;
+        let start = pattern.span.start;
+        let binding = if self.eat("(")? {
+            let binding = self.name()?;
+            self.expect(")")?;
+            Some(binding)
+        } else {
+            None
+        };
+        self.expect("=>")?;
+        Ok(Arm {
+            pattern,
+            binding,
+            body: body(self)?,
+            span: self.since(start),
+        })
+    }
+
+    fn match_statement(&mut self, depth: usize) -> Result<StmtKind> {
+        let mut height = 0;
+        let subject = self.match_subject(depth, &mut height)?;
+        self.deepest = self.deepest.max(depth + height);
+        self.expect("{")?;
+        let mut arms = Vec::new();
+        loop {
+            arms.push(self.arm(|p| p.block(depth))?);
+            if self.eat("}")? {
+                return Ok(StmtKind::Match(subject, arms));
+            }
+        }
     }
 
     fn if_statement(&mut self, depth: usize) -> Result<StmtKind> {
@@ -288,23 +431,49 @@ impl<'s> Parser<'s> {
     }
 
     fn simple_statement(&mut self, depth: usize) -> Result<StmtKind> {
-        if matches!(self.current.text, "let" | "var") {
-            let mutable = self.advance()?.text == "var";
-            let name = self.name()?;
-            self.expect("=")?;
-            return Ok(StmtKind::Bind {
-                mutable,
-                name,
-                init: self.expression(depth)?,
-            });
-        }
-        if self.eat("return")? {
-            return Ok(StmtKind::Return(if self.current.text == ";" {
-                None
-            } else {
-                Some(self.expression(depth)?)
-            }));
-        }
+        let kind = match self.current.text {
+            "let" | "var" => {
+                let mutable = self.advance()?.text == "var";
+                let name = self.name()?;
+                self.expect("=")?;
+                self.expression(depth).map(|init| StmtKind::Bind {
+                    mutable,
+                    name,
+                    init,
+                })
+            }
+            "yield" => {
+                self.advance()?;
+                if self.current.text == ";" {
+                    return Err(Diagnostic::new(
+                        "E0704",
+                        self.current.span,
+                        "yield 缺少块表达式的结果值",
+                    )
+                    .into());
+                }
+                self.expression(depth).map(StmtKind::Yield)
+            }
+            "throw" => {
+                self.advance()?;
+                self.expression(depth).map(StmtKind::Throw)
+            }
+            "return" => {
+                self.advance()?;
+                if self.current.text == ";" {
+                    Ok(StmtKind::Return(None))
+                } else {
+                    self.expression(depth)
+                        .map(|value| StmtKind::Return(Some(value)))
+                }
+            }
+            _ => self.expression_statement(depth),
+        }?;
+        self.expect(";")?;
+        Ok(kind)
+    }
+
+    fn expression_statement(&mut self, depth: usize) -> Result<StmtKind> {
         let target = self.expression(depth)?;
         let op = match self.current.text {
             "=" => AssignOp::Set,
@@ -332,26 +501,31 @@ impl Token<'_> {
 
 // Built-in names (including this and string) pass through to name resolution,
 // which diagnoses attempts to redefine them.
-fn is_identifier(text: &str) -> bool {
-    matches!(
-        text.as_bytes().first(),
-        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
-    ) && !matches!(
-        text,
-        "type"
-            | "mutable"
-            | "mut"
-            | "move"
-            | "let"
-            | "var"
-            | "if"
-            | "else"
-            | "while"
-            | "return"
-            | "with"
-            | "shared"
-            | "null"
-            | "true"
-            | "false"
-    )
+fn is_identifier(token: Token<'_>) -> bool {
+    token.kind == TokenKind::Word
+        && !matches!(
+            token.text,
+            "type"
+                | "import"
+                | "pub"
+                | "enum"
+                | "match"
+                | "yield"
+                | "throws"
+                | "throw"
+                | "mutable"
+                | "mut"
+                | "move"
+                | "let"
+                | "var"
+                | "if"
+                | "else"
+                | "while"
+                | "return"
+                | "with"
+                | "shared"
+                | "null"
+                | "true"
+                | "false"
+        )
 }

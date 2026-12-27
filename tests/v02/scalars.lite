@@ -1,0 +1,40 @@
+void Scalar(int n) {
+    match (char.FromInt(n)) {
+        Ok(c) => {
+            var b = StringBuilder();
+            b.AppendChar(c);
+            let s = string.From(move b);
+            print($"char {c.ToInt()} {c.Utf8Length} {c} {s}");
+        }
+        Err(e) => { print($"bad {e.Value}"); }
+    }
+}
+
+void Byte(int n) {
+    match (byte.FromInt(n)) {
+        Ok(b) => { print($"byte {b} {b.ToInt()} {b + 1} {b'\x00' - b}"); }
+        Err(e) => { print($"bad {e.Value}"); }
+    }
+}
+
+int Main() {
+    if ('中' != '\u4E2D' || '💡' != '\u{1F4A1}') { return 1; }
+    if (b'\xFF' + 1 != 256 || b'0' - b'9' != -9 || b'9' - b'0' != 9) { return 2; }
+    if (b'\'' != 39 || b'\\' != 92 || b'\n' != 10 || b'\0' != 0) { return 3; }
+    Byte(-1);
+    Byte(0);
+    Byte(255);
+    Byte(256);
+    Scalar(-1);
+    Scalar(0);
+    Scalar(255);
+    Scalar(20013);
+    Scalar(128161);
+    Scalar(55295);
+    Scalar(55296);
+    Scalar(57343);
+    Scalar(57344);
+    Scalar(1114111);
+    Scalar(1114112);
+    return 0;
+}

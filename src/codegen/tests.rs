@@ -97,3 +97,122 @@ fn division_guards_precede_the_instruction_and_use_character_columns() {
     assert!(guards.contains("@lite_panic(i32 3, i32 22, i32 2)"));
     assert!(guards.contains("@lite_panic(i32 3, i32 22, i32 1)"));
 }
+
+#[test]
+fn yield_promotion_uses_the_joined_result_type_even_on_dead_paths() {
+    let ir = compile(
+        r#"
+        int Main() {
+            return {
+                if (false) { yield b'\xFF'; }
+                yield 42;
+            };
+        }
+    "#,
+        false,
+    );
+    assert!(ir.contains("zext i8"));
+    assert!(ir.contains("store i32 42"));
+}
+
+#[test]
+fn tagged_gc_fields_and_fixed_strings_share_one_finalizer() {
+    let ir = compile(
+        r#"
+        type Row { byte Code; string Text; bool Valid; }
+        enum Cell { Number(int), Item(Row), Empty }
+        enum Data { Some(Cell), None }
+        mutable type Node { string Name; Data Value; }
+        int Main() {
+            let row = Row(b'A', "b" + "c", true);
+            let item = Cell.Item(row);
+            let n = shared Node("n" + "!", Data.Some(item));
+            return 0;
+        }
+    "#,
+        false,
+    );
+    assert!(ir.contains("%T.Cell = type { i32, [3 x i64] }"));
+    assert!(ir.contains("%T.Data = type { i32, [4 x i64] }"));
+    assert!(ir.contains("ptr @release.Node }"));
+    assert!(!ir.contains("@strings.Node"));
+    let release = ir
+        .split_once("define internal void @release.Cell(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(release.contains("i32 1, label %case1"));
+    assert!(!release.contains("label %case0"));
+    assert!(release.contains("call void @release.Row("));
+}
+
+#[test]
+fn failed_later_arguments_drop_staged_builders_and_partial_fields() {
+    let ir = compile(
+        r#"
+        type Fault { int Code; }
+        type Pair { string A; string B; }
+        string Stop() throws Fault { throw Fault(9); }
+        void Use(move StringBuilder b, Pair pair) { }
+        void Run() throws Fault {
+            var b = StringBuilder();
+            Use(move b, Pair("a" + "b", Stop()?));
+        }
+        int Main() { return match (Run()) { Ok => 0, Err(e) => e.Code }; }
+    "#,
+        false,
+    );
+    assert!(ir.contains("define internal i32 @F.Run(ptr %error)"));
+    let failure = ir
+        .split_once("call i32 @F.Stop(")
+        .unwrap()
+        .1
+        .split_once("ret i32 0")
+        .unwrap()
+        .0;
+    let after_field = failure.split_once("call void @lite_release(").unwrap().1;
+    // One pending argument and the nulled original binding.
+    assert_eq!(after_field.matches("call void @lite_drop(").count(), 2);
+    assert_eq!(ir.matches("call i32 @F.Run(").count(), 1);
+}
+
+#[test]
+fn imported_runtime_guards_use_their_own_utf8_source() {
+    struct Files;
+    impl crate::project::Provider for Files {
+        fn sibling(&self, name: &str) -> std::io::Result<Vec<u8>> {
+            assert_eq!(name, "scanner");
+            Ok(
+                "pub int Read(int pos) {\r\n\r\n  let s = \"中\"; return s.ByteAt(pos);\r\n}"
+                    .as_bytes()
+                    .to_vec(),
+            )
+        }
+    }
+    let p = crate::check_sources(
+        "main.lite",
+        b"import scanner; int Main() {return scanner.Read(0);}",
+        &Files,
+        false,
+        true,
+    )
+    .unwrap();
+    let ir = super::emit_project(
+        &p.program,
+        &p.facts,
+        &p.deps.reachable,
+        &p.sources,
+        false,
+        false,
+    )
+    .unwrap();
+    let read = ir
+        .lines()
+        .find(|l| l.contains("call i32 @lite_byte_at"))
+        .unwrap();
+    assert!(read.ends_with("i32 3, i32 23)"), "{read}");
+    assert!(!ir.contains("lite_io_"));
+    assert!(!ir.contains("lite_gc_"));
+}

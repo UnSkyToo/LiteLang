@@ -17,7 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 TARGET = ROOT / "target"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PACKAGE = DIST / f"lite-{VERSION}-windows-x64.zip"
 SAMPLES = DIST / f"lite-samples-{VERSION}-windows-x64.zip"
 CASES = {
@@ -25,18 +25,34 @@ CASES = {
     "player": (0, "阿青 100 -> 90\n"),
     "builder": (0, "LiteLang\n"),
     "cycle": (0, ""),
+    "lexer": (0, '{"kind":"Eof","start":0,"end":0}\n'),
 }
 
 
-def run(*args, cwd=ROOT, code=0, env=None):
-    p = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
+def run(*args, cwd=ROOT, code=0, env=None, data=b"", timeout=180):
+    p = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout)
     if p.returncode != code:
         raise RuntimeError(f"{args} exited {p.returncode}, expected {code}\n{p.stdout!r}\n{p.stderr!r}")
     return p
 
 
-def package():
-    compiler = TARGET / "release/lite.exe"
+def clean_build(folder):
+    # No .git, target, generated IR, C objects or stale executable. The locked
+    # Cargo registry and pinned LLVM wheel are external build prerequisites.
+    for name in ("src", "std", "selfhost", "examples", ".cargo", "runtime"):
+        shutil.copytree(ROOT / name, folder / name, ignore=shutil.ignore_patterns(
+            ".lite", "*.exe", "*.obj", "*.pdb", "*.ll", "*.map"))
+    (folder / "tools").mkdir()
+    for name in ("Cargo.toml", "Cargo.lock", "tools/llvm.py"):
+        shutil.copyfile(ROOT / name, folder / name)
+    env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
+    start = time.perf_counter_ns()
+    run("cargo", "build", "--locked", "--offline", "--release", "--bins", cwd=folder, env=env)
+    seconds = round((time.perf_counter_ns() - start) / 1e9, 3)
+    return folder / "target/release", seconds
+
+
+def package(compiler):
     assert run(compiler, "--version").stdout.decode().strip() == f"lite {VERSION}"
     metadata = json.loads(run("cargo", "metadata", "--locked", "--offline", "--format-version", "1",
                               "--filter-platform", "x86_64-pc-windows-msvc").stdout)
@@ -47,12 +63,14 @@ def package():
         z.write(compiler, "lite.exe")
         usage = (ROOT / "tools/USAGE.md").read_text(encoding="utf-8")
         z.writestr("README.md", usage.replace("../docs/", "docs/"))
-        for name in CASES:
-            z.write(ROOT / f"examples/{name}.lite", f"examples/{name}.lite")
+        for folder in ("examples", "std", "selfhost"):
+            for src in sorted((ROOT / folder).glob("*.lite")):
+                if src.is_file():
+                    z.write(src, src.relative_to(ROOT))
         for doc in sorted((ROOT / "docs").rglob("*.md")):
             z.write(doc, doc.relative_to(ROOT))
-        samples = Path("docs/experiments/v0.1.0-samples.json")
-        z.write(ROOT / samples, samples)
+        for samples in sorted((ROOT / "docs/experiments").glob("*.json")):
+            z.write(samples, samples.relative_to(ROOT))
         z.write(ROOT / "AGENTS.md", "AGENTS.md")
         for pkg in metadata["packages"]:
             if pkg["source"] is not None:
@@ -92,20 +110,25 @@ def inspect(exe, build_dir, name):
     deps = re.findall(rb"(?im)^\s*([\w.-]+\.dll)\s*$", imports)
     assert [s.upper() for s in deps] == [b"KERNEL32.DLL"], imports
     gc = name == "cycle"
+    io = name in ("player", "builder", "lexer")
     mapping = (build_dir / "program.map").read_bytes().lower()
     ir = (build_dir / "program.ll").read_bytes()
     assert (b"gc.obj" in mapping) == (b"lite_gc_" in mapping) == gc
     assert (b"@lite_gc_" in ir) == (b"%Root" in ir) == gc
+    assert (b"io.obj" in mapping.split()) == (b"lite_io_end" in mapping) == io
+    assert (b"@lite_io_" in ir) == io
+    assert (build_dir / "io.obj").is_file() == io
+    assert (build_dir / "gc.obj").is_file() == gc
     assert b"@lite_report" not in ir and b"lite_gc_probe" not in mapping
     if not gc:
-        # Only these two objects enter the empty directory. No GC object,
-        # embedded compiler source or runtime library is available there.
+        # Relink only the actual dependencies, with no GC object available.
         only_core = build_dir.parent / (name + "-relink")
         only_core.mkdir()
-        for file in ("program.obj", "core.obj"):
+        objects = ["program.obj", "core.obj"] + (["io.obj"] if io else [])
+        for file in objects:
             shutil.copyfile(build_dir / file, only_core / file)
         run("link.exe", "/nologo", "/out:again.exe", "/map:again.map", "/subsystem:console",
-            "program.obj", "core.obj", cwd=only_core)
+            *objects, cwd=only_core)
         assert b"lite_gc_" not in (only_core / "again.map").read_bytes().lower()
         if name == "unused":
             assert not run(only_core / "again.exe", cwd=only_core).stdout
@@ -114,18 +137,41 @@ def inspect(exe, build_dir, name):
     return [s.decode() for s in deps]
 
 
-def verify(work):
+def verify(work, clean):
     with zipfile.ZipFile(PACKAGE) as archive:
+        assert archive.testzip() is None
         archive.extractall(work)
         package_bytes = sum(info.file_size for info in archive.infolist())
     compiler = work / "lite.exe"
     src = work / "examples"
     env = {**os.environ, "LITE_PYTHON": sys.executable}
     env.pop("LITE_LLC", None)
+    # The compiler must work without the source tree on PATH or an adjacent
+    # std/ directory. Only the embedded standard modules are trusted.
+    env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
+                                  if str(ROOT).lower() not in p.lower())
+    alone = work / "compiler-only"
+    alone.mkdir()
+    isolated = alone / "lite.exe"
+    shutil.copyfile(compiler, isolated)
+    disabled = {**env, "LITE_PYTHON": str(alone / "missing.exe"), "LITE_LLC": str(alone / "missing.exe")}
+    for module in ("std.io", "std.ascii"):
+        api = json.loads(run(isolated, "api", module, "--json", cwd=alone, env=disabled).stdout)
+        assert api["stdlib_version"] == VERSION and not api["requires_gc"]
+    run(isolated, "check", work / "selfhost/lexer.lite", "--no-gc", cwd=alone, env=disabled)
+    (alone / "bad.lite").write_text("import missing; int Main(){return 0;}", encoding="utf8")
+    bad = run(isolated, "build", "bad.lite", "--json", code=1, cwd=alone, env=disabled)
+    assert json.loads(bad.stdout)["diagnostics"][0]["code"] == "E0601"
+    assert not (alone / ".lite").exists()
+    run(isolated, "build", src / "add.lite", code=2, cwd=alone, env=disabled)
+    # Build the two-file component also directly from the clean tree.
+    run(compiler, "build", "selfhost/lexer.lite", "--no-gc", cwd=clean, env=env)
+    launch(clean / "selfhost/lexer.exe", "lexer")
 
     def build(name, *flags, fail=False):
+        folder = work / "selfhost" if name == "lexer" else src
         p = run(compiler, "build", name + ".lite", "--json", *flags,
-                cwd=src, env=env, code=1 if fail else 0)
+                cwd=folder, env=env, code=1 if fail else 0)
         status = json.loads(p.stdout)
         if fail:
             assert status["diagnostics"][0]["code"] == "E0501"
@@ -145,8 +191,9 @@ def verify(work):
     }
     with zipfile.ZipFile(SAMPLES, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in CASES:
-            exe = src / (name + ".exe")
-            build_dir = src / ".lite" / name
+            folder = work / "selfhost" if name == "lexer" else src
+            exe = folder / (name + ".exe")
+            build_dir = folder / ".lite" / name
             flags = [] if name == "cycle" else ["--no-gc"]
             build(name, *flags, "--test-runtime")
             probes = launch(exe, name, probe=True)
@@ -167,7 +214,8 @@ def verify(work):
             result["programs"][name] = {
                 "build": builds, "run": launches, "exe_bytes": exe.stat().st_size,
                 "imports": imports, "extra_deployment_bytes": 0,
-                "alloc_calls": int(counts[1]), "probes": probes,
+                "alloc_calls": int(counts[1]), "probes": probes, "exit": CASES[name][0],
+                "objects": sorted(p.name for p in build_dir.glob("*.obj")),
             }
             archive.write(exe, exe.name)
 
@@ -184,11 +232,38 @@ def verify(work):
     assert "Main → Via → MakeCycle → shared Node" in failure["diagnostics"][0]["message"]
     result["strict_path"] = failure["diagnostics"][0]["message"]
     result["samples_zip_bytes"] = SAMPLES.stat().st_size
-    output = work / "standalone"
     with zipfile.ZipFile(SAMPLES) as archive:
-        archive.extractall(output)
-    for name in CASES:
-        launch(output / (name + ".exe"), name)
+        assert archive.testzip() is None
+        for name in CASES:
+            output = work / "standalone" / name
+            archive.extract(name + ".exe", output)
+            launch(output / (name + ".exe"), name)
+    reference = clean / "target/release/lexer-reference.exe"
+    lexer = work / "standalone/lexer/lexer.exe"
+    for module in ("lexer", "scanner"):
+        data = (work / f"selfhost/{module}.lite").read_bytes()
+        stdout = run(lexer, cwd=lexer.parent, data=data).stdout
+        assert stdout == run(clean / "selfhost/lexer.exe", cwd=clean, data=data).stdout
+        assert stdout == run(work / "selfhost/.lite/lexer-relink/again.exe", cwd=work, data=data).stdout
+    for script, report, extra in (
+        ("conformance", "conformance", ["--reference", reference, "--lexer", lexer, "--stress"]),
+        ("ai_cases", "ai", ["--reference", reference]),
+        ("scan_bench", "scan", ["--folder", work / "selfhost"]),
+    ):
+        path = DIST / (report + ".json")
+        print(f"Running {script} ...", flush=True)
+        run(sys.executable, "-I", ROOT / f"tools/{script}.py", "--lite", compiler, "--out", path,
+            *extra, env=env, cwd=work, timeout=600)
+        obj = json.loads(path.read_text(encoding="utf8"))
+        if report == "conformance":
+            dual = [c for c in obj["cases"] if "reference" in c]
+            obj = {"total": obj["total"], "failed": obj["failed"], "first_failure": obj["first_failure"],
+                   "generated": sum(c["name"].startswith("generated-") for c in dual),
+                   "independent_oracles": sum(c["independent_oracle"] for c in dual),
+                   "events_per_lexer": sum(c["lexer"]["events"] for c in dual),
+                   "pairs": len(dual), "cases": {c["name"]: {"exit": c["expected_exit"], "events": c["lexer"]["events"]}
+                                              for c in dual if not c["name"].startswith("generated-")}}
+        result[report] = obj
     return result
 
 
@@ -196,9 +271,13 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("release verification requires Python assertions")
     DIST.mkdir(exist_ok=True)
-    package()
     with tempfile.TemporaryDirectory(dir=TARGET, prefix="release 副本 ") as directory:
-        report = verify(Path(directory))
+        clean = Path(directory) / "clean"
+        binaries, seconds = clean_build(clean)
+        package(binaries / "lite.exe")
+        report = verify(Path(directory) / "unpacked", clean)
+        report["clean_cargo_build_seconds"] = seconds
+        report["command"] = "tools/verify.ps1 -Release"
     (DIST / "baseline.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for name, p in report["programs"].items():
         print(name, p["exe_bytes"], "bytes", p["build"]["median_ms"], "ms build",

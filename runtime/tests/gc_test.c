@@ -18,7 +18,54 @@ typedef struct Node {
 
 static const uint64_t refs[] = {offsetof(Node, left), offsetof(Node, right)};
 static const uint64_t strings[] = {offsetof(Node, value.name), offsetof(Node, label)};
-static const LiteLayout layout = {sizeof(Node), 2, refs, 2, strings};
+static const LiteLayout layout = {sizeof(Node), 2, refs, 2, strings, NULL};
+
+typedef struct {
+    LiteString *fixed;
+    int32_t tag;
+    union { LiteString *text; uint64_t number; } payload;
+} Tagged;
+
+static int finalized;
+
+static void finalize(void *object) {
+    Tagged *v = object;
+    ++finalized;
+    if (v->tag == 1) lite_release(v->payload.text);
+}
+
+static void tagged_fields(void) {
+    static const uint64_t fixed[] = {offsetof(Tagged, fixed)};
+    static const LiteLayout tagged = {sizeof(Tagged), 0, NULL, 1, fixed, finalize};
+    LiteString *s = lite_int(7);
+    LiteRoot root;
+    void *slot = lite_gc_alloc(&tagged);
+    lite_gc_push(&root, &slot);
+    Tagged *v = slot;
+    v->fixed = s;
+    lite_retain(s);
+    v->tag = 1;
+    v->payload.text = s;
+    lite_retain(s);
+    lite_gc_collect();
+    assert(!finalized && s->rc == 3);
+    lite_release(v->payload.text);
+    v->tag = 0;
+    v->payload.number = UINT64_MAX;
+    lite_gc_pop(&root);
+    lite_gc_collect();
+    assert(finalized == 1 && s->rc == 1);
+
+    v = lite_gc_alloc(&tagged);
+    v->tag = 1;
+    v->fixed = v->payload.text = s;
+    lite_retain(s);
+    lite_retain(s);
+    lite_gc_collect();
+    lite_gc_collect();
+    assert(finalized == 2 && s->rc == 1 && !lite_gc_live());
+    lite_release(s);
+}
 
 static void cycle(void) {
     LiteRoot root, inner;
@@ -90,6 +137,7 @@ static void automatic_collection(void) {
 
 int main(void) {
     cycle();
+    tagged_fields();
     automatic_collection();
 #ifdef LITE_TEST
     lite_gc_probe();

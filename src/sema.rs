@@ -6,9 +6,12 @@ use std::collections::HashMap;
 
 mod body;
 mod calls;
+mod control;
 mod declarations;
 mod expr;
+mod failures;
 mod flow;
+mod text;
 use flow::{BlockId, Flow, Op, Slot};
 #[cfg(test)]
 mod tests;
@@ -28,13 +31,15 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     if errors.is_empty() {
         Ok(facts)
     } else {
-        errors.sort_by_key(|d| d.primary);
+        failures::attach_signatures(program, &mut errors);
+        errors.sort_by_key(|d| (d.primary, d.code));
         Err(errors)
     }
 }
 
 #[derive(Default)]
 struct Symbols<'a> {
+    enums: HashMap<&'a str, &'a EnumDecl>,
     types: HashMap<&'a str, &'a TypeDecl>,
     functions: HashMap<&'a str, &'a Function>,
 }
@@ -46,7 +51,19 @@ fn shared_only(t: &TypeDecl) -> bool {
 fn reserved(name: &str) -> bool {
     matches!(
         name,
-        "this" | "void" | "int" | "bool" | "string" | "print" | "Shared" | "StringBuilder"
+        "byte"
+            | "char"
+            | "StringView"
+            | "ByteError"
+            | "ScalarError"
+            | "this"
+            | "void"
+            | "int"
+            | "bool"
+            | "string"
+            | "print"
+            | "Shared"
+            | "StringBuilder"
     )
 }
 
@@ -54,7 +71,9 @@ struct Checker<'a, 'out> {
     symbols: &'out Symbols<'a>,
     facts: &'out mut Facts,
     errors: &'out mut Vec<Diagnostic>,
-    ret: &'a Ty,
+    function: &'a Function,
+    yields: Vec<control::YieldTarget>,
+    call_sites: HashMap<Span, Span>,
     function_name: String,
     locals: Vec<Local>,
     scope: usize,
@@ -83,12 +102,25 @@ struct Value {
     readonly: Option<Span>,
     shared_path: bool,
     constant: Option<Constant>,
+    origin: Option<ViewOrigin>,
 }
 
+// Live locals form a stack. On a join the deepest required prefix covers
+// every source, including aliases of a binding outside the current scope.
 #[derive(Clone, Copy)]
+struct ViewOrigin {
+    required: usize,
+    source: Span,
+    borrow: Span,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 enum Constant {
     Int(i32),
     Bool(bool),
+    Text(std::rc::Rc<str>),
+    // A successful slice has a known size even if its source is dynamic.
+    ByteLength(i32),
 }
 
 impl Value {
@@ -98,6 +130,7 @@ impl Value {
             ty,
             readonly: None,
             constant: None,
+            origin: None,
         }
     }
 
@@ -116,6 +149,9 @@ impl Checker<'_, '_> {
 
     fn expect(&mut self, span: Span, expected: &Ty, value: &Value) {
         let actual = &value.ty;
+        if expected == &Ty::Int && actual == &Ty::Byte {
+            return;
+        }
         if actual == expected || matches!(actual, Ty::Error) || matches!(expected, Ty::Error) {
             return;
         }
@@ -130,6 +166,13 @@ impl Checker<'_, '_> {
             } else {
                 "E0104"
             };
-        self.error(code, span, format!("需要 {expected}，实际为 {actual}"));
+        self.errors.push(mismatch(code, span, expected, actual));
     }
+}
+
+fn mismatch(code: &'static str, span: Span, expected: &Ty, actual: &Ty) -> Diagnostic {
+    let mut d = Diagnostic::new(code, span, format!("需要 {expected}，实际为 {actual}"));
+    d.expected_type = Some(expected.to_string());
+    d.actual_type = Some(actual.to_string());
+    d
 }

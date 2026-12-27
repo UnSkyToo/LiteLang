@@ -1,0 +1,313 @@
+import std.ascii;
+
+pub type Span {
+    int Start;
+    int End;
+}
+
+pub mutable type Cursor {
+    mut int Position;
+}
+
+pub type Diagnostic {
+    string Code;
+    Span Location;
+    string Message;
+}
+
+pub enum TokenKind {
+    Word, Digits, Symbol, ByteLiteral(byte), CharLiteral(char),
+    StringStart, InterpolatedStart
+}
+
+pub type Token {
+    TokenKind Kind;
+    Span Location;
+}
+
+pub enum LexStep { Found(Token), End(Span) }
+pub enum PartEnd { Quote, Hole }
+
+pub type StringPart {
+    Span Location;
+    string Value;
+    Span Delimiter;
+    PartEnd End;
+}
+
+bool At(string source, int pos, byte expected) {
+    return pos < source.ByteLength && source.ByteAt(pos) == expected;
+}
+
+bool LineBreak(byte b) {
+    return b == b'\r' || b == b'\n';
+}
+
+int SkipTrivia(string source, int start) {
+    var pos = start;
+    if (pos == 0 && source.ByteLength > 0 && source.CharAtByte(0) == '\uFEFF') {
+        pos = 3;
+    }
+    while (pos < source.ByteLength) {
+        while (pos < source.ByteLength && ascii.IsWhitespace(source.ByteAt(pos))) {
+            pos += 1;
+        }
+        if (!At(source, pos, b'/') || !At(source, pos + 1, b'/')) {
+            return pos;
+        }
+        pos += 2;
+        while (pos < source.ByteLength && !LineBreak(source.ByteAt(pos))) {
+            pos += 1;
+        }
+    }
+    return pos;
+}
+
+bool WordStart(byte b) {
+    return b == b'_' || ascii.IsLetter(b);
+}
+
+bool Symbol(byte b) {
+    return b == b'(' || b == b')' || b == b'{' || b == b'}' ||
+           b == b'[' || b == b']' || b == b',' || b == b'.' ||
+           b == b';' || b == b'?' || b == b'=' || b == b'!' ||
+           b == b'<' || b == b'>' || b == b'+' || b == b'-' ||
+           b == b'*' || b == b'/' || b == b'%';
+}
+
+bool SymbolPair(byte first, byte second) {
+    if (second == b'=') {
+        return first == b'=' || first == b'!' || first == b'<' ||
+               first == b'>' || first == b'+' || first == b'-';
+    }
+    return (first == b'=' && second == b'>') ||
+           (first == b'&' && second == b'&') ||
+           (first == b'|' && second == b'|');
+}
+
+TokenKind ReadKind(string source, mut Cursor cursor) throws Diagnostic {
+    let start = cursor.Position;
+    let b = source.ByteAt(start);
+    cursor.Position += 1;
+    if (b == b'b' && At(source, cursor.Position, b'\'')) {
+        cursor.Position += 1;
+        return SingleQuoted(source, mut cursor, start, true)?;
+    }
+    if (b == b'\'') {
+        return SingleQuoted(source, mut cursor, start, false)?;
+    }
+    if (WordStart(b)) {
+        while (cursor.Position < source.ByteLength) {
+            let next = source.ByteAt(cursor.Position);
+            if (!WordStart(next) && !ascii.IsDigit(next)) { return TokenKind.Word; }
+            cursor.Position += 1;
+        }
+        return TokenKind.Word;
+    }
+    if (ascii.IsDigit(b)) {
+        while (cursor.Position < source.ByteLength && ascii.IsDigit(source.ByteAt(cursor.Position))) {
+            cursor.Position += 1;
+        }
+        return TokenKind.Digits;
+    }
+    if (b == b'"') { return TokenKind.StringStart; }
+    if (b == b'$' && At(source, cursor.Position, b'"')) {
+        cursor.Position += 1;
+        return TokenKind.InterpolatedStart;
+    }
+    if (cursor.Position < source.ByteLength && SymbolPair(b, source.ByteAt(cursor.Position))) {
+        cursor.Position += 1;
+        return TokenKind.Symbol;
+    }
+    if (Symbol(b)) { return TokenKind.Symbol; }
+    let end = start + source.CharAtByte(start).Utf8Length;
+    throw Diagnostic("E0001", Span(start, end), "无法识别的字符");
+}
+
+pub LexStep Next(string source, mut Cursor cursor) throws Diagnostic {
+    let start = SkipTrivia(source, cursor.Position);
+    cursor.Position = start;
+    if (start == source.ByteLength) { return LexStep.End(Span(start, start)); }
+    let kind = ReadKind(source, mut cursor)?;
+    return LexStep.Found(Token(kind, Span(start, cursor.Position)));
+}
+
+Diagnostic InvalidEscape(int start, int end) {
+    return Diagnostic("E0004", Span(start, end), "无效的转义序列");
+}
+
+int HexValue(byte b) {
+    if (ascii.IsDigit(b)) { return b - b'0'; }
+    if (b >= b'a') { return b - b'a' + 10; }
+    return b - b'A' + 10;
+}
+
+// A failed digit check leaves the offending byte outside the escape.
+char HexEscape(string source, mut Cursor cursor, int start, bool isByte) throws Diagnostic {
+    let braces = !isByte && At(source, cursor.Position, b'{');
+    let limit = {
+        if (braces) {
+            cursor.Position += 1;
+            yield 6;
+        }
+        if (isByte) { yield 2; }
+        yield 4;
+    };
+    var count = 0;
+    var value = 0;
+    while (count < limit && cursor.Position < source.ByteLength &&
+           ascii.IsHexDigit(source.ByteAt(cursor.Position))) {
+        value = value * 16 + HexValue(source.ByteAt(cursor.Position));
+        count += 1;
+        cursor.Position += 1;
+    }
+    if (braces) {
+        if (!At(source, cursor.Position, b'}')) { throw InvalidEscape(start, cursor.Position); }
+        cursor.Position += 1;
+        if (count == 0) { throw InvalidEscape(start, cursor.Position); }
+    } else {
+        if (count != limit) { throw InvalidEscape(start, cursor.Position); }
+    }
+    match (char.FromInt(value)) {
+        Ok(ch) => { return ch; }
+        Err(_) => { throw InvalidEscape(start, cursor.Position); }
+    }
+}
+
+enum Literal { Byte, Character, Text }
+
+char Escape(string source, mut Cursor cursor, Literal mode) throws Diagnostic {
+    let start = cursor.Position;
+    cursor.Position += 1;
+    if (cursor.Position == source.ByteLength) { throw InvalidEscape(start, cursor.Position); }
+    let ch = source.CharAtByte(cursor.Position);
+    cursor.Position += ch.Utf8Length;
+    if (ch == '0') { return '\0'; }
+    if (ch == 'n') { return '\n'; }
+    if (ch == 'r') { return '\r'; }
+    if (ch == 't') { return '\t'; }
+    if (ch == '\\') { return ch; }
+    if (ch == '"' && mode == Literal.Text) { return ch; }
+    if (ch == '\'' && mode != Literal.Text) { return ch; }
+    if (ch == 'u' && mode != Literal.Byte) {
+        return HexEscape(source, mut cursor, start, false)?;
+    }
+    if (ch == 'x' && mode == Literal.Byte) {
+        return HexEscape(source, mut cursor, start, true)?;
+    }
+    throw InvalidEscape(start, cursor.Position);
+}
+
+// Diagnose an invalid escape or raw byte at its own span, even when a
+// separate length error would be visible at the end of the literal.
+char ReadUnit(string source, mut Cursor cursor, bool isByte) throws Diagnostic {
+    let pos = cursor.Position;
+    if (source.ByteAt(pos) == b'\\') {
+        if (isByte) { return Escape(source, mut cursor, Literal.Byte)?; }
+        return Escape(source, mut cursor, Literal.Character)?;
+    }
+    let ch = source.CharAtByte(pos);
+    cursor.Position += ch.Utf8Length;
+    if (isByte && (ch.ToInt() < 32 || ch.ToInt() > 126)) {
+        throw Diagnostic("E0010", Span(pos, cursor.Position), "字节字面量要求可打印的 ASCII 字符");
+    }
+    return ch;
+}
+
+TokenKind SingleQuoted(string source, mut Cursor cursor, int start, bool isByte) throws Diagnostic {
+    let content = cursor.Position;
+    var value = '\0';
+    var count = 0;
+    while (cursor.Position < source.ByteLength && !LineBreak(source.ByteAt(cursor.Position))) {
+        if (source.ByteAt(cursor.Position) == b'\'') {
+            cursor.Position += 1;
+            if (count != 1) {
+                throw Diagnostic("E0009", Span(start, cursor.Position), "单引号内应恰好包含一个值");
+            }
+            if (!isByte) { return TokenKind.CharLiteral(value); }
+            match (byte.FromInt(value.ToInt())) {
+                Ok(b) => { return TokenKind.ByteLiteral(b); }
+                Err(_) => { throw InvalidEscape(content, cursor.Position - 1); }
+            }
+        }
+        value = ReadUnit(source, mut cursor, isByte)?;
+        count += 1;
+    }
+    throw Diagnostic("E0009", Span(start, cursor.Position), "缺少结束单引号");
+}
+
+// Every delimiter is ASCII, so the end of each raw run is a UTF-8 boundary.
+int RawEnd(string source, int start, bool interpolated, Span opening) throws Diagnostic {
+    var pos = start;
+    while (pos < source.ByteLength && !LineBreak(source.ByteAt(pos))) {
+        let b = source.ByteAt(pos);
+        if (b == b'"' || b == b'\\') { return pos; }
+        if (interpolated && (b == b'{' || b == b'}')) {
+            if (b == b'}' && !At(source, pos + 1, b'}')) {
+                throw Diagnostic("E0003", Span(pos, pos + 1), "插值正文中未配对的右花括号");
+            }
+            return pos;
+        }
+        pos += 1;
+    }
+    throw Diagnostic("E0002", opening, "字符串缺少结束双引号");
+}
+
+bool Escaped(string source, int pos) {
+    let b = source.ByteAt(pos);
+    return b == b'\\' || ((b == b'{' || b == b'}') && At(source, pos + 1, b));
+}
+
+void AppendRaw(mut StringBuilder builder, string source, int start, int end) {
+    // Append takes a string. Bound temporary slices on long runs,
+    // and avoid allocating one per short gap between escapes.
+    var pos = start;
+    while (end - pos > 16384) {
+        var stop = pos + 16384;
+        while (!source.IsBoundary(stop)) { stop -= 1; }
+        builder.Append(source.SliceBytes(pos, stop));
+        pos = stop;
+    }
+    if (end - pos > 32) {
+        builder.Append(source.SliceBytes(pos, end));
+        return;
+    }
+    while (pos < end) {
+        let ch = source.CharAtByte(pos);
+        builder.AppendChar(ch);
+        pos += ch.Utf8Length;
+    }
+}
+
+pub StringPart NextStringPart(string source, mut Cursor cursor, Token opening) throws Diagnostic {
+    let interpolated = source.ByteAt(opening.Location.Start) == b'$';
+    let start = cursor.Position;
+    cursor.Position = RawEnd(source, start, interpolated, opening.Location)?;
+    let value = {
+        if (!Escaped(source, cursor.Position)) {
+            if (start == cursor.Position) { yield ""; }
+            yield source.SliceBytes(start, cursor.Position);
+        }
+        var builder = StringBuilder();
+        AppendRaw(mut builder, source, start, cursor.Position);
+        while (Escaped(source, cursor.Position)) {
+            if (source.ByteAt(cursor.Position) == b'\\') {
+                builder.AppendChar(Escape(source, mut cursor, Literal.Text)?);
+            } else {
+                builder.AppendChar(source.CharAtByte(cursor.Position));
+                cursor.Position += 2;
+            }
+            let raw = cursor.Position;
+            cursor.Position = RawEnd(source, raw, interpolated, opening.Location)?;
+            AppendRaw(mut builder, source, raw, cursor.Position);
+        }
+        yield string.From(move builder);
+    };
+    let end = cursor.Position;
+    let reason = {
+        if (source.ByteAt(end) == b'"') { yield PartEnd.Quote; }
+        yield PartEnd.Hole;
+    };
+    cursor.Position += 1;
+    return StringPart(Span(start, end), value, Span(end, cursor.Position), reason);
+}

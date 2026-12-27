@@ -8,6 +8,9 @@ impl<'a, 'out> Checker<'a, 'out> {
         owner: Option<&TypeDecl>,
         f: &'a Function,
     ) {
+        if f.external {
+            return;
+        }
         let function_name = match owner {
             Some(t) => format!("{}.{}", t.name.text, f.name.text),
             None => f.name.text.clone(),
@@ -16,7 +19,9 @@ impl<'a, 'out> Checker<'a, 'out> {
             symbols,
             facts,
             errors,
-            ret: &f.ret.ty,
+            function: f,
+            yields: vec![],
+            call_sites: HashMap::new(),
             function_name,
             locals: vec![],
             scope: 0,
@@ -36,21 +41,41 @@ impl<'a, 'out> Checker<'a, 'out> {
             c.push(&name, Value::new(ty), f.mutable, false, false);
         }
         for p in &f.params {
+            let mut value = Value::new(p.ty.ty.clone());
+            if value.ty == Ty::View {
+                value.origin = Some(ViewOrigin {
+                    required: c.locals.len() + 1,
+                    source: p.name.span,
+                    borrow: p.name.span,
+                });
+            }
             c.push(
                 &p.name,
-                Value::new(p.ty.ty.clone()),
+                value,
                 p.mode != Mode::Read,
                 false,
                 p.mode == Mode::Move,
             );
         }
+        let start = c.errors.len();
         c.statements(&f.body);
+        if f.ret.ty == Ty::View && !c.errors[start..].iter().any(|d| d.code == "E0902") {
+            c.error(
+                "E0902",
+                f.ret.span,
+                "用户函数不能返回 StringView，请返回位置或用 ToOwned() 复制文本",
+            );
+        }
         c.flow.summarize(&c.function_name, c.facts);
         if c.flow.check(c.errors) && f.ret.ty != Ty::Void {
             c.error(
                 "E0107",
                 f.name.span,
-                format!("{} 存在未返回 {} 的路径", c.function_name, f.ret.ty),
+                format!(
+                    "{} 存在未返回 {} 的路径",
+                    display_name(&c.function_name),
+                    f.ret.ty
+                ),
             );
         }
     }
@@ -76,12 +101,12 @@ impl<'a, 'out> Checker<'a, 'out> {
         });
     }
 
-    fn bind(&mut self, name: &Name, value: Value, mutable: bool) {
+    pub(super) fn bind(&mut self, name: &Name, value: Value, mutable: bool) {
         if reserved(&name.text) {
             self.error(
                 "E0101",
                 name.span,
-                format!("不能重定义内置名称 {}", name.text),
+                format!("不能重定义内置名称 {}，请重命名", name.text),
             );
         } else if let Some(first) = self.locals[self.scope..]
             .iter()
@@ -101,7 +126,11 @@ impl<'a, 'out> Checker<'a, 'out> {
 
     pub(super) fn read(&mut self, name: &Name) -> Value {
         let Some(id) = self.index(name) else {
-            self.error("E0103", name.span, format!("找不到变量 {}", name.text));
+            self.error(
+                "E0103",
+                name.span,
+                format!("找不到变量 {}", display_name(&name.text)),
+            );
             return Value::new(Ty::Error);
         };
         self.flow.record(Op::Read(self.locals[id].slot, name.span));
@@ -114,7 +143,7 @@ impl<'a, 'out> Checker<'a, 'out> {
         self.locals[id].value.clone()
     }
 
-    fn block(&mut self, block: &Block, binding: Option<(&Name, Value)>) {
+    pub(super) fn block(&mut self, block: &Block, binding: Option<(&Name, Value)>) {
         let old = self.scope;
         self.scope = self.locals.len();
         if let Some((name, value)) = binding {
@@ -125,9 +154,14 @@ impl<'a, 'out> Checker<'a, 'out> {
         self.scope = old;
     }
 
-    fn statements(&mut self, block: &Block) {
+    pub(super) fn statements(&mut self, block: &Block) {
         for stmt in block {
             match &stmt.kind {
+                StmtKind::Match(subject, arms) => {
+                    self.match_statement(stmt.span, subject, arms);
+                }
+                StmtKind::Yield(e) => self.yield_value(stmt.span, e),
+                StmtKind::Throw(e) => self.throw(stmt.span, e),
                 StmtKind::Block(b) => self.block(b, None),
                 StmtKind::Bind {
                     mutable,
@@ -141,6 +175,9 @@ impl<'a, 'out> Checker<'a, 'out> {
                             self.error("E0401", init.span, "不能仅从 null 推导共享目标类型")
                         }
                         Ty::Builder => self.check_builder_source(init),
+                        Ty::View if *mutable => {
+                            self.error("E0901", name.span, "StringView 只能使用 let 只读绑定")
+                        }
                         _ => {}
                     }
                     self.bind(name, value, *mutable);
@@ -154,13 +191,19 @@ impl<'a, 'out> Checker<'a, 'out> {
                 StmtKind::Return(e) => {
                     if let Some(e) = e {
                         let v = self.expr(e);
-                        if self.ret == &Ty::Void {
+                        if v.ty == Ty::View {
+                            self.view_escape(e.span, &v);
+                        } else if self.function.ret.ty == Ty::Void {
                             self.error("E0107", e.span, "void 函数只能使用空 return");
                         } else {
-                            self.expect(e.span, self.ret, &v);
+                            self.expect(e.span, &self.function.ret.ty, &v);
                         }
-                    } else if self.ret != &Ty::Void {
-                        self.error("E0107", stmt.span, format!("需要返回 {} 值", self.ret));
+                    } else if self.function.ret.ty != Ty::Void {
+                        self.error(
+                            "E0107",
+                            stmt.span,
+                            format!("需要返回 {} 值", self.function.ret.ty),
+                        );
                     }
                     self.flow.returned();
                 }
@@ -218,8 +261,13 @@ impl<'a, 'out> Checker<'a, 'out> {
         }
     }
 
-    fn check_builder_source(&mut self, e: &Expr) {
-        if !matches!(e.kind, ExprKind::Call(..)) {
+    // Branches and yields check their own inputs. A newly constructed
+    // builder can initialize a result, an existing owner cannot be copied.
+    pub(super) fn check_builder_source(&mut self, e: &Expr) {
+        if !matches!(
+            e.kind,
+            ExprKind::Call(..) | ExprKind::Match(..) | ExprKind::Block(_)
+        ) {
             self.error(
                 "E0203",
                 e.span,
@@ -229,6 +277,22 @@ impl<'a, 'out> Checker<'a, 'out> {
     }
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr) {
+        // An assignment nested in a later argument can invalidate a previous
+        // argument or receiver even when it never reads the old binding.
+        if let Some(root) = root_name(target)
+            && let Some(id) = self.index(root)
+            && let Some(loan) = self.loans.iter().find(|l| l.local == id)
+            && (!loan.write || matches!(target.kind, ExprKind::Name(_)))
+        {
+            self.errors.push(
+                Diagnostic::new(
+                    "E0204",
+                    root.span,
+                    format!("{} 已被借用，不能在调用期间写入", root.text),
+                )
+                .related(loan.span, "previous_borrow"),
+            );
+        }
         let mut reinit = None;
         let dest = match &target.kind {
             ExprKind::Name(name) if let Some(id) = self.index(name) => {
@@ -251,7 +315,9 @@ impl<'a, 'out> Checker<'a, 'out> {
             _ => {
                 let dest = self.expr(target);
                 if dest.ty != Ty::Error {
-                    if !matches!(target.kind, ExprKind::Member(..)) || root_name(target).is_none() {
+                    if !matches!(target.kind, ExprKind::Member(..))
+                        || root_name(target).and_then(|n| self.index(n)).is_none()
+                    {
                         self.error("E0202", target.span, "赋值目标必须是变量或可写字段");
                     } else {
                         self.writable(target, &dest, false);
@@ -262,7 +328,15 @@ impl<'a, 'out> Checker<'a, 'out> {
         };
         let source = self.expr(value);
         if op != AssignOp::Set {
-            self.expect(target.span, &Ty::Int, &dest);
+            if dest.ty == Ty::Byte {
+                self.errors
+                    .push(mismatch("E0104", target.span, &Ty::Byte, &Ty::Int).suggest(
+                        "checked_conversion",
+                        "算术结果为 int，写回 byte 前请用 byte.FromInt 检查范围",
+                    ));
+            } else {
+                self.expect(target.span, &Ty::Int, &dest);
+            }
             self.expect(value.span, &Ty::Int, &source);
         } else {
             self.expect(value.span, &dest.ty, &source);

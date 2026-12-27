@@ -1,0 +1,903 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "python": "3.11.9",
+  "llvm": "20.1.8 (llvmlite 0.46.0)",
+  "msvc": "19.52.37029",
+  "sdk": "10.0.26100.0",
+  "compiler_bytes": 1609216,
+  "programs": {
+    "add": {
+      "build": {
+        "median_ms": 332.007,
+        "samples_ms": [
+          335.228,
+          440.784,
+          320.66,
+          332.007,
+          319.785
+        ]
+      },
+      "run": {
+        "median_ms": 9.966,
+        "samples_ms": [
+          10.13,
+          9.964,
+          9.611,
+          9.818,
+          10.048,
+          11.038,
+          10.054,
+          9.864,
+          10.247,
+          10.263,
+          10.267,
+          10.17,
+          9.729,
+          9.881,
+          10.544,
+          9.209,
+          9.554,
+          9.88,
+          9.769,
+          9.966,
+          10.074
+        ]
+      },
+      "exe_bytes": 140800,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 0,
+      "probes": [
+        "lite:alloc calls=0 live=0"
+      ],
+      "exit": 42,
+      "objects": [
+        "core.obj",
+        "program.obj"
+      ]
+    },
+    "player": {
+      "build": {
+        "median_ms": 490.53,
+        "samples_ms": [
+          504.321,
+          490.53,
+          480.411,
+          472.507,
+          522.937
+        ]
+      },
+      "run": {
+        "median_ms": 10.612,
+        "samples_ms": [
+          9.915,
+          9.9,
+          10.281,
+          11.013,
+          10.029,
+          10.207,
+          10.815,
+          9.788,
+          10.028,
+          10.448,
+          10.963,
+          10.197,
+          11.496,
+          11.837,
+          10.825,
+          10.895,
+          11.023,
+          11.677,
+          10.903,
+          10.534,
+          10.612
+        ]
+      },
+      "exe_bytes": 148480,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 4,
+      "probes": [
+        "lite:alloc calls=4 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ]
+    },
+    "builder": {
+      "build": {
+        "median_ms": 476.945,
+        "samples_ms": [
+          533.306,
+          554.193,
+          476.945,
+          458.972,
+          458.964
+        ]
+      },
+      "run": {
+        "median_ms": 10.122,
+        "samples_ms": [
+          9.884,
+          10.317,
+          9.873,
+          24.624,
+          9.919,
+          9.601,
+          9.831,
+          9.936,
+          10.13,
+          10.127,
+          9.659,
+          10.122,
+          10.148,
+          10.369,
+          9.791,
+          9.887,
+          10.811,
+          10.551,
+          10.735,
+          11.675,
+          9.974
+        ]
+      },
+      "exe_bytes": 144384,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:alloc calls=2 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ]
+    },
+    "cycle": {
+      "build": {
+        "median_ms": 344.332,
+        "samples_ms": [
+          351.365,
+          344.332,
+          342.989,
+          344.288,
+          351.557
+        ]
+      },
+      "run": {
+        "median_ms": 9.493,
+        "samples_ms": [
+          9.201,
+          9.525,
+          10.047,
+          9.367,
+          9.783,
+          9.764,
+          9.416,
+          9.434,
+          9.34,
+          9.019,
+          9.666,
+          9.586,
+          10.401,
+          9.842,
+          9.293,
+          9.661,
+          8.955,
+          9.0,
+          9.86,
+          9.493,
+          9.041
+        ]
+      },
+      "exe_bytes": 143872,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:gc live=2",
+        "lite:gc live=0",
+        "lite:alloc calls=2 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "gc.obj",
+        "program.obj"
+      ]
+    },
+    "lexer": {
+      "build": {
+        "median_ms": 595.695,
+        "samples_ms": [
+          569.21,
+          595.695,
+          599.468,
+          615.398,
+          585.167
+        ]
+      },
+      "run": {
+        "median_ms": 10.144,
+        "samples_ms": [
+          10.992,
+          10.792,
+          10.873,
+          10.806,
+          11.199,
+          10.95,
+          10.144,
+          9.942,
+          24.937,
+          9.509,
+          10.124,
+          9.461,
+          10.738,
+          11.936,
+          11.373,
+          10.056,
+          9.66,
+          9.45,
+          9.153,
+          9.561,
+          9.213
+        ]
+      },
+      "exe_bytes": 172032,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 6,
+      "probes": [
+        "lite:alloc calls=6 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ]
+    }
+  },
+  "strict_path": "--no-gc 禁止这条路径依赖追踪式 GC。Main → Via → MakeCycle → shared Node",
+  "conformance": {
+    "total": 829,
+    "failed": 0,
+    "first_failure": null,
+    "generated": 720,
+    "independent_oracles": 75,
+    "events_per_lexer": 7191,
+    "pairs": 803,
+    "cases": {
+      "assignment": {
+        "exit": 0,
+        "events": 4
+      },
+      "interpolation": {
+        "exit": 0,
+        "events": 8
+      },
+      "uncommitted-text": {
+        "exit": 1,
+        "events": 3
+      },
+      "baseline-bom-crlf": {
+        "exit": 0,
+        "events": 10
+      },
+      "baseline-bom-crlf-file": {
+        "exit": 0,
+        "events": 10
+      },
+      "baseline-nested": {
+        "exit": 0,
+        "events": 26
+      },
+      "baseline-unknown": {
+        "exit": 1,
+        "events": 7
+      },
+      "baseline-unclosed": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-unmatched-brace": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-bad-escape": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-invalid-utf8": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty": {
+        "exit": 0,
+        "events": 1
+      },
+      "empty-file": {
+        "exit": 0,
+        "events": 1
+      },
+      "bom-only": {
+        "exit": 0,
+        "events": 1
+      },
+      "io-raw-offsets": {
+        "exit": 0,
+        "events": 4
+      },
+      "raw-controls": {
+        "exit": 0,
+        "events": 5
+      },
+      "raw-controls-file": {
+        "exit": 0,
+        "events": 5
+      },
+      "tail-comment": {
+        "exit": 0,
+        "events": 1
+      },
+      "not-syntax": {
+        "exit": 0,
+        "events": 11
+      },
+      "byte-prefix": {
+        "exit": 0,
+        "events": 6
+      },
+      "empty-parts": {
+        "exit": 0,
+        "events": 13
+      },
+      "hole-code-braces": {
+        "exit": 0,
+        "events": 13
+      },
+      "hole-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "nested-quote-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "interpolated-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "utf8-before-lexical": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-before-lexical-file": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-invalid-third": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-surrogate": {
+        "exit": 1,
+        "events": 1
+      },
+      "misplaced-bom": {
+        "exit": 1,
+        "events": 1
+      },
+      "invalid-byte-before-length": {
+        "exit": 1,
+        "events": 1
+      },
+      "invalid-escape-before-length": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-escape-before-missing-quote": {
+        "exit": 1,
+        "events": 1
+      },
+      "vertical-tab": {
+        "exit": 1,
+        "events": 1
+      },
+      "operators": {
+        "exit": 0,
+        "events": 27
+      },
+      "all-bytes": {
+        "exit": 0,
+        "events": 257
+      },
+      "simple-escapes": {
+        "exit": 0,
+        "events": 13
+      },
+      "scalars": {
+        "exit": 0,
+        "events": 11
+      },
+      "string-escapes": {
+        "exit": 0,
+        "events": 4
+      },
+      "depth-64-StringStart": {
+        "exit": 0,
+        "events": 255
+      },
+      "depth-65-StringStart": {
+        "exit": 1,
+        "events": 129
+      },
+      "depth-64-InterpolatedStart": {
+        "exit": 0,
+        "events": 255
+      },
+      "depth-65-InterpolatedStart": {
+        "exit": 1,
+        "events": 129
+      },
+      "unknown": {
+        "exit": 1,
+        "events": 1
+      },
+      "nul": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty-char": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "multi-char": {
+        "exit": 1,
+        "events": 1
+      },
+      "multi-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "grapheme": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-newline": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-crlf": {
+        "exit": 1,
+        "events": 1
+      },
+      "non-ascii-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "wide-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "control-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-short": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-bad": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-unicode": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-hex": {
+        "exit": 1,
+        "events": 1
+      },
+      "surrogate": {
+        "exit": 1,
+        "events": 1
+      },
+      "scalar-overflow": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-bad-escape": {
+        "exit": 1,
+        "events": 1
+      },
+      "escape-eof": {
+        "exit": 1,
+        "events": 2
+      },
+      "string-hex": {
+        "exit": 1,
+        "events": 2
+      },
+      "string-surrogate": {
+        "exit": 1,
+        "events": 2
+      },
+      "unicode-eof": {
+        "exit": 1,
+        "events": 2
+      },
+      "truncated-2": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-3": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-4": {
+        "exit": 1,
+        "events": 1
+      },
+      "overlong": {
+        "exit": 1,
+        "events": 1
+      },
+      "too-high": {
+        "exit": 1,
+        "events": 1
+      },
+      "selfhost/lexer.lite": {
+        "exit": 0,
+        "events": 1572
+      },
+      "selfhost/scanner.lite": {
+        "exit": 0,
+        "events": 2463
+      },
+      "std/ascii.lite": {
+        "exit": 0,
+        "events": 114
+      },
+      "std/io.lite": {
+        "exit": 0,
+        "events": 165
+      },
+      "examples/add.lite": {
+        "exit": 0,
+        "events": 31
+      },
+      "examples/builder.lite": {
+        "exit": 0,
+        "events": 67
+      },
+      "examples/cycle.lite": {
+        "exit": 0,
+        "events": 70
+      },
+      "examples/player.lite": {
+        "exit": 0,
+        "events": 131
+      },
+      "at-limit": {
+        "exit": 0,
+        "events": 2
+      }
+    }
+  },
+  "ai": [
+    {
+      "task": "arrow",
+      "check_before": {
+        "diagnostics": [
+          {
+            "code": "E0701",
+            "message": "match 缺少分支 Arrow",
+            "missing_variants": [
+              "Arrow"
+            ],
+            "primary": {
+              "end": 1052,
+              "file": "lexer.lite",
+              "start": 512
+            },
+            "related": [
+              {
+                "end": 250,
+                "file": "scanner.lite",
+                "reason": "missing_variant",
+                "start": 245
+              }
+            ],
+            "severity": "error",
+            "suggestions": []
+          },
+          {
+            "code": "E0701",
+            "message": "match 缺少分支 Arrow",
+            "missing_variants": [
+              "Arrow"
+            ],
+            "primary": {
+              "end": 1531,
+              "file": "lexer.lite",
+              "start": 1105
+            },
+            "related": [
+              {
+                "end": 250,
+                "file": "scanner.lite",
+                "reason": "missing_variant",
+                "start": 245
+              }
+            ],
+            "severity": "error",
+            "suggestions": []
+          }
+        ],
+        "ok": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 2,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": null
+    },
+    {
+      "task": "propagate",
+      "check_before": {
+        "diagnostics": [
+          {
+            "actual_type": "scanner.Diagnostic",
+            "callee_signature": "scanner.LexStep scanner.Next(string source, mut scanner.Cursor cursor) throws scanner.Diagnostic",
+            "candidates": [
+              {
+                "name": "RunError.Lexical",
+                "site": {
+                  "end": 85,
+                  "file": "lexer.lite",
+                  "start": 78
+                }
+              }
+            ],
+            "code": "E0801",
+            "expected_type": "RunError",
+            "message": "调用可能产生 scanner.Diagnostic，必须用 match 就地处理或显式传播",
+            "primary": {
+              "end": 4496,
+              "file": "lexer.lite",
+              "start": 4464
+            },
+            "related": [
+              {
+                "end": 4407,
+                "file": "lexer.lite",
+                "reason": "expected_error",
+                "start": 4399
+              },
+              {
+                "end": 3551,
+                "file": "scanner.lite",
+                "reason": "callee_declaration",
+                "start": 3547
+              }
+            ],
+            "severity": "error",
+            "suggestions": [
+              {
+                "action": "match_result",
+                "effect": "分别处理 Ok 和 Err，保留原始错误"
+              }
+            ]
+          }
+        ],
+        "ok": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 1,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": null
+    },
+    {
+      "task": "debug",
+      "check_before": {
+        "diagnostics": [],
+        "gc_path": [],
+        "io": [
+          "stdin",
+          "stdout",
+          "stderr"
+        ],
+        "ok": true,
+        "requires_gc": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 1,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": 2
+    }
+  ],
+  "scan": {
+    "65536": {
+      "lexer": {
+        "exit": 0,
+        "output_bytes": 1092115,
+        "events": 23999,
+        "copied_bytes": 2381003,
+        "alloc_calls": 124617,
+        "live": 0,
+        "median_ms": 20.828,
+        "samples_ms": [
+          20.828,
+          20.915,
+          20.565,
+          21.119,
+          20.554,
+          21.298,
+          20.647,
+          20.828,
+          21.698,
+          20.44,
+          21.344,
+          21.371,
+          25.482,
+          20.977,
+          19.952,
+          19.548,
+          19.999,
+          20.993,
+          20.126,
+          19.836,
+          20.305
+        ],
+        "peak_working_set_bytes": 5369856
+      },
+      "scanonly": {
+        "exit": 23999,
+        "output_bytes": 0,
+        "events": 23999,
+        "copied_bytes": 0,
+        "alloc_calls": 3699,
+        "live": 0,
+        "median_ms": 11.784,
+        "samples_ms": [
+          11.636,
+          11.665,
+          11.783,
+          11.574,
+          12.148,
+          12.209,
+          12.864,
+          11.825,
+          11.784,
+          11.457,
+          12.06,
+          11.694,
+          11.865,
+          12.109,
+          11.92,
+          11.744,
+          11.881,
+          11.594,
+          11.974,
+          11.454,
+          11.701
+        ],
+        "peak_working_set_bytes": 5337088
+      }
+    },
+    "1048576": {
+      "lexer": {
+        "exit": 0,
+        "output_bytes": 18325593,
+        "events": 383969,
+        "copied_bytes": 40651787,
+        "alloc_calls": 1993696,
+        "live": 0,
+        "median_ms": 193.656,
+        "samples_ms": [
+          219.031,
+          218.834,
+          207.368,
+          260.193,
+          195.152,
+          198.864,
+          197.344,
+          201.757,
+          190.832,
+          190.109,
+          192.103,
+          191.493,
+          191.854,
+          189.883,
+          194.583,
+          192.799,
+          191.929,
+          193.785,
+          193.656,
+          193.374,
+          192.061
+        ],
+        "peak_working_set_bytes": 8060928
+      },
+      "scanonly": {
+        "exit": 383969,
+        "output_bytes": 0,
+        "events": 383969,
+        "copied_bytes": 0,
+        "alloc_calls": 59083,
+        "live": 0,
+        "median_ms": 33.066,
+        "samples_ms": [
+          32.955,
+          32.281,
+          32.17,
+          33.815,
+          34.413,
+          34.14,
+          34.759,
+          34.395,
+          33.324,
+          32.943,
+          32.554,
+          32.027,
+          32.794,
+          32.308,
+          33.066,
+          32.458,
+          32.687,
+          33.232,
+          33.914,
+          33.926,
+          34.735
+        ],
+        "peak_working_set_bytes": 8048640
+      }
+    }
+  },
+  "clean_cargo_build_seconds": 7.982,
+  "command": "tools/verify.ps1 -Release"
+}

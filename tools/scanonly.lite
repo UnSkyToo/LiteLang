@@ -1,0 +1,64 @@
+// Benchmark only. Return the event count as the Windows process exit code.
+// Reuse the public scanner, including decoding and nested interpolation, but
+// construct no JSON and write no output.
+import scanner;
+import std.io;
+
+enum Failure { Read(io.InputError), Scan(scanner.Diagnostic) }
+
+bool HasText(scanner.TokenKind kind) {
+    return match (kind) {
+        scanner.TokenKind.Word => false,
+        scanner.TokenKind.Digits => false,
+        scanner.TokenKind.Symbol => false,
+        scanner.TokenKind.ByteLiteral(_) => false,
+        scanner.TokenKind.CharLiteral(_) => false,
+        scanner.TokenKind.StringStart => true,
+        scanner.TokenKind.InterpolatedStart => true
+    };
+}
+
+int Count(string source, mut scanner.Cursor cursor, int depth) throws Failure {
+    var events = 0;
+    var braces = 0;
+    while (true) {
+        match (scanner.Next(source, mut cursor)?(Failure.Scan)) {
+            scanner.LexStep.End(at) => {
+                if (depth > 0) { throw Failure.Scan(scanner.Diagnostic("E0003", at, "hole")); }
+                return events + 1;
+            }
+            scanner.LexStep.Found(token) => {
+                events += 1;
+                if (depth > 0) {
+                    let word = source.ViewBytes(token.Location.Start, token.Location.End);
+                    if (word.Equals("{")) { braces += 1; }
+                    if (word.Equals("}")) {
+                        if (braces == 0) { return events; }
+                        braces -= 1;
+                    }
+                }
+                var more = HasText(token.Kind);
+                if (more && depth >= 64) {
+                    throw Failure.Scan(scanner.Diagnostic("E0006",token.Location,"depth"));
+                }
+                while (more) {
+                    let part = scanner.NextStringPart(source, mut cursor, token)?(Failure.Scan);
+                    if (part.Location.End > part.Location.Start) { events += 1; }
+                    events += 1;
+                    more = part.End == scanner.PartEnd.Hole;
+                    if (more) { events += Count(source, mut cursor, depth + 1)?; }
+                }
+            }
+        }
+    }
+}
+
+int Run() throws Failure {
+    let text = io.ReadStdinUtf8()?(Failure.Read);
+    var cursor = scanner.Cursor(0);
+    return Count(text, mut cursor, 0)?;
+}
+
+int Main() {
+    return match (Run()) { Ok(n) => n, Err(_) => -1 };
+}

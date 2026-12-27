@@ -33,3 +33,35 @@ fn readonly_example_is_the_actual_version_one_diagnostic() {
     let errors = lite::check(&source, true).err().unwrap();
     assert_eq!(lite::report::errors("player.lite", &errors), expected);
 }
+
+#[test]
+fn module_examples_match_the_two_file_native_fixture() {
+    let examples = blocks(include_str!("../docs/design/v0.2.0/README.md"), "csharp");
+    for (index, file) in [
+        include_str!("v02/duo/scanner.lite"),
+        include_str!("v02/duo/main.lite"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (_, body) = examples[index].split_once('\n').unwrap();
+        assert_eq!(body, *file);
+    }
+}
+
+#[test]
+fn digit_example_distinguishes_an_unhandled_call_from_an_incomplete_match() {
+    let example = blocks(include_str!("../docs/design/v0.2.0/language.md"), "csharp")[0];
+    lite::check(example, true).unwrap();
+    let missing = example.replace("DigitError.Invalid(_) => 2", "");
+    let errors = lite::check(&missing, true).unwrap_err();
+    assert_eq!(errors[0].code, "E0701");
+    assert_eq!(errors[0].missing_variants, ["Invalid"]);
+    let unhandled = example.replace("FirstDigit(text)?", "FirstDigit(text)");
+    let errors = lite::check(&unhandled, true).unwrap_err();
+    assert_eq!(errors[0].code, "E0801");
+    assert_eq!(
+        errors[0].callee_signature.as_deref(),
+        Some("int FirstDigit(string text) throws DigitError")
+    );
+}

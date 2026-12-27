@@ -1,7 +1,7 @@
 use super::*;
 
 fn expression(source: &str) -> Expr {
-    let mut parser = Parser::new(source).unwrap();
+    let mut parser = Parser::new(source, 0).unwrap();
     let expr = parser.expression(0).unwrap();
     assert_eq!(parser.current.text, "");
     assert_eq!(expr.span, Span::new(0, source.len()));
@@ -231,4 +231,232 @@ fn bounds_recursion_and_iterative_chains() {
     }
     let wide = format!("void F() {{ f({}1); }}", "1,".repeat(1_000));
     parse(&wide).unwrap();
+}
+
+#[test]
+fn module_paths_and_spans_survive_parsing() {
+    let source = concat!(
+        "\u{feff}// 中\r\nimport std.io;\r\nimport scanner;\r\n",
+        "pub enum Error { Input(io.InputError), End, }\n",
+        "pub mutable type Reader {\n",
+        "    mut Shared<scanner.Node>? Head;\n",
+        "    mut scanner.Token Read(StringView s, byte b, char c) throws io.InputError {\n",
+        "        let node = shared scanner.Node(null);\n",
+        "        throw io.InputError.IoError(1);\n",
+        "    }\n",
+        "}\n",
+        "void RawWrite(string text) throws io.OutputError;\n",
+        "pub void Write() {}\n"
+    );
+    let p = parse_file(source, 7).unwrap();
+    let raw = |span: Span| {
+        assert_eq!(span.file, 7);
+        &source[span.start..span.end]
+    };
+    assert_eq!(p.imports[0].text, "std.io");
+    assert_eq!(raw(p.imports[0].span), "std.io");
+    assert_eq!(raw(p.imports[1].span), "scanner");
+    assert!(!p.allow_library);
+    let e = &p.enums[0];
+    assert!(e.public);
+    assert_eq!(raw(e.span), "pub enum Error { Input(io.InputError), End, }");
+    assert_eq!(raw(e.variants[0].name.span), "Input");
+    let ty = e.variants[0].payload.as_ref().unwrap();
+    assert_eq!(raw(ty.span), "io.InputError");
+    assert_eq!(ty.ty, Ty::Named("io.InputError".into()));
+    assert!(e.variants[1].payload.is_none());
+    let reader = &p.types[0];
+    assert!(reader.public && reader.mutable);
+    assert!(raw(reader.span).starts_with("pub mutable type Reader"));
+    assert_eq!(
+        reader.fields[0].ty.ty,
+        Ty::Shared("scanner.Node".into(), true)
+    );
+    assert_eq!(raw(reader.fields[0].ty.span), "Shared<scanner.Node>?");
+    let method = &reader.methods[0];
+    assert!(method.mutable && !method.external);
+    assert_eq!(method.ret.ty, Ty::Named("scanner.Token".into()));
+    assert_eq!(raw(method.throws.as_ref().unwrap().span), "io.InputError");
+    assert_eq!(
+        method.params.iter().map(|p| &p.ty.ty).collect::<Vec<_>>(),
+        [&Ty::View, &Ty::Byte, &Ty::Char]
+    );
+    assert!(matches!(&method.body[0].kind, StmtKind::Bind { init, .. }
+        if matches!(&init.kind, ExprKind::Shared(name, _) if name.text == "scanner.Node" && raw(name.span) == "scanner.Node")));
+    let StmtKind::Throw(expr) = &method.body[1].kind else {
+        panic!()
+    };
+    assert_eq!(raw(expr.span), "io.InputError.IoError(1)");
+    assert!(matches!(&expr.kind, ExprKind::Call(member, _)
+        if matches!(&member.kind, ExprKind::Member(inner, _) if matches!(inner.kind, ExprKind::Member(..)))));
+    let raw_write = &p.functions[0];
+    assert!(raw_write.external && !raw_write.public && raw_write.body.is_empty());
+    assert!(raw(raw_write.span).ends_with("io.OutputError;"));
+    assert!(p.functions[1].public && !p.functions[1].external);
+}
+
+#[test]
+fn match_forms_and_propagation_keep_distinct_nodes() {
+    let source = r#"void Scan() throws scanner.Diagnostic {
+        match (scanner.Next()?) {
+            scanner.Step.Found(token) => { Print(token); }
+            scanner.Step.End(_) => {}
+        }
+        let n = match (Read()) {
+            Ok(n) => { yield n + io.Get()?(scanner.Diagnostic.Input).Value; },
+            Err(_) => b'\xFF',
+        };
+    }"#;
+    let p = parse_file(source, 13).unwrap();
+    let raw = |span: Span| {
+        assert_eq!(span.file, 13);
+        &source[span.start..span.end]
+    };
+    let stmts = &p.functions[0].body;
+    let StmtKind::Match(subject, arms) = &stmts[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&subject.kind, ExprKind::Try(call, None) if raw(call.span) == "scanner.Next()")
+    );
+    assert_eq!(raw(subject.span), "scanner.Next()?");
+    assert_eq!(arms[0].pattern.text, "scanner.Step.Found");
+    assert_eq!(raw(arms[0].pattern.span), "scanner.Step.Found");
+    assert_eq!(raw(arms[0].binding.as_ref().unwrap().span), "token");
+    assert_eq!(raw(arms[1].span), "scanner.Step.End(_) => {}");
+    assert_eq!(arms[1].binding.as_ref().unwrap().text, "_");
+    assert!(arms[1].body.is_empty());
+    let StmtKind::Bind { init, .. } = &stmts[1].kind else {
+        panic!()
+    };
+    let ExprKind::Match(subject, arms) = &init.kind else {
+        panic!()
+    };
+    assert!(matches!(subject.kind, ExprKind::Call(..)));
+    assert!(matches!(arms[1].body.kind, ExprKind::Byte(255)));
+    assert_eq!(raw(arms[1].span), r"Err(_) => b'\xFF'");
+    let ExprKind::Block(body) = &arms[0].body.kind else {
+        panic!()
+    };
+    let StmtKind::Yield(expr) = &body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Add, _, rhs) = &expr.kind else {
+        panic!()
+    };
+    let ExprKind::Member(base, _) = &rhs.kind else {
+        panic!()
+    };
+    let ExprKind::Try(call, Some(mapping)) = &base.kind else {
+        panic!()
+    };
+    assert_eq!(raw(call.span), "io.Get()");
+    assert_eq!(mapping.text, "scanner.Diagnostic.Input");
+    assert_eq!(raw(mapping.span), mapping.text);
+    assert_eq!(raw(base.span), "io.Get()?(scanner.Diagnostic.Input)");
+}
+
+#[test]
+fn literals_cover_byte_range_and_unicode_scalars() {
+    for b in 0..=255u8 {
+        assert!(matches!(expression(&format!(r"b'\x{b:02X}'")).kind, ExprKind::Byte(n) if n == b));
+    }
+    for (src, c) in [
+        ("'💡'", '💡'),
+        (r"'\u{1F4A1}'", '💡'),
+        (r"'\u4E2D'", '中'),
+        (r"'\u{10FFFF}'", '\u{10ffff}'),
+        (r"'\''", '\''),
+        (r"'\\'", '\\'),
+        (r"'\0'", '\0'),
+        (r"'\n'", '\n'),
+        (r"'\r'", '\r'),
+        (r"'\t'", '\t'),
+    ] {
+        assert!(matches!(expression(src).kind, ExprKind::Char(value) if value == c));
+    }
+    for (src, code, at) in [
+        ("''", "E0009", "''"),
+        ("'👩‍💻'", "E0009", "'👩‍💻'"),
+        ("b'ab'", "E0009", "b'ab'"),
+        ("'a\r\n", "E0009", "'a"),
+        ("b'a", "E0009", "b'a"),
+        ("b'💡'", "E0010", "💡"),
+        ("b'\t'", "E0010", "\t"),
+        (r"b'\x4G'", "E0004", r"\x4"),
+        (r"b'\x'", "E0004", r"\x"),
+        (r"b'\u0041'", "E0004", r"\u"),
+        (r"'\x41'", "E0004", r"\x"),
+        (r"'\uD800'", "E0004", r"\uD800"),
+        (r"'\u{110000}'", "E0004", r"\u{110000}"),
+        (r"'\u{1234567}'", "E0004", r"\u{123456"),
+        (r#"$"{x"#, "E0003", "{"),
+        (r#"$"{x + "#, "E0003", "{"),
+    ] {
+        let source = format!("// 中\r\nvoid F() {{ let x = {src}");
+        let error = parse_file(&source, 9).unwrap_err().remove(0);
+        assert_eq!(error.code, code, "{src}");
+        let start = source.rfind(at).unwrap();
+        assert_eq!(error.primary, Span::at(9, start, start + at.len()), "{src}");
+    }
+}
+
+#[test]
+fn malformed_v02_syntax_is_rejected_before_resolution() {
+    for src in [
+        "type T {} import a;",
+        "pub import std.io;",
+        "enum K {}",
+        "enum K { A(), B }",
+        "enum K { A(int, int) }",
+        "type T { void F(); }",
+        "type T { pub int Field; }",
+        "void F() { match (x) {} }",
+        "void F() { match (x) { A => 1 } }",
+        "void F() { match (x) { A => {}, B => {} } }",
+        "void F() { return match (x) { A => 1 B => 2 }; }",
+        "void F() { return match (x) { A(a, b) => 1 }; }",
+        "void F() { let x = { 1 }; }",
+        "void F() { let x = a?; }",
+        "void F() { F()??; }",
+        "void F() { F()?(); }",
+        "void F() { F()?E.Bad; }",
+    ] {
+        assert!(parse(src).is_err(), "{src}");
+    }
+    for keyword in ["import", "pub", "enum", "match", "yield", "throws", "throw"] {
+        let source = format!("void F() {{ let {keyword} = 1; }}");
+        let error = bad(&source);
+        assert_eq!(&source[error.primary.start..error.primary.end], keyword);
+        assert_eq!(error.suggestions[0].0, "rename");
+    }
+    for separator in [",", " throws"] {
+        let source = format!("void F() throws io.InputError{separator} io.OutputError {{}}");
+        let error = parse_file(&source, 4).unwrap_err().remove(0);
+        assert_eq!(error.code, "E0802");
+        assert_eq!(error.related[0].0, Span::at(4, 16, 29));
+        assert_eq!(error.primary.file, 4);
+        assert_eq!(
+            &source[error.primary.start..error.primary.end],
+            "io.OutputError"
+        );
+    }
+    let errors = parse("int F() { return { yield; }; }").unwrap_err();
+    assert_eq!(errors[0].code, "E0704");
+}
+
+#[test]
+fn nested_blocks_and_matches_obey_the_tree_limit() {
+    for part in ["{ yield ", "match (x) { A => "] {
+        let source = format!("void F() {{ return {}", part.repeat(1_000));
+        assert_eq!(bad(&source).code, "E0006");
+    }
+    let source = format!("void F() {{ {}", "match (x) { A => {".repeat(1_000));
+    assert_eq!(bad(&source).code, "E0006");
+    let source = format!(
+        "void F() {{ return {{ yield x{}; }}{}; }}",
+        ".a".repeat(32),
+        ".b".repeat(32)
+    );
+    assert_eq!(bad(&source).code, "E0006");
 }

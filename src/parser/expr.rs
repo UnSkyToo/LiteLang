@@ -2,12 +2,20 @@ use super::*;
 
 impl Parser<'_> {
     pub(super) fn expression(&mut self, depth: usize) -> Result<Expr> {
-        self.pratt(depth, 0, &mut 0)
+        let mut height = 0;
+        let expr = self.pratt(depth, 0, &mut height)?;
+        self.deepest = self.deepest.max(depth + height - 1);
+        Ok(expr)
     }
 
     // Both recursion and the resulting tree must be bounded. A long left-associative
     // chain needs little parser stack but could overflow the stack when dropped.
-    fn pratt(&mut self, depth: usize, min: u8, parent_height: &mut usize) -> Result<Expr> {
+    pub(super) fn pratt(
+        &mut self,
+        depth: usize,
+        min: u8,
+        parent_height: &mut usize,
+    ) -> Result<Expr> {
         Self::check_depth(depth, self.current.span)?;
         let start = self.current.span.start;
         let mut height = 0;
@@ -26,6 +34,10 @@ impl Parser<'_> {
                     ExprKind::Member(Box::new(left), self.name()?)
                 }
                 "(" => ExprKind::Call(Box::new(left), self.arguments(depth, &mut next_height)?),
+                "?" if matches!(left.kind, ExprKind::Call(..)) => {
+                    self.advance()?;
+                    ExprKind::Try(Box::new(left), self.mapping()?)
+                }
                 "with" => {
                     self.advance()?;
                     let fields = self.list("{", "}", |p| {
@@ -58,15 +70,44 @@ impl Parser<'_> {
         Ok(left)
     }
 
+    fn mapping(&mut self) -> Result<Option<Name>> {
+        let invalid = |span| -> Box<Diagnostic> {
+            Diagnostic::new("E0803", span, "错误映射应写成 ?(错误类型.分支)").into()
+        };
+        if !self.eat("(")? {
+            if is_identifier(self.current) {
+                return Err(invalid(self.current.span));
+            }
+            return Ok(None);
+        }
+        if !is_identifier(self.current) {
+            return Err(invalid(self.current.span));
+        }
+        let path = self.path()?;
+        if !self.eat(")")? {
+            return Err(invalid(self.current.span));
+        }
+        Ok(Some(path))
+    }
+
     fn prefix(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let token = self.current;
         match token.text {
-            "\"" | "$\"" => return self.string(depth, height),
+            "match" => self.match_expression(depth, height),
+            "{" => {
+                // Include the deepest statement/expression when bounding postfix chains.
+                let outer = std::mem::replace(&mut self.deepest, depth);
+                let body = self.block(depth)?;
+                *height = self.deepest - depth;
+                self.deepest = outer;
+                Ok(ExprKind::Block(body))
+            }
+            "\"" | "$\"" => self.string(depth, height),
             "(" => {
                 self.advance()?;
                 let inner = self.pratt(depth + 1, 0, height)?;
                 self.expect(")")?;
-                return Ok(inner.kind);
+                Ok(inner.kind)
             }
             "-" | "!" => {
                 self.advance()?;
@@ -76,21 +117,36 @@ impl Parser<'_> {
                     UnOp::Not
                 };
                 let operand = self.pratt(depth + 1, 7, height)?;
-                return Ok(ExprKind::Unary(op, Box::new(operand)));
+                Ok(ExprKind::Unary(op, Box::new(operand)))
             }
             "shared" => {
                 self.advance()?;
-                let name = self.name()?;
-                return Ok(ExprKind::Shared(name, self.arguments(depth, height)?));
+                let name = self.path()?;
+                Ok(ExprKind::Shared(name, self.arguments(depth, height)?))
             }
-            _ => {}
+            _ => self.atom(),
         }
-        let kind = match token.text {
-            "true" | "false" => ExprKind::Bool(token.text == "true"),
-            "null" => ExprKind::Null,
-            text if is_identifier(text) => ExprKind::Name(token.name()),
-            text if text.starts_with(|c: char| c.is_ascii_digit()) => {
-                let n = text
+    }
+
+    fn match_expression(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        let subject = self.match_subject(depth, height)?;
+        let arms = self.braced_items(|p| p.arm(|p| p.pratt(depth + 1, 0, height)))?;
+        Ok(ExprKind::Match(Box::new(subject), arms))
+    }
+
+    fn atom(&mut self) -> Result<ExprKind> {
+        let token = self.current;
+        let kind = match token.kind {
+            TokenKind::Byte(value) => ExprKind::Byte(value),
+            TokenKind::Char(value) => ExprKind::Char(value),
+            TokenKind::Word if matches!(token.text, "true" | "false") => {
+                ExprKind::Bool(token.text == "true")
+            }
+            TokenKind::Word if token.text == "null" => ExprKind::Null,
+            _ if is_identifier(token) => ExprKind::Name(token.name()),
+            TokenKind::Digits => {
+                let n = token
+                    .text
                     .parse()
                     .map_err(|_| Diagnostic::new("E0007", token.span, "整数常量超出 int 范围"))?;
                 ExprKind::Int(n)
@@ -133,7 +189,18 @@ impl Parser<'_> {
             if delimiter.text == "\"" {
                 return Ok(ExprKind::Interpolate(parts));
             }
-            parts.push(self.pratt(depth + 1, 0, height)?);
+            let expr = self.pratt(depth + 1, 0, height);
+            if self.current.kind == TokenKind::Eof
+                && !expr.as_ref().is_err_and(|e| e.code != "E0005")
+            {
+                return Err(Diagnostic::new(
+                    "E0003",
+                    delimiter.span,
+                    "插值表达式缺少结束花括号 '}'",
+                )
+                .into());
+            }
+            parts.push(expr?);
             // The lexer is already just past '}'. Resume in string mode, so
             // whitespace, quotes and // following the hole remain literal text.
             if self.current.text != "}" {
