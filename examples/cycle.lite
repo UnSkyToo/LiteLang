@@ -1,0 +1,16 @@
+mutable type Node {
+    int Id;
+    mut Shared<Node>? Next;
+}
+
+void MakeCycle() {
+    var a = shared Node(1, null);
+    var b = shared Node(2, null);
+    a.Next = b;
+    b.Next = a;
+}
+
+int Main() {
+    MakeCycle();
+    return 0;
+}

@@ -1,0 +1,9 @@
+/target/
+/dist/
+.lite/
+*.exe
+*.obj
+*.ll
+*.map
+*.pdb
+__pycache__/

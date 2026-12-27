@@ -1,0 +1,10 @@
+# Example offsets in the CLI contract are UTF-8 bytes with LF line endings.
+*.lite text eol=lf
+*.rs text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf

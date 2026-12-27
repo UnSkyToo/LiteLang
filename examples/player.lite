@@ -1,0 +1,29 @@
+type Snapshot {
+    string Name;
+    int HP;
+}
+
+mutable type Player {
+    string Name;
+    mut int HP;
+
+    Snapshot Save() {
+        return Snapshot(this.Name, this.HP);
+    }
+
+    mut void Damage(int amount) {
+        this.HP -= amount;
+    }
+}
+
+void Hit(mut Player target) {
+    target.Damage(10);
+}
+
+int Main() {
+    var player = Player("阿青", 100);
+    let before = player.Save();
+    Hit(mut player);
+    print($"{before.Name} {before.HP} -> {player.HP}");
+    return 0;
+}

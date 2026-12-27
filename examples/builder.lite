@@ -1,0 +1,12 @@
+string Finish(move StringBuilder b) {
+    return string.From(move b);
+}
+
+int Main() {
+    var builder = StringBuilder();
+    builder.Append("Lite");
+    builder.Append("Lang");
+    let name = Finish(move builder);
+    print(name);
+    return 0;
+}

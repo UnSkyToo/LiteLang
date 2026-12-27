@@ -1,0 +1,204 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "python": "3.11.9",
+  "llvm": "20.1.8 (llvmlite 0.46.0)",
+  "msvc": "19.52.37029",
+  "sdk": "10.0.26100.0",
+  "compiler_bytes": 1114112,
+  "programs": {
+    "add": {
+      "build": {
+        "median_ms": 412.269,
+        "samples_ms": [
+          397.657,
+          412.269,
+          419.78,
+          522.336,
+          390.029
+        ]
+      },
+      "run": {
+        "median_ms": 9.765,
+        "samples_ms": [
+          8.219,
+          8.325,
+          8.749,
+          22.143,
+          8.754,
+          7.836,
+          8.023,
+          8.057,
+          8.132,
+          10.329,
+          8.987,
+          9.765,
+          10.025,
+          10.404,
+          9.142,
+          10.771,
+          9.784,
+          10.319,
+          9.871,
+          10.208,
+          12.008
+        ]
+      },
+      "exe_bytes": 140288,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 0,
+      "probes": [
+        "lite:alloc calls=0 live=0"
+      ]
+    },
+    "player": {
+      "build": {
+        "median_ms": 394.002,
+        "samples_ms": [
+          420.396,
+          401.784,
+          393.118,
+          394.002,
+          390.517
+        ]
+      },
+      "run": {
+        "median_ms": 9.11,
+        "samples_ms": [
+          22.837,
+          9.436,
+          9.517,
+          9.462,
+          8.469,
+          8.32,
+          8.139,
+          8.742,
+          8.949,
+          9.11,
+          8.244,
+          8.383,
+          9.797,
+          9.158,
+          10.554,
+          9.473,
+          9.459,
+          9.219,
+          8.532,
+          8.623,
+          8.831
+        ]
+      },
+      "exe_bytes": 148992,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 4,
+      "probes": [
+        "lite:alloc calls=4 live=0"
+      ]
+    },
+    "builder": {
+      "build": {
+        "median_ms": 370.871,
+        "samples_ms": [
+          387.04,
+          370.871,
+          369.028,
+          385.215,
+          361.062
+        ]
+      },
+      "run": {
+        "median_ms": 19.222,
+        "samples_ms": [
+          10.163,
+          12.354,
+          12.344,
+          10.505,
+          10.621,
+          27.532,
+          11.98,
+          11.513,
+          10.852,
+          18.18,
+          14.129,
+          20.487,
+          20.323,
+          19.222,
+          19.6,
+          19.829,
+          19.772,
+          20.358,
+          20.948,
+          20.301,
+          20.822
+        ]
+      },
+      "exe_bytes": 145408,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:alloc calls=2 live=0"
+      ]
+    },
+    "cycle": {
+      "build": {
+        "median_ms": 418.118,
+        "samples_ms": [
+          403.025,
+          410.012,
+          430.324,
+          418.118,
+          422.074
+        ]
+      },
+      "run": {
+        "median_ms": 11.686,
+        "samples_ms": [
+          23.362,
+          12.093,
+          10.899,
+          22.886,
+          10.959,
+          9.613,
+          24.202,
+          9.799,
+          10.639,
+          27.276,
+          23.88,
+          29.575,
+          12.29,
+          13.246,
+          11.686,
+          10.871,
+          10.86,
+          10.244,
+          8.002,
+          8.635,
+          12.879
+        ]
+      },
+      "exe_bytes": 143872,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:gc live=2",
+        "lite:gc live=0",
+        "lite:alloc calls=2 live=0"
+      ]
+    }
+  },
+  "strict_path": "--no-gc 禁止这条路径依赖追踪式 GC。Main → Via → MakeCycle → shared Node"
+}
