@@ -1,0 +1,5 @@
+int Step(int n) { return n + 7; }
+int Main() {
+    let Step: fn(int) -> int = x => x + 2;
+    return Step(40);
+}

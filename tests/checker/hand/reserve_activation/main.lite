@@ -1,0 +1,11 @@
+mutable type Counter {
+    mut int Value;
+    mut void Use(borrow fn() -> int f) { this.Value += f(); }
+}
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(41);
+    var c = Counter(0);
+    c.Use([c] () => c.Value);
+    return 42;
+}

@@ -12,6 +12,7 @@ impl Parser<'_> {
         let mut imports = true;
         while self.current.kind != TokenKind::Eof {
             let start = self.current.span.start;
+            let checkpoint = self.diagnostics.len();
             let result = if imports && self.current.text == "import" {
                 self.import(program)
             } else {
@@ -19,7 +20,7 @@ impl Parser<'_> {
                 self.declaration(program, start)
             };
             if let Err(error) = result {
-                let span = self.synchronize(error, start, Boundary::Declaration, 0)?;
+                let span = self.discard(error, start, Boundary::Declaration, 0, checkpoint)?;
                 program.error_decls.push(span);
             }
         }
@@ -81,8 +82,11 @@ impl Parser<'_> {
     fn interface(&mut self, start: usize, public: bool) -> Result<Interface> {
         self.advance()?;
         let name = self.name()?;
+        let (type_params, _) = self.type_params(false)?;
+        let constraints = self.constraints()?;
         self.expect("{")?;
         let mut methods = Vec::new();
+        let checkpoint = self.diagnostics.len();
         while !self.eat("}")? {
             if self.current.kind == TokenKind::Eof || self.declaration_keyword() {
                 self.need("}", false)?;
@@ -102,7 +106,7 @@ impl Parser<'_> {
                         && self.current.text == "{"
                         && error.expected == [";"]
                         && self.diagnostics.len() == errors;
-                    self.synchronize(error, first.span.start, Boundary::InterfaceMember, 1)?;
+                    self.discard(error, first.span.start, Boundary::Member, 1, errors)?;
                     if possible_function
                         && self.pending.is_none()
                         && (self.current.kind == TokenKind::Eof || self.declaration_keyword())
@@ -117,8 +121,13 @@ impl Parser<'_> {
                 }
             }
         }
+        if methods.is_empty() {
+            self.reject_empty(checkpoint)?;
+        }
         Ok(Interface {
             name,
+            type_params,
+            constraints,
             public,
             methods,
             span: self.since(start),
@@ -180,8 +189,11 @@ impl Parser<'_> {
                             span: self.since(keyword.start),
                         });
                     } else {
-                        let mut d =
-                            Diagnostic::new("E1503", keyword, "仅顶层函数可以声明 borrow 类型参数");
+                        let mut d = Diagnostic::new(
+                            "E1503",
+                            keyword,
+                            "只有顶层函数和具体类型的方法可以声明 borrow 类型参数",
+                        );
                         d.skipped = Some(keyword);
                         d.recovery = Some("synchronize");
                         self.report(Box::new(d))?;
@@ -197,12 +209,20 @@ impl Parser<'_> {
         Ok((params, borrowed))
     }
 
-    fn paths(&mut self) -> Result<Vec<Name>> {
-        let mut paths = vec![self.path()?];
-        while self.eat(",")? {
-            paths.push(self.path()?);
+    fn interface_refs(&mut self) -> Result<Vec<InterfaceRef>> {
+        let mut refs = Vec::new();
+        loop {
+            let name = self.path()?;
+            let args = self.type_args(0)?;
+            refs.push(InterfaceRef {
+                full_span: self.since(name.span.start),
+                name,
+                args,
+            });
+            if !self.eat(",")? {
+                return Ok(refs);
+            }
         }
-        Ok(paths)
     }
 
     fn constraints(&mut self) -> Result<Vec<Constraint>> {
@@ -211,7 +231,7 @@ impl Parser<'_> {
             let start = self.advance()?.span.start;
             let parameter = self.name()?;
             self.expect(":")?;
-            let bounds = self.paths()?;
+            let bounds = self.interface_refs()?;
             constraints.push(Constraint {
                 parameter,
                 bounds,
@@ -235,19 +255,23 @@ impl Parser<'_> {
         Ok(args)
     }
 
-    fn type_slot(&mut self, depth: usize) -> Result<TypeRef> {
-        if matches!(self.current.text, ">" | "," | ")" | "{" | ";" | "") {
+    pub(super) fn type_slot(&mut self, depth: usize) -> Result<TypeRef> {
+        if matches!(
+            self.current.text,
+            ">" | "," | ")" | "{" | ";" | "=" | "->" | ""
+        ) {
             return Ok(TypeRef {
                 ty: Ty::Error,
                 span: self.gap("type")?,
             });
         }
         let start = self.current.span.start;
+        let checkpoint = self.diagnostics.len();
         match self.type_ref(depth) {
             Ok(ty) => Ok(ty),
             Err(error) => Ok(TypeRef {
                 ty: Ty::Error,
-                span: self.synchronize(error, start, Boundary::Type, depth)?,
+                span: self.discard(error, start, Boundary::Type, depth, checkpoint)?,
             }),
         }
     }
@@ -256,6 +280,9 @@ impl Parser<'_> {
         Self::check_depth(depth, self.current.span)?;
         if !is_identifier(self.current) {
             return Err(self.expected("type"));
+        }
+        if let Some(mode) = probe::function_mode(self.current, &self.lexer) {
+            return self.function_type(depth, mode);
         }
         let name = self.path()?;
         let args = self.type_args(depth)?;
@@ -298,6 +325,60 @@ impl Parser<'_> {
         })
     }
 
+    fn function_type(&mut self, depth: usize, mode: FnMode) -> Result<TypeRef> {
+        let start = self.current.span.start;
+        if mode != FnMode::Plain {
+            self.expect("borrow")?;
+            if mode == FnMode::BorrowMut {
+                self.expect("mut")?;
+            }
+        }
+        self.expect("fn")?;
+        self.expect("(")?;
+        let mut params = Vec::new();
+        if !matches!(self.current.text, ")" | "->") {
+            loop {
+                let mode = self.mode()?;
+                let start = self.current.span.start;
+                let checkpoint = self.diagnostics.len();
+                let mut ty = self.type_slot(depth + 1)?.ty;
+                if is_identifier(self.current) || matches!(self.current.text, "move" | "mut") {
+                    // Without a separator there is no reliable parameter
+                    // boundary. Recover this slot up to the next comma or ')'.
+                    self.discard(
+                        self.expected(","),
+                        start,
+                        Boundary::Type,
+                        depth + 1,
+                        checkpoint,
+                    )?;
+                    ty = Ty::Error;
+                }
+                params.push((mode, ty));
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+        }
+        self.need(")", false)?;
+        self.expect("->")?;
+        let ret = self.type_slot(depth + 1)?.ty;
+        let throws = if self.eat("throws")? {
+            Some(self.type_slot(depth + 1)?.ty)
+        } else {
+            None
+        };
+        Ok(TypeRef {
+            ty: Ty::Function(Box::new(FnType {
+                mode,
+                params,
+                ret,
+                throws,
+            })),
+            span: self.since(start),
+        })
+    }
+
     fn type_decl(&mut self, start: usize, public: bool, key: bool) -> Result<TypeDecl> {
         let unique = self.eat("unique")?;
         let mutable = self.eat("mutable")?;
@@ -305,7 +386,7 @@ impl Parser<'_> {
         let name = self.name()?;
         let (type_params, _) = self.type_params(false)?;
         let implements = if self.eat(":")? {
-            self.paths()?
+            self.interface_refs()?
         } else {
             Vec::new()
         };
@@ -340,6 +421,10 @@ impl Parser<'_> {
                 continue;
             }
             let mutable = self.eat("mut")?;
+            if !is_identifier(self.current) {
+                self.synchronize(self.expected("member"), member_start, Boundary::Member, 1)?;
+                continue;
+            }
             let ty = self.type_ref(1)?;
             let name = self.name()?;
             if matches!(self.current.text, "(" | "<") {
@@ -386,10 +471,17 @@ impl Parser<'_> {
             "" | ")" | "}" | "]" | "{" | ";" | "throws"
         ) {
             let start = self.current.span.start;
+            let checkpoint = self.diagnostics.len();
             match self.parameter() {
                 Ok(param) => params.push(param),
                 Err(error) => {
-                    rejected.push(self.synchronize(error, start, Boundary::Parameter, 1)?);
+                    rejected.push(self.discard(
+                        error,
+                        start,
+                        Boundary::Parameter,
+                        1,
+                        checkpoint,
+                    )?);
                 }
             }
             if self.eat(",")? {
@@ -431,14 +523,11 @@ impl Parser<'_> {
         name: Name,
         kind: FunctionKind,
     ) -> Result<Function> {
-        // Resolution diagnoses method-local type parameters at their name (E1001).
-        let (type_params, borrowed) = if kind == FunctionKind::Contract {
-            (vec![], vec![])
-        } else {
-            self.type_params(kind == FunctionKind::Free)?
-        };
+        // Preserve the entire signature even for an interface method whose
+        // own parameters will be rejected by the declaration checker.
+        let (type_params, borrowed) = self.type_params(true)?;
         // Recover a signature with a missing opening parenthesis, but do not
-        // reinterpret fields, generic methods or bodies as contracts.
+        // reinterpret fields or bodies as contracts.
         if kind == FunctionKind::Contract && !matches!(self.current.text, ";" | "<" | "{") {
             self.need("(", false)?;
         } else {
@@ -460,11 +549,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        let constraints = if kind == FunctionKind::Free {
-            self.constraints()?
-        } else {
-            vec![]
-        };
+        let constraints = self.constraints()?;
         let external = kind == FunctionKind::Free && self.eat(";")?;
         let body = if kind == FunctionKind::Contract {
             if self.current.text == "{" {

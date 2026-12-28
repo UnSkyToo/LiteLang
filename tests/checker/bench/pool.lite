@@ -1,0 +1,36 @@
+// In a fresh directory this file shares a module with the production pool.lite.
+// All modes prepare identical keys, including the argument lists. Only the
+// number and kind of operations on the prepared keys change.
+int Main(List<string> args) {
+    if (args.Count != 1) { return 1; }
+    let mode = args[0];
+    let count = 8192;
+    var pool = NewPool(1);
+    var keys = ListBuilder<TypeInfo>();
+    var i = 0;
+    while (i < count) {
+        let leaf = pool.Make("Leaf", i, List<Ty>());
+        if (!Known(leaf)) { return 2; }
+        keys.Add(TypeInfo("List", -1, [leaf], "", List<string>()));
+        i += 1;
+    }
+    if (pool.Count() != count || pool.ArgsCount() != 0 || pool.Hits() != 0) { return 3; }
+    if (mode == "0") { return 0; }
+    foreach (let key in keys) {
+        if (!Known(pool.Intern(key))) { return 4; }
+    }
+    if (pool.Count() != count * 2 || pool.ArgsCount() != count || pool.Hits() != 0) { return 5; }
+    if (mode == "1") { return 0; }
+    if (mode != "2" && mode != "3") { return 6; }
+    foreach (let key in keys) {
+        var found = Unknown();
+        if (mode == "2") { found = pool.Intern(key); }
+        else { found = pool.Find(key); }
+        if (!Known(found) || pool.Get(found).Args[0] != key.Args[0]) { return 7; }
+    }
+    var hits = 0;
+    if (mode == "2") { hits = count; }
+    if (pool.Hits() != hits || pool.ArgsHits() != hits) { return 8; }
+    if (pool.Count() != count * 2 || pool.ArgsCount() != count) { return 9; }
+    return 0;
+}

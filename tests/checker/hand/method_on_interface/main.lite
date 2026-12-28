@@ -1,0 +1,2 @@
+interface Factory { T Echo<T>(T t); }
+int Main() { return 0; }

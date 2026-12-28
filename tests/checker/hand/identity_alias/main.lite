@@ -1,0 +1,9 @@
+import left as origin;
+import right;
+
+// 中文偏移
+int Main() {
+    let a = origin.Diagnostic(42);
+    let b = right.Diagnostic(17);
+    return origin.Code(a);
+}

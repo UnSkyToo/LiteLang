@@ -7,6 +7,28 @@ impl Tree<'_> {
         let span = expr.span;
         match &expr.kind {
             Error => self.error(role, "ErrorExpr", span),
+            Lambda(lambda) => {
+                self.node(
+                    role,
+                    "Lambda",
+                    span,
+                    1 + lambda.captures.len() + lambda.params.len(),
+                    Plain,
+                )?;
+                for (role, kind, bindings) in [
+                    ("capture", "Capture", &lambda.captures),
+                    ("param", "LambdaParam", &lambda.params),
+                ] {
+                    for binding in bindings {
+                        self.node(role, kind, binding.span, 1, Passing(binding.mode))?;
+                        self.name("name", &binding.name)?;
+                    }
+                }
+                match &lambda.body {
+                    LambdaBody::Expr(value) => self.expr("body", value),
+                    LambdaBody::Block(body, span) => self.block("body", *span, body),
+                }
+            }
             Name(n) => self.node(role, "Name", span, 0, Text(&n.text)),
             Int(_) => {
                 // Grouping belongs to the node range, but not to decimal text.
@@ -150,11 +172,17 @@ impl Tree<'_> {
                 self.statements(body)
             }
             Match(subject, arms) => {
+                let arms = self.recovered_items(subject.span.end, span.end, arms, |a| a.span);
                 self.node(role, "MatchExpr", span, arms.len() + 1, Plain)?;
                 self.expr("subject", subject)?;
                 for arm in arms {
-                    self.arm(arm)?;
-                    self.expr("body", &arm.body)?;
+                    match arm {
+                        Ok(arm) => {
+                            self.arm(arm)?;
+                            self.expr("body", &arm.body)?;
+                        }
+                        Err(span) => self.error("arm", "ErrorExpr", span)?,
+                    }
                 }
                 Ok(())
             }

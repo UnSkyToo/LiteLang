@@ -14,7 +14,7 @@ fn stream(bytes: &[u8], status: u8) -> Vec<Value> {
     assert_eq!(
         events.last().unwrap(),
         &json!({
-            "event":"Summary","version":2,"status":if status==0 {"ok"} else {"error"},
+            "event":"Summary","version":3,"status":if status==0 {"ok"} else {"error"},
             "bytes":bytes.len(),"nodes":nodes,"errors":events.len()-nodes-1,"truncated":false
         })
     );
@@ -118,6 +118,157 @@ fn v2_aliases_and_borrowed_parameters_use_declaration_sites() {
             .iter()
             .any(|e| e["role"] == "bound" && e["text"] == "x.I")
     );
+}
+
+#[test]
+fn v3_nested_signatures_own_their_separators_suffixes_and_errors() {
+    let source = "void F() { let fn: borrow mut fn(mut // 位置\r\n api.A, move fn(T, U) -> R?) \
+        -> fn() -> V? throws Inner throws Outer = Id<Pair<fn() -> int, byte>>; }";
+    let events = stream(source.as_bytes(), 0);
+    assert_eq!(
+        spans(source, &events, "FunctionType"),
+        [
+            "borrow mut fn(mut // 位置\r\n api.A, move fn(T, U) -> R?) -> fn() -> V? throws Inner throws Outer",
+            "fn(T, U) -> R?",
+            "fn() -> V? throws Inner",
+            "fn() -> int"
+        ]
+    );
+    assert_eq!(
+        spans(source, &events, "FunctionArg"),
+        ["mut // 位置\r\n api.A", "move fn(T, U) -> R?", "T", "U"]
+    );
+    assert_eq!(spans(source, &events, "OptionalType"), ["R?", "V?"]);
+    let errors: Vec<_> = events
+        .iter()
+        .filter(|e| e["role"] == "throws")
+        .map(|e| e["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(errors, ["Inner", "Outer"]);
+    let annotation = events.iter().find(|e| e["role"] == "annotation").unwrap();
+    assert_eq!(annotation["mode"], "borrow_mut");
+    assert_eq!(annotation["children"], 4);
+    assert!(spans(source, &events, "Name").contains(&"Id<Pair<fn() -> int, byte>>"));
+}
+
+#[test]
+fn v3_distinguishes_list_calls_from_lambdas_inside_match_results() {
+    let source = "void F() { let callback = match (tag) { \
+        Tag.A => [k, mut sum] (mut x, move y) => { sum += x; }, \
+        Tag.B => v => [v](k), }; }";
+    let events = stream(source.as_bytes(), 0);
+    assert_eq!(
+        spans(source, &events, "Lambda"),
+        [
+            "[k, mut sum] (mut x, move y) => { sum += x; }",
+            "v => [v](k)"
+        ]
+    );
+    assert_eq!(spans(source, &events, "Capture"), ["k", "mut sum"]);
+    assert_eq!(
+        spans(source, &events, "LambdaParam"),
+        ["mut x", "move y", "v"]
+    );
+    assert_eq!(spans(source, &events, "Block")[1], "{ sum += x; }");
+    assert_eq!(spans(source, &events, "List"), ["[v]"]);
+    assert_eq!(spans(source, &events, "Call"), ["[v](k)"]);
+}
+
+#[test]
+fn v3_missing_types_and_lambda_bodies_preserve_the_original_gaps() {
+    let source = "void F() { let f: fn(mut , int -> bool = x => ; return x => // 缺值\r\n ";
+    let events = stream(source.as_bytes(), 1);
+    let at = source.find(',').unwrap();
+    assert!(
+        events.contains(&json!({"event":"Node","kind":"ErrorType","role":"type",
+        "start":at,"end":at,"children":0,"code":"E0005"}))
+    );
+    assert_eq!(spans(source, &events, "FunctionArg"), ["mut ", "int"]);
+    assert_eq!(
+        spans(source, &events, "Lambda"),
+        ["x => ", "x => // 缺值\r\n "]
+    );
+    assert_eq!(spans(source, &events, "ErrorExpr"), ["", ""]);
+    let source = "void F(fn() ->  \r\n";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "ErrorDecl"), [source]);
+    assert_eq!(events.last().unwrap()["errors"], 1);
+    assert_eq!(events[2]["expected"], json!(["type"]));
+}
+
+#[test]
+fn discarded_callback_signature_does_not_shift_later_type_slots() {
+    let source = "void F(fn(A fn()->B, C)->D f) {}";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "FunctionArg"), ["A fn()->B", "C"]);
+    assert_eq!(spans(source, &events, "ErrorType"), ["A fn()->B"]);
+    assert_eq!(spans(source, &events, "Type"), ["void", "C", "D"]);
+    let diagnostic = &events[events.len() - 2];
+    assert_eq!(diagnostic["skipped"], json!({"start":10,"end":19}));
+    assert_eq!(diagnostic["expected"], json!([","]));
+
+    let source = "void F(fn(fn() ->   , A)->B f) {}";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "FunctionArg"), ["fn() ->   ", "A"]);
+    let gap = events.iter().find(|e| e["kind"] == "ErrorType").unwrap();
+    assert_eq!(gap["start"], source.find(',').unwrap());
+    assert_eq!(gap["end"], gap["start"]);
+}
+
+#[test]
+fn v3_discarded_subtrees_keep_one_cause_and_do_not_swallow_siblings() {
+    let source = "type Box<T> { T First; , borrow U>(U item) { return item; } T Last; }";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "Field"), ["T First;", "T Last;"]);
+    assert_eq!(
+        spans(source, &events, "ErrorDecl"),
+        [", borrow U>(U item) { return item; }"]
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["kind"] == "ErrorDecl" && e["role"] == "member")
+    );
+    let source = "void F() { let f: (int) -> int = x => x + 1; }";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "ErrorType"), ["(int) -> int"]);
+    assert_eq!(spans(source, &events, "Lambda"), ["x => x + 1"]);
+    assert_eq!(events.last().unwrap()["errors"], 1);
+    let source = "interface I<T> { void (T value); } \
+        void F() { let a = ; return match(x) { .A => x }; \
+        let f: fn(int mut B, C) -> T = Id; let good = 42; } void After() {}";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(events.last().unwrap()["errors"], 4);
+    assert_eq!(
+        spans(source, &events, "ErrorDecl"),
+        ["interface I<T> { void (T value); }"]
+    );
+    assert_eq!(
+        spans(source, &events, "ErrorStmt"),
+        ["return match(x) { .A => x };"]
+    );
+    assert_eq!(spans(source, &events, "ErrorType"), ["int mut B"]);
+    assert_eq!(spans(source, &events, "ErrorExpr"), [""]);
+    assert!(spans(source, &events, "Bind").contains(&"let good = 42;"));
+    assert!(spans(source, &events, "Function").contains(&"void After() {}"));
+}
+
+#[test]
+fn v3_truncated_input_matches_gaps_and_ends_at_a_fatal_hole() {
+    for source in [
+        "void F() { let f: fn() -> int = (  \r\n",
+        "void F() { return x => match(x) { A => x, B  \r\n",
+    ] {
+        let events = stream(source.as_bytes(), 1);
+        let gap = events.iter().find(|e| e["kind"] == "ErrorExpr").unwrap();
+        assert_eq!(gap["start"], source.len());
+        assert_eq!(gap["end"], source.len());
+    }
+    let source = "void F() { let a = ; return $\"中->{Call([limit] x  ";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(events.last().unwrap()["errors"], 2);
+    assert_eq!(events[events.len() - 2]["code"], "E0003");
+    assert_eq!(events[events.len() - 2]["recovery"], "stop");
 }
 
 #[test]

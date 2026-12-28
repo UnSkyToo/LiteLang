@@ -1,0 +1,413 @@
+{
+  "name": "interface-plus",
+  "files": {
+    "current": {
+      "main.lite": "type Diagnostic { int Offset; }\nenum Fault { Full }\n\ninterface DiagnosticSink {\n    mut void Report(Diagnostic diagnostic);\n}\n\nmutable type Counter : DiagnosticSink {\n    mut int Count;\n    pub mut void Report(Diagnostic diagnostic) {\n        this.Count += 1;\n    }\n}\n\nunique mutable type Builder : DiagnosticSink {\n    mut ListBuilder<int> Errors;\n    pub mut void Report(Diagnostic diag) {\n        this.Errors.Add(diag.Offset);\n    }\n}\n\nvoid ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items)\n    where S : DiagnosticSink\n{\n    foreach (let item in items) {\n        sink.Report(item);\n    }\n}\n\nvoid Parse<borrow S>(mut S sink, List<Diagnostic> items)\n    where S : DiagnosticSink\n{\n    ReportAll(mut sink, items[..]);\n}\n\nvoid Run(List<Diagnostic> ds, int cap) {\n    var counter = Counter(0);\n    var builder = Builder(ListBuilder<int>());\n    Parse(mut counter, ds);\n    Parse(mut builder, ds);\n    print($\"{counter.Count}/{builder.Errors.Count}\");\n    foreach (let n in builder.Errors) { print($\"{n}\"); }\n}\n\nint Main() {\n    Run([Diagnostic(8), Diagnostic(3)], 1);\n    return 0;\n}\n"
+    }
+  },
+  "packets": {
+    "signature": "{\"command\":\"context\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:966d01d38381619ec9a8ac764dbd6e6ea3423b667eff677c03ae5c33508e5996\"}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":2,\"start\":0,\"total\":2,\"truncated\":false},\"query\":\"context\",\"resolution\":\"resolved\",\"result\":{\"contract\":{\"by_target\":{\"main.lite\":null},\"constraints\":[],\"effects\":null,\"params\":[{\"definition\":{\"end\":121,\"file\":\"main.lite\",\"start\":111},\"mode\":\"read\",\"name\":\"diagnostic\",\"type\":\"Diagnostic\"}],\"public\":true,\"receiver\":\"mut\",\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[]},\"intent\":\"change-signature\",\"level\":\"direct\",\"references\":[{\"arguments\":[{\"mode\":\"read\",\"site\":{\"end\":593,\"file\":\"main.lite\",\"start\":589}}],\"call\":{\"end\":594,\"file\":\"main.lite\",\"start\":577},\"caller\":\"main.ReportAll\",\"end\":588,\"error_handling\":\"none\",\"file\":\"main.lite\",\"role\":\"call\",\"source\":\"types\",\"start\":582,\"targets\":[\"main.lite\"]}],\"resolution\":\"resolved\",\"symbol\":{\"definition\":{\"end\":99,\"file\":\"main.lite\",\"start\":93},\"kind\":\"method\",\"module\":\"main\",\"name\":\"Report\",\"public\":true,\"qualified\":\"main.DiagnosticSink.Report\",\"targets\":[\"main.lite\"]}},\"selection\":{\"file\":\"main.lite\",\"offset\":93},\"snapshot\":\"sha256:6d79277e98a6fae13d0524c977f670f1d46428a883ad19f38c8510fd008d780e\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "迁移诊断收集链。Report、ReportAll、Parse 都在末尾增加 int cap 并声明 throws Fault。每个实现达到 cap 时在下一次写入前抛 Fault.Full，禁止吞错，保留已写入的计数或按序偏移。Run 必须独立调用两次 Parse，每次成功打印一行 ok，Full 打印一行 full，之后保留原统计。保留方法可见性、实参模式和泛型约束，说明受影响实现和转调点。语法提示：throws 在 where 前，? 传播错误，void 调用可用 match (Save()) { Ok => { print(\"saved\"); } Err(_) => { print(\"failed\"); } }。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。\n仅可通过本轮入口用一个命令替换 start。可选 api check type ownership signature。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\ntype Diagnostic { int Offset; }\nenum Fault { Full }\n\ninterface DiagnosticSink {\n    mut void Report(Diagnostic diagnostic);\n}\n\nmutable type Counter : DiagnosticSink {\n    mut int Count;\n    pub mut void Report(Diagnostic diagnostic) {\n        this.Count += 1;\n    }\n}\n\nunique mutable type Builder : DiagnosticSink {\n    mut ListBuilder<int> Errors;\n    pub mut void Report(Diagnostic diag) {\n        this.Errors.Add(diag.Offset);\n    }\n}\n\nvoid ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items)\n    where S : DiagnosticSink\n{\n    foreach (let item in items) {\n        sink.Report(item);\n    }\n}\n\nvoid Parse<borrow S>(mut S sink, List<Diagnostic> items)\n    where S : DiagnosticSink\n{\n    ReportAll(mut sink, items[..]);\n}\n\nvoid Run(List<Diagnostic> ds, int cap) {\n    var counter = Counter(0);\n    var builder = Builder(ListBuilder<int>());\n    Parse(mut counter, ds);\n    Parse(mut builder, ds);\n    print($\"{counter.Count}/{builder.Errors.Count}\");\n    foreach (let n in builder.Errors) { print($\"{n}\"); }\n}\n\nint Main() {\n    Run([Diagnostic(8), Diagnostic(3)], 1);\n    return 0;\n}\n\n{\"contract\": {\"span\": [84, 123], \"text\": \"mut void Report(Diagnostic diagnostic);\"}, \"counter\": {\"span\": [190, 265], \"text\": \"pub mut void Report(Diagnostic diagnostic) {\\n        this.Count += 1;\\n    }\"}, \"builder\": {\"span\": [353, 435], \"text\": \"pub mut void Report(Diagnostic diag) {\\n        this.Errors.Add(diag.Offset);\\n    }\"}, \"all\": {\"span\": [439, 503], \"text\": \"void ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items)\"}, \"report\": {\"span\": [577, 595], \"text\": \"sink.Report(item);\"}, \"parse\": {\"span\": [605, 661], \"text\": \"void Parse<borrow S>(mut S sink, List<Diagnostic> items)\"}, \"forward\": {\"span\": [697, 728], \"text\": \"ReportAll(mut sink, items[..]);\"}, \"run\": {\"span\": [854, 905], \"text\": \"Parse(mut counter, ds);\\n    Parse(mut builder, ds);\"}}\napi (exit 0, JSON v2, max 8192 bytes)\n{\"command\":\"api\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":1093,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:966d01d38381619ec9a8ac764dbd6e6ea3423b667eff677c03ae5c33508e5996\",\"targets\":[\"main.lite\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":12,\"start\":0,\"total\":12,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"conditional_effects\":[],\"effects\":[],\"enums\":[{\"constraints\":[],\"definition\":{\"end\":42,\"file\":\"main.lite\",\"start\":37},\"equatable\":true,\"equatable_if\":[],\"key\":true,\"module\":\"main\",\"name\":\"Fault\",\"public\":false,\"type_parameters\":[],\"variants\":[{\"definition\":{\"end\":49,\"file\":\"main.lite\",\"start\":45},\"name\":\"Full\",\"payload\":null}]}],\"file\":\"main.lite\",\"files\":[\"main.lite\"],\"functions\":[{\"conditional_effects\":[\"DiagnosticSink.Report\"],\"constraints\":[{\"bounds\":[\"DiagnosticSink\"],\"parameter\":\"S\"}],\"definition\":{\"end\":453,\"file\":\"main.lite\",\"start\":444},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"ReportAll\",\"params\":[{\"mode\":\"mut\",\"name\":\"sink\",\"type\":\"S\"},{\"mode\":\"read\",\"name\":\"items\",\"type\":\"ListView<Diagnostic>\"}],\"public\":false,\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[{\"constraint\":\"borrow\",\"name\":\"S\"}]},{\"conditional_effects\":[\"DiagnosticSink.Report\"],\"constraints\":[{\"bounds\":[\"DiagnosticSink\"],\"parameter\":\"S\"}],\"definition\":{\"end\":615,\"file\":\"main.lite\",\"start\":610},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Parse\",\"params\":[{\"mode\":\"mut\",\"name\":\"sink\",\"type\":\"S\"},{\"mode\":\"read\",\"name\":\"items\",\"type\":\"List<Diagnostic>\"}],\"public\":false,\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[{\"constraint\":\"borrow\",\"name\":\"S\"}]},{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":740,\"file\":\"main.lite\",\"start\":737},\"effects\":[],\"io\":[\"stdout\"],\"module\":\"main\",\"name\":\"Run\",\"params\":[{\"mode\":\"read\",\"name\":\"ds\",\"type\":\"List<Diagnostic>\"},{\"mode\":\"read\",\"name\":\"cap\",\"type\":\"int\"}],\"public\":false,\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[]},{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":1028,\"file\":\"main.lite\",\"start\":1024},\"effects\":[],\"io\":[\"stdout\"],\"module\":\"main\",\"name\":\"Main\",\"params\":[],\"public\":false,\"requires_gc\":false,\"return_type\":\"int\",\"throws\":null,\"type_parameters\":[]}],\"gc_path\":[],\"imports\":[],\"interfaces\":[{\"constraints\":[],\"definition\":{\"end\":77,\"file\":\"main.lite\",\"start\":63},\"methods\":[{\"conditional_effects\":[\"DiagnosticSink.Report\"],\"constraints\":[],\"definition\":{\"end\":99,\"file\":\"main.lite\",\"start\":93},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Report\",\"params\":[{\"mode\":\"read\",\"name\":\"diagnostic\",\"type\":\"Diagnostic\"}],\"public\":false,\"receiver\":\"mut\",\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[]}],\"module\":\"main\",\"name\":\"DiagnosticSink\",\"public\":false,\"type_parameters\":[]}],\"io\":[\"stdout\"],\"module\":\"main\",\"ok\":true,\"requires_gc\":false,\"types\":[{\"constraints\":[],\"constructible\":false,\"definition\":{\"end\":15,\"file\":\"main.lite\",\"start\":5},\"equatable\":true,\"equatable_if\":[],\"fields\":[{\"definition\":{\"end\":28,\"file\":\"main.lite\",\"start\":22},\"mutable\":false,\"name\":\"Offset\",\"public\":false,\"type\":\"int\"}],\"implements\":[],\"key\":false,\"methods\":[],\"module\":\"main\",\"mutable\":false,\"name\":\"Diagnostic\",\"public\":false,\"shared_only\":false,\"type_parameters\":[],\"unique\":false},{\"constraints\":[],\"constructible\":false,\"definition\":{\"end\":147,\"file\":\"main.lite\",\"start\":140},\"equatable\":false,\"equatable_if\":[],\"fields\":[{\"definition\":{\"end\":184,\"file\":\"main.lite\",\"start\":179},\"mutable\":true,\"name\":\"Count\",\"public\":false,\"type\":\"int\"}],\"implements\":[\"DiagnosticSink\"],\"key\":false,\"methods\":[{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":209,\"file\":\"main.lite\",\"start\":203},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Report\",\"params\":[{\"mode\":\"read\",\"name\":\"diagnostic\",\"type\":\"Diagnostic\"}],\"public\":false,\"receiver\":\"mut\",\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[]}],\"module\":\"main\",\"mutable\":true,\"name\":\"Counter\",\"public\":false,\"shared_only\":false,\"type_parameters\":[],\"unique\":false},{\"constraints\":[],\"constructible\":false,\"definition\":{\"end\":296,\"file\":\"main.lite\",\"start\":289},\"equatable\":false,\"equatable_if\":[],\"fields\":[{\"definition\":{\"end\":347,\"file\":\"main.lite\",\"start\":341},\"mutable\":true,\"name\":\"Errors\",\"public\":false,\"type\":\"ListBuilder<int>\"}],\"implements\":[\"DiagnosticSink\"],\"key\":false,\"methods\":[{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":372,\"file\":\"main.lite\",\"start\":366},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Report\",\"params\":[{\"mode\":\"read\",\"name\":\"diag\",\"type\":\"Diagnostic\"}],\"public\":false,\"receiver\":\"mut\",\"requires_gc\":false,\"return_type\":\"void\",\"throws\":null,\"type_parameters\":[]}],\"module\":\"main\",\"mutable\":true,\"name\":\"Builder\",\"public\":false,\"shared_only\":false,\"type_parameters\":[],\"unique\":true}]},\"selection\":null,\"snapshot\":\"sha256:077c0839ebb8471385dc5182a8b6bea44c5903bef2fa1a4dee4a1c6f22c30f92\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "type": "{\"command\":\"type\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:966d01d38381619ec9a8ac764dbd6e6ea3423b667eff677c03ae5c33508e5996\"}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":6,\"start\":0,\"total\":6,\"truncated\":false},\"query\":\"type\",\"resolution\":\"resolved\",\"result\":{\"actual\":{\"status\":\"known\",\"type\":\"void\"},\"call\":{\"contracts\":[{\"end\":99,\"file\":\"main.lite\",\"qualified\":\"main.DiagnosticSink.Report\",\"start\":93}],\"declaration\":{\"end\":99,\"file\":\"main.lite\",\"start\":93},\"member\":\"S.Report\",\"receiver_mode\":\"mut\",\"receiver_type\":\"S\",\"result_type\":\"void\",\"signature\":{\"params\":[{\"mode\":\"read\",\"type\":\"Diagnostic\"}],\"return_type\":\"void\",\"throws\":null},\"site\":{\"end\":594,\"file\":\"main.lite\",\"start\":577},\"status\":\"known\",\"valid\":true},\"definition\":{\"end\":99,\"file\":\"main.lite\",\"start\":93},\"evidence\":[{\"rule\":\"binding_type\",\"site\":{\"end\":474,\"file\":\"main.lite\",\"start\":470},\"type\":\"S\"},{\"actual\":\"Diagnostic\",\"declaration\":{\"end\":110,\"file\":\"main.lite\",\"start\":100},\"index\":0,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":593,\"file\":\"main.lite\",\"start\":589},\"type\":\"Diagnostic\"}],\"instances\":[{\"caller\":{\"declaration\":\"ReportAll\",\"definition\":{\"end\":453,\"file\":\"main.lite\",\"start\":444},\"function_type_arguments\":[\"Counter\"],\"owner_type_arguments\":[]},\"declaration\":\"Counter.Report\",\"definition\":{\"end\":209,\"file\":\"main.lite\",\"start\":203},\"function_type_arguments\":[],\"owner_type_arguments\":[]},{\"caller\":{\"declaration\":\"ReportAll\",\"definition\":{\"end\":453,\"file\":\"main.lite\",\"start\":444},\"function_type_arguments\":[\"Builder\"],\"owner_type_arguments\":[]},\"declaration\":\"Builder.Report\",\"definition\":{\"end\":372,\"file\":\"main.lite\",\"start\":366},\"function_type_arguments\":[],\"owner_type_arguments\":[]}],\"resolution\":\"resolved\",\"selected\":{\"end\":588,\"expression\":{\"end\":594,\"file\":\"main.lite\",\"start\":577},\"file\":\"main.lite\",\"role\":\"member\",\"start\":582},\"status\":\"known\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":582},\"snapshot\":\"sha256:6d79277e98a6fae13d0524c977f670f1d46428a883ad19f38c8510fd008d780e\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "739fca7f7aaee0c8d45fd03c7489849a57d1539673b5273fbb9c3bc468146d81",
+      "json_bytes": 5185,
+      "source_bytes": 0
+    },
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "8e3ab51a0e7b9f8f609f751ed3fa0ba2d75e8445621b275e8246107a2fdbb9b4",
+      "json_bytes": 983,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "a0daf3f948bb331a03ea187060b595eb2f5eafebb2aa56f6c1fdab4254d0d302",
+      "json_bytes": 2297,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "06f4b3d48ca2b19d9ea254e984e1d54f1a99a9181748aa62552eac844c8ef610",
+      "json_bytes": 3614,
+      "source_bytes": 0
+    },
+    "signature": {
+      "file": "packets/signature.txt",
+      "sha256": "b1d164fc4a609a3b9ab4ae007d898667e44c279b001fe7582abd429673450403",
+      "json_bytes": 1526,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "4bce3a62c643a69747b6c86c5b704e009568d104c1621f7fe13a0a6caedf3b21",
+      "json_bytes": 5185,
+      "source_bytes": 1093
+    }
+  },
+  "trace": {
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 5185
+    },
+    "type": {
+      "variant": "current",
+      "command": [
+        "type",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "582",
+        "--why",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 2297
+    },
+    "signature": {
+      "variant": "current",
+      "command": [
+        "context",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--intent",
+        "change-signature",
+        "--offset",
+        "93",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 1526
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5d-b8e2-79f2-893f-89c4f9bbdcec",
+        "instruction_sha256": "4abdc2572663e96e27e5820673ee22053a3df9d9b86404f3788bceebb8063440",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "interface-plus",
+        "reply_bytes": 1703,
+        "reply_sha256": "bb6fb5485ae17d2810c217338bbb7255bcf4aef7c936d7e98f4f14d1cb8a2852",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:16:34.872961+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 8086,
+              "sha256": "4bce3a62c643a69747b6c86c5b704e009568d104c1621f7fe13a0a6caedf3b21",
+              "json_bytes": 5185,
+              "source_bytes": 1093
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:38.635716+00:00",
+              "argv": [
+                "signature"
+              ],
+              "exit": 0,
+              "bytes": 1526,
+              "sha256": "b1d164fc4a609a3b9ab4ae007d898667e44c279b001fe7582abd429673450403",
+              "json_bytes": 1526,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:16:42.221084+00:00",
+              "argv": [
+                "type"
+              ],
+              "exit": 0,
+              "bytes": 2297,
+              "sha256": "a0daf3f948bb331a03ea187060b595eb2f5eafebb2aa56f6c1fdab4254d0d302",
+              "json_bytes": 2297,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 8086,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:38.635716+00:00",
+              "argv": [
+                "signature"
+              ],
+              "exit": 0,
+              "bytes": 1526,
+              "sha256": "b1d164fc4a609a3b9ab4ae007d898667e44c279b001fe7582abd429673450403",
+              "json_bytes": 1526,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:16:42.221084+00:00",
+              "argv": [
+                "type"
+              ],
+              "exit": 0,
+              "bytes": 2297,
+              "sha256": "a0daf3f948bb331a03ea187060b595eb2f5eafebb2aa56f6c1fdab4254d0d302",
+              "json_bytes": 2297,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 3823,
+          "check_rounds": 0,
+          "denied": 0,
+          "bytes": 11909,
+          "json_bytes": 9008,
+          "source_bytes": 1093,
+          "instruction_bytes": 451,
+          "initial_bytes": 8537
+        },
+        "passed": true,
+        "rationale_for_review": "类型查询确认 DiagnosticSink.Report 的两个具体实现为 Counter.Report 和 Builder.Report。两者均在写入前检查已有数量，超限时保留已写入的计数和有序偏移。ReportAll 与 Parse 逐层传入 cap 并用 ? 传播错误，保留原有可见性、参数模式及泛型约束。Run 独立处理两次调用，首次失败不会跳过第二次。Fault 当前只有 Full，若新增错误变体需细分 Err 分支。只读入口无法验证修改后的编译和运行结果。当前示例预期依次输出 full、full、1/1、8，另需验证空输入、零容量、恰好达到容量及超限一项。",
+        "impact": {
+          "before_ok": true,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [],
+          "retest": [
+            "allocation_and_copy",
+            "data",
+            "external_effects",
+            "output_protocol",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1556,
+                "file": "main.lite",
+                "start": 1552
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Visible",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1587,
+                "file": "main.lite",
+                "start": 1578
+              },
+              "symbol": "Visible",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Run",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1603,
+                "file": "main.lite",
+                "start": 1593
+              },
+              "symbol": "Run",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Parse",
+              "effects": [],
+              "function_type_arguments": [
+                "Counter"
+              ],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1163,
+                "file": "main.lite",
+                "start": 1136
+              },
+              "symbol": "Parse$F3",
+              "type_arguments": [
+                "Counter"
+              ]
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Parse",
+              "effects": [],
+              "function_type_arguments": [
+                "Builder"
+              ],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1279,
+                "file": "main.lite",
+                "start": 1252
+              },
+              "symbol": "Parse$F4",
+              "type_arguments": [
+                "Builder"
+              ]
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "ReportAll",
+              "effects": [],
+              "function_type_arguments": [
+                "Counter"
+              ],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1001,
+                "file": "main.lite",
+                "start": 966
+              },
+              "symbol": "ReportAll$F5",
+              "type_arguments": [
+                "Counter"
+              ]
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "ReportAll",
+              "effects": [],
+              "function_type_arguments": [
+                "Builder"
+              ],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 1001,
+                "file": "main.lite",
+                "start": 966
+              },
+              "symbol": "ReportAll$F6",
+              "type_arguments": [
+                "Builder"
+              ]
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Counter.Report",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 840,
+                "file": "main.lite",
+                "start": 818
+              },
+              "symbol": "Counter.Report",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Builder.Report",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 840,
+                "file": "main.lite",
+                "start": 818
+              },
+              "symbol": "Builder.Report",
+              "type_arguments": []
+            }
+          ],
+          "exit": 0,
+          "stdout": "full\nfull\n1/1\n8\nok\nok\n0/0\nfull\nfull\n0/0\nok\nok\n2/2\n4\n1\nfull\nfull\n2/2\n9\n5\n",
+          "stderr": "lite:copy bytes=107\r\nlite:list copies=0 retains=0 releases=10\r\nlite:alloc calls=52 live=0\r\n",
+          "text_bytes": 107,
+          "list_copies": 0,
+          "retains": 0,
+          "releases": 10,
+          "allocations": 52
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/interface-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\n  \"edits\": {\n    \"contract\": \"mut void Report(Diagnostic diagnostic, int cap) throws Fault;\",\n    \"counter\": \"pub mut void Report(Diagnostic diagnostic, int cap) throws Fault {\\n        if (this.Count >= cap) {\\n            throw Fault.Full;\\n        }\\n        this.Count += 1;\\n    }\",\n    \"builder\": \"pub mut void Report(Diagnostic diag, int cap) throws Fault {\\n        if (this.Errors.Count >= cap) {\\n            throw Fault.Full;\\n        }\\n        this.Errors.Add(diag.Offset);\\n    }\",\n    \"all\": \"void ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items, int cap) throws Fault\",\n    \"report\": \"sink.Report(item, cap)?;\",\n    \"parse\": \"void Parse<borrow S>(mut S sink, List<Diagnostic> items, int cap) throws Fault\",\n    \"forward\": \"ReportAll(mut sink, items[..], cap)?;\",\n    \"run\": \"match (Parse(mut counter, ds, cap)) {\\n        Ok => { print(\\\"ok\\\"); }\\n        Err(_) => { print(\\\"full\\\"); }\\n    }\\n    match (Parse(mut builder, ds, cap)) {\\n        Ok => { print(\\\"ok\\\"); }\\n        Err(_) => { print(\\\"full\\\"); }\\n    }\"\n  },\n  \"reason\": \"类型查询确认 DiagnosticSink.Report 的两个具体实现为 Counter.Report 和 Builder.Report。两者均在写入前检查已有数量，超限时保留已写入的计数和有序偏移。ReportAll 与 Parse 逐层传入 cap 并用 ? 传播错误，保留原有可见性、参数模式及泛型约束。Run 独立处理两次调用，首次失败不会跳过第二次。Fault 当前只有 Full，若新增错误变体需细分 Err 分支。只读入口无法验证修改后的编译和运行结果。当前示例预期依次输出 full、full、1/1、8，另需验证空输入、零容量、恰好达到容量及超限一项。\"\n}"
+    }
+  ]
+}

@@ -37,6 +37,9 @@ fn fixture(src: &str) -> Analysis {
         index,
         truncated: false,
         checked: BTreeMap::new(),
+        partial: BTreeMap::new(),
+        types: Default::default(),
+        target_diagnostics: BTreeMap::new(),
     }
 }
 

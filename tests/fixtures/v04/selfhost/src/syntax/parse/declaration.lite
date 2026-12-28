@@ -1,0 +1,308 @@
+import syntax.scanner;
+import syntax.ast;
+
+void TypeParameters(mut Parser p, mut ListBuilder<ast.Edge> edges, bool allowBorrow) {
+    if (!p.Eat("<")) { return; }
+    while (true) {
+        // A lone "borrow" is a parameter name, even in a free function.
+        if (p.At("borrow") && Identifier(p.Source, Peek(p))) {
+            let keyword = p.Current.At;
+            p.Advance();
+            if (allowBorrow) {
+                let text = p.Text();
+                p.Advance();
+                Add(mut edges, "type_param", p.Make(ast.NodeKind.NameNode, keyword.Start, List<ast.Edge>(), text, "borrow"));
+            } else {
+                Add(mut edges, "type_param", Name(mut p, false, 0));
+                p.Report(ast.Diagnostic("E1503", keyword, "", "", "synchronize", keyword));
+            }
+        } else {
+            Add(mut edges, "type_param", Name(mut p, false, 0));
+        }
+        if (!p.Eat(",")) { break; }
+    }
+    p.Need(">");
+}
+
+void Paths(mut Parser p, mut ListBuilder<ast.Edge> edges, string role) {
+    while (true) {
+        if (!p.HasName()) {
+            p.Fail("E0005", "identifier");
+            return;
+        }
+        let start = p.Start();
+        let text = Path(mut p, false);
+        let span = p.Since(start);
+        Add(mut edges, role, p.Leaf(ast.NodeKind.NameNode, span, text));
+        if (!p.Eat(",")) { break; }
+    }
+}
+
+void Constraints(mut Parser p, mut ListBuilder<ast.Edge> edges) {
+    while (p.At("where")) {
+        let start = p.Start();
+        p.Advance();
+        var parts = ListBuilder<ast.Edge>();
+        Add(mut parts, "parameter", Name(mut p, false, 0));
+        p.Need(":");
+        Paths(mut p, mut parts, "bound");
+        Add(mut edges, "constraint", p.Make(ast.NodeKind.ConstraintNode, start, List<ast.Edge>.From(move parts), "", ""));
+    }
+}
+
+void Parameter(mut Parser p, mut ListBuilder<ast.Edge> edges) {
+    let start = p.Start();
+    let mode = Mode(mut p);
+    if (!p.HasName()) {
+        let skipped = Synchronize(mut p, "parameter", "type", start, 1);
+        Add(mut edges, "param", p.Leaf(ast.NodeKind.ErrorTypeNode, skipped, "E0005"));
+        return;
+    }
+    let ty = TypeRef(mut p, 1);
+    if (!p.HasName()) {
+        let skipped = Synchronize(mut p, "parameter", "identifier", start, 1);
+        Add(mut edges, "param", p.Leaf(ast.NodeKind.ErrorTypeNode, skipped, "E0005"));
+        return;
+    }
+    let name = Name(mut p, false, 1);
+    let pair = [ast.Edge("type", ty), ast.Edge("name", name)];
+    Add(mut edges, "param", p.Make(ast.NodeKind.ParameterNode, start, pair, mode, ""));
+}
+
+enum FunctionKind { Free, Method, Contract }
+
+ast.NodeId Function(mut Parser p, int start, string flags,
+                    ast.NodeId result, ast.NodeId name, FunctionKind kind) {
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "return", result);
+    Add(mut edges, "name", name);
+    if (kind != FunctionKind.Contract) {
+        TypeParameters(mut p, mut edges, kind == FunctionKind.Free);
+    }
+    p.Need("(");
+    while (!p.Done() && !Close(p) && !p.At("{") && !p.At(";") && !p.At("throws")) {
+        Parameter(mut p, mut edges);
+        if (p.Eat(",")) {
+            if (p.At(")")) { Parameter(mut p, mut edges); }
+            continue;
+        }
+        if (!p.HasName() && !p.At("mut") && !p.At("move")) { break; }
+        p.Need(",");
+    }
+    p.Need(")");
+    if (p.Eat("throws")) {
+        let first = TypeRef(mut p, 1);
+        Add(mut edges, "throws", first);
+        if (p.Eat(",") || p.Eat("throws")) {
+            if (!p.HasName()) { p.Fail("E0005", "type"); }
+            let second = TypeRef(mut p, 1);
+            let at = p.Tree.Get(second).Location;
+            if (!p.Halted()) {
+                let previous = p.Tree.Get(first).Location;
+                p.Tree.Relate(at, previous, "first_error_type");
+                p.Fail("E0802", "");
+                p.FaultAt = at;
+            }
+            return p.Leaf(ast.NodeKind.ErrorDeclNode, at, "E0802");
+        }
+    }
+    if (kind == FunctionKind.Free) { Constraints(mut p, mut edges); }
+    if (kind == FunctionKind.Contract) {
+        if (p.At("{")) { p.Fail("E0005", ";"); }
+        p.Need(";");
+    } else if (kind == FunctionKind.Method || !p.Eat(";")) {
+        Add(mut edges, "body", Block(mut p, 0, ast.NodeKind.BlockNode));
+    }
+    return p.Make(ast.NodeKind.FunctionNode, start, List<ast.Edge>.From(move edges), "", flags);
+}
+
+ast.NodeId Interface(mut Parser p, int start, string flags) {
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "name", Name(mut p, false, 0));
+    p.Need("{");
+    while (!p.Done() && !p.At("}") && !DeclarationKeyword(p)) {
+        let first = p.Current;
+        let before = first.At.Start;
+        let cursor = p.Cursor;
+        let previous = p.Previous;
+        let errors = p.Tree.ErrorCount();
+        var receiver = "";
+        if (p.Eat("mut")) { receiver = "mut"; }
+        if (!p.HasName()) { p.Fail("E0005", "type"); }
+        if (p.Fault == "") {
+            let result = TypeRef(mut p, 1);
+            let name = Name(mut p, false, 1);
+            let method = Function(mut p, before, receiver, result, name, FunctionKind.Contract);
+            if (p.Fault == "") { Add(mut edges, "member", method); }
+        }
+        if (p.Fault != "") {
+            let diag = SkipDiagnostic(mut p, "member", "", before, 1);
+            // A clean non-mut signature with a body may start the next declaration.
+            // A closing interface brace after that body rules out this recovery.
+            if (Identifier(p.Source, first) && diag.Expected == ";" && diag.Found == "{" &&
+                !p.Stopped && p.Tree.ErrorCount() == errors &&
+                (p.Current.Kind == "end" || DeclarationKeyword(p))) {
+                p.Current = first;
+                p.Cursor = cursor;
+                p.Previous = previous;
+                break;
+            }
+            p.Report(diag);
+        }
+        if (before == p.Start()) { break; }
+    }
+    p.Need("}");
+    return p.Make(ast.NodeKind.InterfaceNode, start, List<ast.Edge>.From(move edges), "", flags);
+}
+
+ast.NodeId Member(mut Parser p) {
+    let start = p.Start();
+    var flags = "";
+    if (p.Eat("pub")) {
+        flags = "pub";
+        if (p.At("constructor") && Spells(p.Source, Peek(p), ";")) {
+            p.Advance();
+            p.Advance();
+            return p.Make(ast.NodeKind.ConstructorNode, start, List<ast.Edge>(), "", flags);
+        }
+    }
+    if (p.Eat("mut")) { flags = Flag(flags, "mut"); }
+    if (!p.HasName()) { return Recover(mut p, "member", ast.NodeKind.ErrorDeclNode, start, 1); }
+    let ty = TypeRef(mut p, 1);
+    let name = Name(mut p, false, 1);
+    if (p.At("(") || p.At("<")) { return Function(mut p, start, flags, ty, name, FunctionKind.Method); }
+    p.Need(";");
+    return p.Make(ast.NodeKind.FieldNode, start, [ast.Edge("type", ty), ast.Edge("name", name)], "", flags);
+}
+
+ast.NodeId Variant(mut Parser p) {
+    let start = p.Start();
+    if (!p.HasName()) {
+        let at = p.Current.At;
+        p.Fail("E0005", "identifier");
+        return p.Leaf(ast.NodeKind.ErrorDeclNode, at, "E0005");
+    }
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "name", Name(mut p, false, 1));
+    if (p.Eat("(")) {
+        Add(mut edges, "payload", TypeRef(mut p, 1));
+        p.Need(")");
+    }
+    return p.Make(ast.NodeKind.VariantNode, start, List<ast.Edge>.From(move edges), "", "");
+}
+
+ast.NodeId Aggregate(mut Parser p, int start, string flags, bool variants) {
+    if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "name", Name(mut p, false, 1));
+    TypeParameters(mut p, mut edges, false);
+    if (!variants && p.Eat(":")) { Paths(mut p, mut edges, "implements"); }
+    Constraints(mut p, mut edges);
+    p.Need("{");
+    var constructorSeen = false;
+    var constructorAt = scanner.Span(0, 0);
+    if (variants && p.At("}")) { p.Fail("E0005", "identifier"); }
+    while (!p.Done() && !p.At("}")) {
+        let before = p.Start();
+        if (variants) {
+            Add(mut edges, "variant", Variant(mut p));
+            if (p.Eat(",")) { continue; }
+            if (!p.HasName()) { break; }
+            p.Need(",");
+        } else {
+            let member = Member(mut p);
+            let node = p.Tree.Get(member);
+            if (node.Kind == "Constructor" && constructorSeen) {
+                let at = node.Location;
+                p.Tree.Relate(at, constructorAt, "first_constructor");
+                p.Report(ast.Diagnostic("E1201", at, "", "", "synchronize", at));
+            } else {
+                if (node.Kind == "Constructor") {
+                    constructorAt = node.Location;
+                    constructorSeen = true;
+                }
+                Add(mut edges, "member", member);
+            }
+        }
+        if (before == p.Start()) { break; }
+    }
+    p.Need("}");
+    let kind = {
+        if (variants) { yield ast.NodeKind.EnumDeclNode; }
+        yield ast.NodeKind.TypeDeclNode;
+    };
+    return p.Make(kind, start, List<ast.Edge>.From(move edges), "", flags);
+}
+
+ast.NodeId Declaration(mut Parser p) {
+    let start = p.Start();
+    var flags = "";
+    if (p.Eat("pub")) { flags = "pub"; }
+    if (p.Eat("interface")) { return Interface(mut p, start, flags); }
+    if (KeyModifier(p)) {
+        flags = Flag(flags, "key");
+        p.Advance();
+    }
+    if (p.Eat("enum")) { return Aggregate(mut p, start, flags, true); }
+    if (p.At("unique") || p.At("mutable") || p.At("type")) {
+        if (p.Eat("unique")) { flags = Flag(flags, "unique"); }
+        if (p.Eat("mutable")) { flags = Flag(flags, "mutable"); }
+        p.Need("type");
+        return Aggregate(mut p, start, flags, false);
+    }
+    if (!p.HasName()) { return BadDeclaration(mut p, "declaration", start); }
+    let result = TypeRef(mut p, 1);
+    if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+    let name = Name(mut p, false, 1);
+    return Function(mut p, start, flags, result, name, FunctionKind.Free);
+}
+
+ast.NodeId Import(mut Parser p) {
+    let start = p.Start();
+    p.Advance();
+    if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+    let text = Path(mut p, true);
+    if (text == "") { return BadDeclaration(mut p, "identifier", start); }
+    var edges = ListBuilder<ast.Edge>();
+    if (p.Eat("as")) {
+        if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+        Add(mut edges, "alias", Name(mut p, false, 0));
+    }
+    if (!p.Done() && !p.At(";") && !DeclarationStart(p)) { return BadDeclaration(mut p, ";", start); }
+    p.Need(";");
+    return p.Make(ast.NodeKind.ImportNode, start, List<ast.Edge>.From(move edges), text, "");
+}
+
+ast.NodeId File(mut Parser p) {
+    var edges = ListBuilder<ast.Edge>();
+    var imports = true;
+    while (!p.Done()) {
+        let start = p.Start();
+        if (imports && p.At("import")) {
+            let item = Import(mut p);
+            if (!p.Stopped) {
+                Add(mut edges, "import", item);
+            }
+        } else {
+            imports = false;
+            let item = Declaration(mut p);
+            if (p.Fault != "") {
+                let error = Discard(mut p, "declaration", ast.NodeKind.ErrorDeclNode, start, 0);
+                if (!p.Stopped) { Add(mut edges, "decl", error); }
+            } else if (!p.Stopped) {
+                Add(mut edges, "decl", item);
+            }
+        }
+        if (start == p.Start() && !p.Done()) {
+            // Defensive progress guard for a new production that only inserted
+            // delimiters. Consume a complete construct, never a string opening.
+            Add(mut edges, "decl", Recover(mut p, "declaration", ast.NodeKind.ErrorDeclNode, start, 1));
+        }
+    }
+    if (p.Current.Kind == "failed") {
+        let error = p.Current;
+        p.Stop(error.Data, error.At);
+    }
+    let location = scanner.Span(0, p.Source.ByteLength);
+    return p.Tree.AddSyntax(ast.Syntax(ast.NodeKind.FileNode, location, List<ast.Edge>.From(move edges), "", ""));
+}

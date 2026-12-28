@@ -32,6 +32,95 @@ fn body<'a>(ir: &'a str, signature: &str) -> &'a str {
 }
 
 #[test]
+fn nullable_local_without_allocations_needs_no_gc_roots() {
+    let ir = concrete_ir(
+        "mutable type Node { int Value; }
+         int Main() {
+             let root: Shared<Node>? = null;
+             if (let node = root) { return node.Value; }
+             return 42;
+         }",
+    );
+    assert!(!ir.contains("lite_gc_") && !ir.contains("%Root"));
+}
+
+#[test]
+fn callback_callee_precedes_nested_arguments_and_runs_once() {
+    let ir = concrete_ir(
+        r#"
+        int Increment(int x) { return x + 1; }
+        fn(int) -> int Choose() { return Increment; }
+        byte Input() { return b')'; }
+        int Main() { return Choose()(Input()) + Increment(0) - 1; }
+        "#,
+    );
+    let main = body(&ir, "define internal i32 @F.Main(");
+    assert_eq!(main.matches("call %Callback @F.Choose(").count(), 1);
+    assert_eq!(main.matches("call i8 @F.Input(").count(), 1);
+    let (callee, rest) = main.split_once("call i8 @F.Input(").unwrap();
+    assert!(callee.contains("extractvalue %Callback"));
+    let (widen, direct) = rest.split_once("call i32 %").unwrap();
+    assert!(widen.contains("zext i8"));
+    assert!(direct.contains("call i32 @F.Increment(ptr null, ptr "));
+    assert!(!ir.contains("@lite_gc_"));
+}
+
+#[test]
+fn callback_failure_unwinds_partial_list_before_pending_move() {
+    let ir = concrete_ir(
+        r#"
+        enum Fault { Stop }
+        string Stop() throws Fault { throw Fault.Stop; }
+        void Take(move StringBuilder b, List<string> parts) {}
+        void Run(fn(move StringBuilder, List<string>) -> void take) throws Fault {
+            var b = StringBuilder();
+            take(move b, ["first" + "!", Stop()?]);
+        }
+        int Main() { return match (Run(Take)) { Ok => 0, Err(_) => 42 }; }
+        "#,
+    );
+    let run = body(&ir, "define internal i32 @F.Run(");
+    let (staged, rest) = run.split_once("call i32 @F.Stop(").unwrap();
+    assert!(staged.contains("store ptr null"));
+    assert!(staged.contains("call void @lite_list_add("));
+    let (failure, success) = rest.split_once("ret i32 0").unwrap();
+    let (prefix, drops) = failure.split_once("call void @lite_list_release(").unwrap();
+    assert!(!prefix.contains("@lite_drop("));
+    assert_eq!(drops.matches("call void @lite_drop(").count(), 2);
+    assert!(!failure.contains("call void %"));
+    assert_eq!(success.matches("call void %").count(), 1);
+    assert_eq!(success.matches("call void @lite_drop(").count(), 1);
+}
+
+#[test]
+fn generic_method_deduplicates_owner_and_method_arguments() {
+    let ir = concrete_ir(
+        r#"
+        type Pair<T,U> { T Left; U Right; }
+        type Box<T> {
+            T Item;
+            Pair<T,U> Attach<U>(U other) { return Pair<T,U>(this.Item, other); }
+        }
+        int Main() {
+            let b = Box<string>("abc");
+            let one = b.Attach(20);
+            let two = b.Attach<int>(22);
+            let text = b.Attach<string>("xyz");
+            if (text.Right != "xyz") { return 1; }
+            return one.Right + two.Right;
+        }
+        "#,
+    );
+    let methods = ir
+        .lines()
+        .filter(|line| line.starts_with("define internal void @F.Box") && line.contains(".Attach"))
+        .collect::<Vec<_>>();
+    assert_eq!(methods.len(), 2, "{methods:?}");
+    let main = body(&ir, "define internal i32 @F.Main(");
+    assert_eq!(main.matches(".Attach").count(), 3);
+}
+
+#[test]
 fn wide_entry_owns_arguments_only_for_the_main_call() {
     let ir = concrete_ir("int Main(List<string> args) { return args.Count; }");
     let entry = body(&ir, "define i32 @wmain(i32 %argc, ptr %argv)");

@@ -7,7 +7,7 @@ void DeclarationBody(mut Index index, ast.Tree tree, names.ScopeId outer, ast.No
     let file = index.Region(outer).At.File;
     if (let name = Part(tree, node, "name")) {
         let at = Location(file, name.Location);
-        if (let owner = index.Headers.TryGet(at)) {
+        if (let owner = index.Definitions.TryGet(at)) {
             let extent = Location(file, node.Location);
             let signature = index.Open("signature", extent, Some(outer), Some(owner));
             foreach (let edge in node.Children) {
@@ -39,17 +39,43 @@ void DeclarationBody(mut Index index, ast.Tree tree, names.ScopeId outer, ast.No
                     }
                     yield index.Open("parameters", extent, Some(signature), Some(owner));
                 };
-                foreach (let edge in node.Children) {
-                    if (edge.Role == "param") {
-                        let param = Child(tree, edge.Child);
-                        if (let parameter = Part(tree, param, "name")) {
-                            BindName(mut index, scope, parameter, "parameter");
-                        }
-                    }
-                }
+                Parameters(mut index, tree, scope, node);
                 if (let body = block) { Statements(mut index, tree, scope, body); }
             }
         }
+    }
+}
+
+void Parameters(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == "param") {
+            let param = Child(tree, edge.Child);
+            if (let parameter = Part(tree, param, "name")) {
+                BindName(mut index, scope, parameter, "parameter");
+            }
+        }
+    }
+}
+
+void Lambda(mut Index index, ast.Tree tree, names.ScopeId outer, ast.Node node) {
+    // Captures are references, never declarations. Keep the lexical parent
+    // even for omitted captures so the checker can identify the outer use.
+    foreach (let edge in node.Children) {
+        if (edge.Role == "capture") {
+            let capture = Child(tree, edge.Child);
+            if (let name = Part(tree, capture, "name")) {
+                var role = "read";
+                if (capture.Data == "mut") { role = "write"; }
+                Walk(mut index, tree, outer, name, role);
+            }
+        }
+    }
+    let parent = index.Region(outer);
+    let scope = index.Open("function", Location(parent.At.File, node.Location), Some(outer), parent.Owner);
+    Parameters(mut index, tree, scope, node);
+    if (let body = Part(tree, node, "body")) {
+        if (body.Kind == "Block") { Statements(mut index, tree, scope, body); }
+        else { Walk(mut index, tree, scope, body, "read"); }
     }
 }
 
@@ -143,9 +169,8 @@ void Binding(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node)
     // Neither a let nor an earlier field of a destructure can see any new
     // name while the initializer is being bound.
     foreach (let edge in node.Children) {
-        if (edge.Role != "name") {
-            Walk(mut index, tree, scope, Child(tree, edge.Child), "read");
-        }
+        if (edge.Role == "name") { continue; }
+        Walk(mut index, tree, scope, Child(tree, edge.Child), ChildRole(node, edge.Role));
     }
     foreach (let edge in node.Children) {
         if (edge.Role == "name") { BindName(mut index, scope, Child(tree, edge.Child), "local"); }
@@ -170,12 +195,17 @@ string ChildRole(ast.Node parent, string role) {
     if (role == "name" && (parent.Kind == "FieldUpdate" || parent.Kind == "FieldBind")) {
         return "field";
     }
-    if (parent.Kind == "Constraint" || role == "type_arg") { return "type"; }
+    if (role == "type" || role == "annotation" || role == "type_arg" ||
+        parent.Kind == "Constraint" || parent.Kind == "FunctionType") { return "type"; }
     return "read";
 }
 
 void Walk(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node, string role) {
     let kind = node.Kind;
+    if (kind == "Lambda") {
+        Lambda(mut index, tree, scope, node);
+        return;
+    }
     if (kind == "Bind" || kind == "Destructure") {
         Binding(mut index, tree, scope, node);
         return;

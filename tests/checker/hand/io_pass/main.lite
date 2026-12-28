@@ -1,0 +1,3 @@
+int Loud() { print("called"); return 42; }
+int Run(fn() -> int f) { return 42; }
+int Main() { return Run(Loud); }

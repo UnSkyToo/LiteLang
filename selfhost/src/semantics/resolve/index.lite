@@ -58,9 +58,38 @@ type Problem {
     string Recovery;
 }
 
+// File and Definition are zero-based rows in this snapshot's Input().Files
+// and SymbolAt table. A use without a declaration has Definition == -1.
+pub type SymbolInfo {
+    pub int File;
+    pub int Start;
+    pub int End;
+    pub string Kind;
+    pub string Name;
+    pub bool Public;
+}
+
+pub type UseInfo {
+    pub int File;
+    pub int Start;
+    pub int End;
+    pub string Role;
+    pub string State;
+    pub string Reason;
+    pub int Definition;
+    pub string Builtin;
+}
+
+pub type ProblemInfo {
+    pub int File;
+    pub int Start;
+    pub int End;
+    pub string Code;
+}
+
 // Scope parents describe lexical lookup. Member tables are separate from the
 // lexical chain: a field may never capture a method parameter or a free name.
-unique mutable type Index {
+pub unique mutable type Index {
     source.Project Project;
     mut names.Pool Pool;
     mut ListBuilder<Module> Modules;
@@ -72,7 +101,7 @@ unique mutable type Index {
     mut ListBuilder<names.ScopeId> Blocks;
     mut ListBuilder<Declaration> Declarations;
     mut DictionaryBuilder<names.LookupKey, names.SymbolId> Bindings;
-    mut DictionaryBuilder<Site, names.SymbolId> Headers;
+    mut DictionaryBuilder<Site, names.SymbolId> Definitions;
     mut DictionaryBuilder<names.SymbolId, names.ScopeId> Members;
     mut SetBuilder<names.SymbolId> Constructors;
     mut ListBuilder<Use> Uses;
@@ -80,6 +109,47 @@ unique mutable type Index {
     mut ListBuilder<Problem> Problems;
     mut bool Truncated;
     mut int Deferred;
+
+    pub source.Project Input() { return this.Project; }
+
+    int DefinitionIndex(names.SymbolId? definition) {
+        if (let id = definition) { return this.Pool.Index(id); }
+        return -1;
+    }
+
+    // Only exact identifier spans of declaration headers and uses are keys.
+    // Inaccessible uses retain the definition; UseAt carries the access state.
+    pub int Lookup(int file, int start, int end) {
+        if (!this.Project.Files.IsValidIndex(file)) { return -1; }
+        let at = Site(this.Pool.File(file), start, end);
+        return this.DefinitionIndex(this.Definitions.TryGet(at));
+    }
+
+    // Enumerate the original rows, independent of the event sort order.
+    pub int SymbolCount() { return this.Declarations.Count; }
+    pub SymbolInfo SymbolAt(int i) {
+        let item = this.Declarations[i];
+        let at = item.At;
+        return SymbolInfo(this.Pool.FileIndex(at.File), at.Start, at.End,
+                          item.Kind, this.Pool.Text(item.Name) ?? "", item.Public);
+    }
+
+    pub int UseCount() { return this.Uses.Count; }
+    pub UseInfo UseAt(int i) {
+        let item = this.Uses[i];
+        let at = item.At;
+        return UseInfo(this.Pool.FileIndex(at.File), at.Start, at.End, item.Role,
+                       item.State, item.Reason, this.DefinitionIndex(item.Definition), item.Builtin);
+    }
+
+    pub int ProblemCount() { return this.Problems.Count; }
+    pub ProblemInfo ProblemAt(int i) {
+        let item = this.Problems[i];
+        let at = item.At;
+        return ProblemInfo(this.Pool.FileIndex(at.File), at.Start, at.End, item.Code);
+    }
+
+    pub bool IsTruncated() { return this.Truncated; }
 
     source.File File(names.FileId id) { return this.Project.Files[this.Pool.FileIndex(id)]; }
     Module Unit(names.ModuleId id) { return this.Modules[this.Pool.ModuleIndex(id)]; }
@@ -115,8 +185,9 @@ unique mutable type Index {
         }
     }
 
-    mut names.UseId? Link(names.SymbolId? definition, names.UseId id, string state) {
+    mut names.UseId? Link(Site at, names.SymbolId? definition, names.UseId id, string state) {
         if (let symbol = definition) {
+            this.Definitions.Add(at, symbol);
             if (state == "resolved") { return this.References.Upsert(symbol, id); }
         }
         return None;
@@ -125,10 +196,18 @@ unique mutable type Index {
     mut void Record(names.ScopeId scope, Site at, names.NameId name, string role,
                     string state, string reason, names.SymbolId? definition, string builtin) {
         let id = this.Pool.Use(this.Uses.Count);
-        let previous = this.Link(definition, id, state);
+        let previous = this.Link(at, definition, id, state);
         this.Uses.Add(Use(at, scope, name, role, state, reason, definition, builtin, previous));
         if (state == "deferred") { this.Deferred += 1; }
     }
+}
+
+pub Index Build(source.Project project) {
+    var index = Start(project);
+    Headers(mut index);
+    Imports(mut index);
+    Bodies(mut index);
+    return move index;
 }
 
 Index Start(source.Project project) {

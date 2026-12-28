@@ -133,22 +133,23 @@ pub type Link {
 }
 
 // The parser constructs only typed syntax. Node is the outward, textual
-// projection for consumers of the v2 wire vocabulary. A client of Add can
+// projection for consumers of the v3 wire vocabulary. A client of Add can
 // also supply a non-language label, explicitly isolated in the Other table.
 pub enum NodeKind {
     NameNode, IntegerNode, BooleanNode, StringNode, BinaryNode,
     CallNode, MemberNode, UnaryNode, InterpolateNode, ByteNode,
     CharNode, NullNode, OptionalMemberNode, PropagateNode, SharedNode,
     WithNode, ListNode, CollectionNode, PairNode, SpreadNode, IndexNode, SliceNode, FromEndNode,
-    BlockExprNode, MatchExprNode, ErrorExprNode,
+    BlockExprNode, MatchExprNode, LambdaNode, ErrorExprNode,
     BindNode, ReturnNode, ExprStmtNode, AssignNode, IfNode,
     DestructureNode, ThrowNode, YieldNode, WhileNode, ForeachNode,
     BreakNode, ContinueNode, MatchStmtNode, ErrorStmtNode,
     BlockNode,
-    TypeNode, OptionalTypeNode, ErrorTypeNode,
+    TypeNode, OptionalTypeNode, FunctionTypeNode, ErrorTypeNode,
     FunctionNode,
     FileNode, ImportNode, TypeDeclNode, EnumDeclNode, InterfaceNode, ConstraintNode, VariantNode,
     FieldNode, ConstructorNode, ParameterNode, FieldBindNode, ArgumentNode,
+    FunctionArgNode, CaptureNode, LambdaParamNode,
     FieldUpdateNode, ArmNode, PatternNode, ErrorDeclNode,
     ClientLabel(string)
 }
@@ -182,6 +183,7 @@ Table TableOf(NodeKind kind) {
         NodeKind.FromEndNode => Table.Expr,
         NodeKind.BlockExprNode => Table.Expr,
         NodeKind.MatchExprNode => Table.Expr,
+        NodeKind.LambdaNode => Table.Expr,
         NodeKind.ErrorExprNode => Table.Expr,
         NodeKind.BindNode => Table.Stmt,
         NodeKind.ReturnNode => Table.Stmt,
@@ -200,6 +202,7 @@ Table TableOf(NodeKind kind) {
         NodeKind.BlockNode => Table.Block,
         NodeKind.TypeNode => Table.TypeSyntax,
         NodeKind.OptionalTypeNode => Table.TypeSyntax,
+        NodeKind.FunctionTypeNode => Table.TypeSyntax,
         NodeKind.ErrorTypeNode => Table.TypeSyntax,
         NodeKind.FunctionNode => Table.Function,
         NodeKind.FileNode => Table.Other,
@@ -214,6 +217,9 @@ Table TableOf(NodeKind kind) {
         NodeKind.ParameterNode => Table.Other,
         NodeKind.FieldBindNode => Table.Other,
         NodeKind.ArgumentNode => Table.Other,
+        NodeKind.FunctionArgNode => Table.Other,
+        NodeKind.CaptureNode => Table.Other,
+        NodeKind.LambdaParamNode => Table.Other,
         NodeKind.FieldUpdateNode => Table.Other,
         NodeKind.ArmNode => Table.Other,
         NodeKind.PatternNode => Table.Other,
@@ -249,6 +255,7 @@ pub string Spelling(NodeKind kind) {
         NodeKind.FromEndNode => "FromEnd",
         NodeKind.BlockExprNode => "BlockExpr",
         NodeKind.MatchExprNode => "MatchExpr",
+        NodeKind.LambdaNode => "Lambda",
         NodeKind.ErrorExprNode => "ErrorExpr",
         NodeKind.BindNode => "Bind",
         NodeKind.ReturnNode => "Return",
@@ -267,6 +274,7 @@ pub string Spelling(NodeKind kind) {
         NodeKind.BlockNode => "Block",
         NodeKind.TypeNode => "Type",
         NodeKind.OptionalTypeNode => "OptionalType",
+        NodeKind.FunctionTypeNode => "FunctionType",
         NodeKind.ErrorTypeNode => "ErrorType",
         NodeKind.FunctionNode => "Function",
         NodeKind.FileNode => "File",
@@ -281,6 +289,9 @@ pub string Spelling(NodeKind kind) {
         NodeKind.ParameterNode => "Parameter",
         NodeKind.FieldBindNode => "FieldBind",
         NodeKind.ArgumentNode => "Argument",
+        NodeKind.FunctionArgNode => "FunctionArg",
+        NodeKind.CaptureNode => "Capture",
+        NodeKind.LambdaParamNode => "LambdaParam",
         NodeKind.FieldUpdateNode => "FieldUpdate",
         NodeKind.ArmNode => "Arm",
         NodeKind.PatternNode => "Pattern",
@@ -315,6 +326,7 @@ NodeKind FromLabel(string text) {
     if (text == "FromEnd") { return NodeKind.FromEndNode; }
     if (text == "BlockExpr") { return NodeKind.BlockExprNode; }
     if (text == "MatchExpr") { return NodeKind.MatchExprNode; }
+    if (text == "Lambda") { return NodeKind.LambdaNode; }
     if (text == "ErrorExpr") { return NodeKind.ErrorExprNode; }
     if (text == "Bind") { return NodeKind.BindNode; }
     if (text == "Return") { return NodeKind.ReturnNode; }
@@ -333,6 +345,7 @@ NodeKind FromLabel(string text) {
     if (text == "Block") { return NodeKind.BlockNode; }
     if (text == "Type") { return NodeKind.TypeNode; }
     if (text == "OptionalType") { return NodeKind.OptionalTypeNode; }
+    if (text == "FunctionType") { return NodeKind.FunctionTypeNode; }
     if (text == "ErrorType") { return NodeKind.ErrorTypeNode; }
     if (text == "Function") { return NodeKind.FunctionNode; }
     if (text == "File") { return NodeKind.FileNode; }
@@ -347,6 +360,9 @@ NodeKind FromLabel(string text) {
     if (text == "Parameter") { return NodeKind.ParameterNode; }
     if (text == "FieldBind") { return NodeKind.FieldBindNode; }
     if (text == "Argument") { return NodeKind.ArgumentNode; }
+    if (text == "FunctionArg") { return NodeKind.FunctionArgNode; }
+    if (text == "Capture") { return NodeKind.CaptureNode; }
+    if (text == "LambdaParam") { return NodeKind.LambdaParamNode; }
     if (text == "FieldUpdate") { return NodeKind.FieldUpdateNode; }
     if (text == "Arm") { return NodeKind.ArmNode; }
     if (text == "Pattern") { return NodeKind.PatternNode; }
@@ -458,10 +474,33 @@ pub unique mutable type Builder : DiagnosticSink {
 
     pub int ErrorCount() { return this.Errors.Count; }
 
+    // An enclosing error node replaces the subtree and its provisional
+    // recoveries. Keep the first cause and the extent actually discarded.
+    pub mut Diagnostic Collapse(int checkpoint, Diagnostic skipped) {
+        var i = checkpoint;
+        while (i < this.Errors.Count) {
+            let prior = this.Errors[i];
+            if (prior.Code == "E0005" && (prior.Recovery == "error_node" || prior.Recovery == "synchronize")) {
+                while (this.Errors.Count > i) { this.Errors.RemoveLast(); }
+                return prior with { Recovery = "synchronize", Detail = skipped.Detail };
+            }
+            i += 1;
+        }
+        return skipped;
+    }
+
     // Stable insertion. Parsing normally reports in order, and even reversed
     // reports are bounded by the per-file diagnostic limit.
     pub mut void Report(Diagnostic diag) {
         var i = this.Errors.Count;
+        // An unterminated hole can be diagnosed at its opening, before
+        // provisional insertions inside it. A stop always ends the stream.
+        if (diag.Recovery == "stop") {
+            while (i > 0 && this.Errors[i - 1].Location.Start >= diag.Location.Start) {
+                this.Errors.RemoveLast();
+                i -= 1;
+            }
+        }
         if (i > 0 && diag.Recovery == "insert_missing_token") {
             let last = this.Errors[i - 1];
             if (last.Recovery == diag.Recovery && last.Expected == diag.Expected &&

@@ -1,0 +1,8 @@
+void Take(move ListBuilder<int> b) { let size = b.Count; }
+int Main() {
+    var b = ListBuilder<int>();
+    foreach (let i in [4, 8]) {
+        Take(move b);
+    }
+    return 42;
+}

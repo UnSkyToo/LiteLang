@@ -39,6 +39,7 @@ pub struct Name {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
+    Function(Box<FnType>),
     Param(String),
     Generic(String, Vec<Ty>),
     Option(Box<Ty>),
@@ -62,6 +63,7 @@ pub enum Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Ty::Function(signature) => signature.fmt(f),
             Ty::Param(n) => f.write_str(n),
             Ty::Generic(n, args) => write!(
                 f,
@@ -130,11 +132,77 @@ pub struct TypeRef {
     pub span: Span,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     Read,
     Mut,
     Move,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FnMode {
+    Plain,
+    Borrow,
+    BorrowMut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FnType {
+    pub mode: FnMode,
+    pub params: Vec<(Mode, Ty)>,
+    pub ret: Ty,
+    pub throws: Option<Ty>,
+}
+
+impl FnType {
+    pub fn map(&self, mut transform: impl FnMut(&Ty) -> Ty) -> Self {
+        Self {
+            mode: self.mode,
+            params: self
+                .params
+                .iter()
+                .map(|(m, t)| (*m, transform(t)))
+                .collect(),
+            ret: transform(&self.ret),
+            throws: self.throws.as_ref().map(transform),
+        }
+    }
+
+    /// Permission to borrow an environment never implies permission to own it.
+    pub fn accepts(&self, actual: &Self) -> bool {
+        self.params == actual.params
+            && self.ret == actual.ret
+            && self.throws == actual.throws
+            && (self.mode == actual.mode
+                || actual.mode == FnMode::Plain
+                || self.mode == FnMode::BorrowMut)
+    }
+}
+
+impl std::fmt::Display for FnType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.mode {
+            FnMode::Plain => "fn(",
+            FnMode::Borrow => "borrow fn(",
+            FnMode::BorrowMut => "borrow mut fn(",
+        })?;
+        for (i, (mode, ty)) in self.params.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            match mode {
+                Mode::Read => {}
+                Mode::Mut => f.write_str("mut ")?,
+                Mode::Move => f.write_str("move ")?,
+            }
+            write!(f, "{ty}")?;
+        }
+        write!(f, ") -> {}", self.ret)?;
+        if let Some(error) = &self.throws {
+            write!(f, " throws {error}")?;
+        }
+        Ok(())
+    }
 }
 
 pub fn display_name(key: &str) -> String {
@@ -159,6 +227,8 @@ pub struct Program {
 
 #[derive(Clone, Debug)]
 pub struct Interface {
+    pub type_params: Vec<Name>,
+    pub constraints: Vec<Constraint>,
     pub name: Name,
     pub public: bool,
     pub methods: Vec<Function>,
@@ -166,9 +236,29 @@ pub struct Interface {
 }
 
 #[derive(Clone, Debug)]
+pub struct InterfaceRef {
+    pub name: Name,
+    pub args: Vec<TypeRef>,
+    pub full_span: Span,
+}
+
+impl std::ops::Deref for InterfaceRef {
+    type Target = Name;
+    fn deref(&self) -> &Name {
+        &self.name
+    }
+}
+
+impl std::ops::DerefMut for InterfaceRef {
+    fn deref_mut(&mut self) -> &mut Name {
+        &mut self.name
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Constraint {
     pub parameter: Name,
-    pub bounds: Vec<Name>,
+    pub bounds: Vec<InterfaceRef>,
     pub span: Span,
 }
 
@@ -192,7 +282,7 @@ pub struct Variant {
 #[derive(Clone, Debug)]
 pub struct TypeDecl {
     pub key: bool,
-    pub implements: Vec<Name>,
+    pub implements: Vec<InterfaceRef>,
     pub constraints: Vec<Constraint>,
     pub type_params: Vec<Name>,
     pub unique: bool,
@@ -268,6 +358,7 @@ pub enum StmtKind {
     Throw(Expr),
     Match(Expr, Vec<Arm<Block>>),
     Bind {
+        annotation: Option<TypeRef>,
         mutable: bool,
         name: Name,
         init: Expr,
@@ -307,6 +398,7 @@ pub struct Expr {
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    Lambda(Box<Lambda>),
     Spread(Box<Expr>),
     /// Dictionary/Set or their builders. Dictionary entries use Pair;
     /// other items and spreads are expressions in source order.
@@ -339,6 +431,26 @@ pub enum ExprKind {
     Shared(Name, Vec<Arg>),
     SharedGeneric(Name, Vec<TypeRef>, Vec<Arg>),
     With(Box<Expr>, Vec<(Name, Expr)>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Lambda {
+    pub captures: Vec<LambdaBinding>,
+    pub params: Vec<LambdaBinding>,
+    pub body: LambdaBody,
+}
+
+#[derive(Clone, Debug)]
+pub struct LambdaBinding {
+    pub mode: Mode,
+    pub name: Name,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum LambdaBody {
+    Expr(Expr),
+    Block(Block, Span),
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +525,7 @@ impl Ty {
     pub fn substitute(&self, params: &[Name], args: &[Ty]) -> Self {
         let sub = |t: &Ty| t.substitute(params, args);
         match self {
+            Self::Function(sig) => Self::Function(Box::new(sig.map(sub))),
             Self::Param(n) => params
                 .iter()
                 .position(|p| p.text == *n)

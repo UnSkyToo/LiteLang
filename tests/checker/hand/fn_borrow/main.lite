@@ -1,0 +1,2 @@
+int Sum(borrow mut fn() -> int f, int n) { return f() + n; }
+int Main() { var n = 21; return Sum([mut n] () => n, n); }

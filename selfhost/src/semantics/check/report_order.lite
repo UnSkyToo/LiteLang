@@ -1,0 +1,116 @@
+import std.io;
+import semantics.merge;
+
+// Sort lightweight source keys, never the semantic tables. The ordered
+// dictionaries already preserve expression and evaluation order.
+type ReportKey { string File; int Start; string Code; int End; int Row; }
+
+bool ReportBefore(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+bool ReportLess(ReportKey a, ReportKey b) {
+    if (a.File != b.File) { return ReportBefore(a.File, b.File); }
+    if (a.Start != b.Start) { return a.Start < b.Start; }
+    if (a.Code != b.Code) { return ReportBefore(a.Code, b.Code); }
+    return a.End < b.End;
+}
+
+List<ReportKey> ReportSorted(move ListBuilder<ReportKey> items) {
+    var rows = move items;
+    let n = rows.Count;
+    var left = ListBuilder<ReportKey>();
+    merge.Sort(mut rows, mut left, 0, n, ReportLess);
+    return List<ReportKey>.From(move rows);
+}
+
+List<ReportKey> ReportIssues(World w, List<ReportDiagnostic> diagnostics) {
+    var rows = ListBuilder<ReportKey>();
+    var i = 0;
+    while (i < diagnostics.Count) {
+        let item = diagnostics[i];
+        let at = item.At;
+        rows.Add(ReportKey(w.Project.Files[at.File].Path, at.Start, item.Code, at.End, i));
+        i += 1;
+    }
+    return ReportSorted(move rows);
+}
+
+int ReportLowerBound(World w, List<ReportKey> errors, Site body) {
+    if (errors.Count == 0) { return 0; }
+    let path = w.Project.Files[body.File].Path;
+    let first = ReportKey(path, body.Start, "", 0, 0);
+    var begin = 0;
+    var limit = errors.Count;
+    while (begin < limit) {
+        let mid = begin + (limit - begin) / 2;
+        if (ReportLess(errors[mid], first)) { begin = mid + 1; }
+        else { limit = mid; }
+    }
+    return begin;
+}
+
+bool ReportHasError(World w, List<ReportKey> errors, Site body) {
+    let begin = ReportLowerBound(w, errors, body);
+    return begin < errors.Count && errors[begin].File == w.Project.Files[body.File].Path && errors[begin].Start < body.End;
+}
+
+void ReportDiagnostics(World w, List<ReportKey> errors, ReportBatch diagnostics) throws io.OutputError {
+    foreach (let row in errors) {
+        let item = diagnostics.Details[row.Row];
+        let target = diagnostics.Targets.TryGet(row.Row) ?? "";
+        ReportBegin(w, "Diagnostic", item.At, target)?;
+        io.Write($",\"code\":\"{item.Code}\",\"reason\":")?;
+        ReportString(item.Reason)?;
+        io.Write(",\"related\":[")?;
+        var i = 0;
+        foreach (let related in item.Related) {
+            if (i > 0) { io.Write(",")?; }
+            ReportPlace(w, related)?;
+            i += 1;
+        }
+        io.WriteLine("]}")?;
+    }
+}
+
+List<int> ReportContracts(World w, List<int> contracts) {
+    if (contracts.Count < 2) { return contracts; }
+    var rows = ListBuilder<ReportKey>();
+    var seen = SetBuilder<int>();
+    foreach (let def in contracts) {
+        if (seen.Add(def)) {
+            let at = w.Location(def);
+            rows.Add(ReportKey(w.Project.Files[at.File].Path, at.Start, "", at.End, def));
+        }
+    }
+    let keys = ReportSorted(move rows);
+    var result = ListBuilder<int>();
+    foreach (let key in keys) { result.Add(key.Row); }
+    return List<int>.From(move result);
+}
+
+void ReportResolution(World w, int def, string builtin, List<int> sources) throws io.OutputError {
+    let contracts = ReportContracts(w, sources);
+    io.Write(",\"declaration\":")?;
+    if (contracts.Count > 1) { io.Write("null")?; }
+    else if (def >= 0) { ReportDef(w, def)?; }
+    else if (builtin != "") {
+        io.Write("{\"builtin\":")?;
+        ReportString(builtin)?;
+        io.Write("}")?;
+    } else if (contracts.Count == 1) { ReportDef(w, contracts[0])?; }
+    else { io.Write("null")?; }
+    io.Write(",\"contracts\":[")?;
+    var i = 0;
+    foreach (let id in contracts) {
+        if (i > 0) { io.Write(",")?; }
+        ReportDef(w, id)?;
+        i += 1;
+    }
+    io.Write("]")?;
+}

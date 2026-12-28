@@ -1,0 +1,17 @@
+enum Fault { Stop }
+int Fail() throws Fault { print("fail"); throw Fault.Stop; }
+int Invoke(borrow mut fn(int) -> int throws Fault visit) throws Fault {
+    print("invoke");
+    return visit(40)?;
+}
+int Main() {
+    var state = 0;
+    match (Invoke([mut state] (x) => {
+        state += x;
+        return Fail()?;
+    })) {
+        Ok(_) => { return 1; }
+        Err(_) => { print("caught"); state += 2; }
+    }
+    return state;
+}

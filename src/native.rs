@@ -154,6 +154,9 @@ fn build_in(
     let tables = ir.contains("@lite_table_") || ir.contains("@lite_hash_string(");
     let files = ir.contains("@lite_fs_");
     let args = ir.contains("@lite_args(");
+    // Code retained solely for its address may have relocations even when
+    // the entry point's execution summary contains no stream operations.
+    let io = io || ir.contains("@lite_io_") || ir.contains("@lite_print(");
     // Both platform objects use the list ABI internally. Tables never do.
     let lists = lists || files || args;
     let runtime = [

@@ -32,6 +32,7 @@ pub fn bind(snapshot: &Snapshot) -> Index {
         ..Index::default()
     };
     let mut tables = Tables::default();
+    let skipped = crate::project::tokens::skipped(&snapshot.diagnostics);
     // Sort independently of FileId. Keep the IDs from the union snapshot even
     // when a file belongs to only one target.
     let mut files: Vec<_> = snapshot.files.iter().enumerate().collect();
@@ -57,6 +58,7 @@ pub fn bind(snapshot: &Snapshot) -> Index {
             tables: &tables,
             module: &input.module,
             source: &input.text,
+            skipped: &skipped,
             file: Span::at(file, 0, input.bytes.len()),
             aliases: Names::new(),
             imported: BTreeMap::new(),
@@ -241,6 +243,7 @@ struct Binder<'a, 'b> {
     tables: &'b Tables<'a>,
     module: &'a str,
     source: &'a str,
+    skipped: &'b [Span],
     file: Span,
     aliases: Names<'a>,
     imported: BTreeMap<usize, &'a str>,

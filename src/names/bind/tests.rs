@@ -228,3 +228,193 @@ fn declarations_are_not_inferred_from_receivers() {
             .any(|u| u.name == "Dictionary" && u.role == "construct")
     );
 }
+
+#[test]
+fn interface_and_method_parameters_bind_across_nested_signatures() {
+    let text = "import lib.model as m; \
+        interface Reader<T> where T : m.Sink<m.Item> { T Read(T input); } \
+        type Box<T> : m.Sink<T> { \
+            U Map<borrow S, U>(S sink, borrow mut fn(mut T, move U) -> T throws m.Fault f) \
+                where S : m.Sink<List<T?>> { \
+                let fn: fn(fn(T, U) -> T, m.Item) -> U = f; \
+                return sink.Get<m.Item, U>(fn); \
+            } \
+        }";
+    let lib = "pub type Item {} pub type Fault {} pub interface Sink<T> { void Add(T value); }";
+    let s = inputs(&[("app", "app.lite", text), ("lib.model", "model.lite", lib)]);
+    let i = checked(&s);
+    assert!(i.diagnostics.is_empty(), "{:?}", i.diagnostics);
+    for (qualified, expected) in [
+        ("app.Reader.T", 3),
+        ("app.Box.T", 6),
+        ("app.Box.Map.S", 2),
+        ("app.Box.Map.U", 5),
+        ("lib.model.Sink", 3),
+        ("lib.model.Item", 3),
+        ("lib.model.Fault", 1),
+        ("app.m", 7),
+    ] {
+        let id = i
+            .symbols
+            .iter()
+            .position(|d| d.qualified == qualified)
+            .unwrap();
+        let refs: Vec<_> = i.references(id).collect();
+        assert_eq!(refs.len(), expected, "{qualified}: {refs:?}");
+        let role = if qualified == "app.m" {
+            "qualifier"
+        } else {
+            "type"
+        };
+        assert!(refs.iter().all(|u| u.role == role));
+    }
+    assert_eq!(i.uses.iter().filter(|u| u.name == "fn").count(), 1);
+    let get = i.uses.iter().find(|u| u.name == "Get").unwrap();
+    assert_eq!((&*get.role, &*get.state), ("call", "deferred"));
+    assert_eq!(i.uses.iter().filter(|u| u.state == "deferred").count(), 1);
+}
+
+#[test]
+fn recovered_callback_commas_do_not_join_unrelated_type_paths() {
+    for (params, discarded) in [
+        ("A, m.Item, List<A>, mut A", vec![]),
+        (
+            "A m.Item, List<A> mut A",
+            vec![("A m.Item", "m"), ("List<A> mut A", "mut")],
+        ),
+        (
+            "A m.Item, m.Item, List<A> mut A, A",
+            vec![("A m.Item", "m"), ("List<A> mut A", "mut")],
+        ),
+        (
+            "A fn(int, A) -> m.Item, m.Item, A",
+            vec![("A fn(int, A) -> m.Item", "fn")],
+        ),
+    ] {
+        let text = format!("import dep as m; type A {{}} void F(fn({params}) -> A f) {{}}");
+        let s = inputs(&[
+            ("app", "app.lite", &text),
+            ("dep", "dep.lite", "pub type Item {}"),
+        ]);
+        let i = checked(&s);
+        assert_eq!(i.diagnostics.len(), discarded.len(), "{:?}", i.diagnostics);
+        let mut valid = text.clone();
+        for (d, (bad, found)) in i.diagnostics.iter().zip(discarded) {
+            let start = text.find(bad).unwrap();
+            let end = start + bad.len();
+            assert_eq!(d.code, "E0005");
+            assert_eq!(d.expected, [","]);
+            assert_eq!(s.text(d.primary), found);
+            assert_eq!(d.recovery, Some("synchronize"));
+            assert_eq!(d.skipped, Some(Span::new(start, end)));
+            assert!(d.inserted.is_none());
+            assert!(
+                i.uses
+                    .iter()
+                    .all(|u| u.span.end <= start || u.span.start >= end)
+            );
+            valid.replace_range(start..end, &" ".repeat(bad.len()));
+        }
+        assert!(i.uses.iter().all(|u| u.state == "resolved"));
+        for (name, target, role, declarations) in [
+            ("A", "app.A", "type", 1),
+            ("m.", "app.m", "qualifier", 0),
+            ("Item", "dep.Item", "type", 0),
+        ] {
+            let id = i
+                .symbols
+                .iter()
+                .position(|d| d.qualified == target)
+                .unwrap();
+            let expected = valid
+                .match_indices(name)
+                .skip(declarations)
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>();
+            let actual = i
+                .references(id)
+                .map(|u| {
+                    assert_eq!(u.role, role);
+                    u.span.start
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{params}: {target}");
+        }
+        assert_eq!(i.scopes.len(), 1);
+        assert_eq!(s.text(i.scopes[0].span), "{}");
+        assert_eq!(
+            i.symbols.iter().find(|d| d.name == "f").unwrap().scope,
+            i.scopes[0].span
+        );
+    }
+}
+
+#[test]
+fn lambda_captures_and_body_uses_share_the_outer_symbol() {
+    let text = "void Run(int limit) { var total = 0; \
+        Run([limit, mut total] (x) => { let y: int = x; total += y + limit; }); \
+        Run(x => x + limit); return x; }";
+    let s = inputs(&[("app", "app.lite", text)]);
+    let i = checked(&s);
+    // The missing capture is a checker error. Only the final x is out of scope.
+    assert_eq!(i.diagnostics.len(), 1, "{:?}", i.diagnostics);
+    assert_eq!(i.diagnostics[0].code, "E0103");
+    assert_eq!(i.diagnostics[0].primary.start, text.rfind('x').unwrap());
+    assert_eq!(i.scopes.len(), 3);
+    assert_eq!(
+        s.text(i.scopes[1].span),
+        "[limit, mut total] (x) => { let y: int = x; total += y + limit; }"
+    );
+    assert_eq!(s.text(i.scopes[2].span), "x => x + limit");
+    let params = i
+        .symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == "x")
+        .collect::<Vec<_>>();
+    assert_eq!(params.len(), 2);
+    for ((id, param), scope) in params.into_iter().zip(&i.scopes[1..]) {
+        assert_eq!(scope.parent, Some(i.scopes[0].span));
+        assert_eq!(scope.kind, "function");
+        assert_eq!(param.kind, "parameter");
+        assert_eq!(param.scope, scope.span);
+        assert_eq!(i.references(id).count(), 1);
+    }
+    assert_eq!(
+        i.symbols.iter().find(|d| d.name == "y").unwrap().scope,
+        i.scopes[1].span
+    );
+    for (name, roles) in [
+        ("limit", vec!["read", "read", "read"]),
+        ("total", vec!["write", "write"]),
+    ] {
+        let id = i.symbols.iter().position(|d| d.name == name).unwrap();
+        assert_eq!(
+            i.references(id)
+                .map(|u| u.role.as_str())
+                .collect::<Vec<_>>(),
+            roles
+        );
+    }
+}
+
+#[test]
+fn nested_parameters_cannot_replace_the_first_visible_declaration() {
+    let text = "import dep as m; type Box<T> { \
+        T Id<T>(T first) { let f = (first, m) => first; return first; } }";
+    let s = inputs(&[("app", "app.lite", text), ("dep", "dep.lite", "")]);
+    let i = checked(&s);
+    assert_eq!(i.diagnostics.len(), 3, "{:?}", i.diagnostics);
+    for (d, (code, name)) in
+        i.diagnostics
+            .iter()
+            .zip([("E0101", "T"), ("E1401", "first"), ("E0602", "m")])
+    {
+        assert_eq!(d.code, code);
+        assert_eq!(s.text(d.primary), name);
+        assert_eq!(s.text(d.related[0].0), name);
+        assert!(d.related[0].0.start < d.primary.start);
+        let id = i.symbol_at(d.related[0].0).unwrap();
+        assert_eq!(i.references(id).count(), if name == "m" { 0 } else { 2 });
+    }
+}

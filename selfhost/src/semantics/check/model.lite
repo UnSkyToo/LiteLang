@@ -1,0 +1,167 @@
+import semantics.resolve;
+import semantics.source;
+import syntax.ast;
+import syntax.scanner;
+
+// Fields below are private to this module. A Site is a location, not a
+// declaration or an instance. Declaration indices come from the same Index.
+key type Site { int File; int Start; int End; }
+key type MemberKey { int Owner; string Name; }
+key type BodyId { int Owner; int Row; }
+
+type ParamInfo { int Def; Ty Type; string Mode; }
+type Requirement { int Param; Ty Bound; Site At; }
+type Decl {
+    int Owner;
+    ast.Node Node;
+    Ty Type;
+    Ty Throws;
+    string Mode;
+    List<int> Params;
+    List<ParamInfo> Inputs;
+    List<Requirement> Bounds;
+    List<Ty> Implements;
+    List<int> Members;
+    bool Mutable;
+    bool Unique;
+    bool IsKey;
+    bool Borrowed;
+}
+
+type Body {
+    int Def;
+    Site At;
+    ast.Node Node;
+    Ty Result;
+    Ty Throws;
+    int Parent;
+}
+type ValueInfo { Ty Type; int Def; bool Writable; bool Owned; }
+type ExprInfo { int Body; Site At; string Role; Ty Type; Ty Expected; string Conversion; string Status; }
+type Binding { int Def; string Builtin; List<int> Contracts; string Reason; }
+type Invocation {
+    int Body;
+    Site At;
+    Site Target;
+    int Def;
+    string Builtin;
+    Ty Receiver;
+    string Mode;
+    List<Ty> OwnerArgs;
+    List<Ty> Args;
+    List<string> Modes;
+    Ty Result;
+    Ty Throws;
+    bool Valid;
+    List<int> Contracts;
+}
+type Capture { int Body; Site At; int Def; string Mode; }
+type Access { int Body; Site At; int Def; string Action; string Path; Site Related; }
+type Cleanup { int Body; Site At; Site Origin; string Exit; string Action; }
+type Issue { Site At; string Code; string Reason; Site Related; }
+type Instance { string Target; int Body; List<Ty> OwnerArgs; List<Ty> Args; }
+type CallEdge { int Caller; int Callee; Site At; string Kind; }
+type Effect { int Instance; List<string> Operations; bool Gc; bool Unknown; List<Site> Path; }
+
+unique mutable type World {
+    int Owner;
+    source.Project Project;
+    resolve.Index Index;
+    mut Pool Types;
+    mut ListBuilder<Decl> Decls;
+    mut DictionaryBuilder<MemberKey, int> Members;
+    mut ListBuilder<Body> Bodies;
+    mut DictionaryBuilder<int, int> Functions;
+    mut DictionaryBuilder<int, ValueInfo> Locals;
+    mut DictionaryBuilder<Site, ExprInfo> Expressions;
+    mut DictionaryBuilder<Site, Binding> Bindings;
+    mut DictionaryBuilder<Site, Invocation> Calls;
+    mut ListBuilder<Capture> Captures;
+    mut ListBuilder<Access> Accesses;
+    mut ListBuilder<Cleanup> Cleanups;
+    mut ListBuilder<Issue> Errors;
+    mut ListBuilder<Instance> Instances;
+    mut ListBuilder<CallEdge> Edges;
+    mut ListBuilder<Effect> Effects;
+    mut int Blocks;
+    mut bool Truncated;
+    mut SetBuilder<IssueKey> Seen;
+    mut DictionaryBuilder<Site, int> Definitions;
+    mut bool Probing;
+    mut DictionaryBuilder<Site, Ty> Probes;
+    bool Library;
+
+    int Lookup(Site at) {
+        if (let own = this.Definitions.TryGet(at)) { return own; }
+        return this.Index.Lookup(at.File, at.Start, at.End);
+    }
+
+    Site Location(int def) {
+        if (def < 0 || def >= this.Index.SymbolCount()) { return Absent(); }
+        let row = this.Index.SymbolAt(def);
+        return Site(row.File, row.Start, row.End);
+    }
+
+    string Name(int def) {
+        if (def < 0 || def >= this.Index.SymbolCount()) { return ""; }
+        return this.Index.SymbolAt(def).Name;
+    }
+
+    string Kind(int def) {
+        if (def < 0 || def >= this.Index.SymbolCount()) { return ""; }
+        return this.Index.SymbolAt(def).Kind;
+    }
+
+    int Member(int owner, string name) {
+        if (let def = this.Members.TryGet(MemberKey(owner, name))) { return def; }
+        return -1;
+    }
+
+    Decl Get(int def) {
+        if (def < 0 || def >= this.Decls.Count) { return EmptyDecl(); }
+        return this.Decls[def];
+    }
+
+    Ty TypeOf(Site at) {
+        if (let item = this.Expressions.TryGet(at)) { return item.Type; }
+        return Unknown();
+    }
+
+    mut void Error(Site at, string code, string reason, Site related) {
+        if (this.Probing) { return; }
+        if (this.Errors.Count >= 500) { this.Truncated = true; return; }
+        let k = IssueKey(at, code);
+        if (this.Seen.Contains(k)) { return; }
+        this.Seen.Add(k);
+        this.Errors.Add(Issue(at, code, reason, related));
+    }
+}
+
+key type IssueKey { Site At; string Code; }
+
+Site At(int file, ast.Node node) {
+    return Site(file, node.Location.Start, node.Location.End);
+}
+
+Site Absent() { return Site(-1, 0, 0); }
+
+ast.Node Missing() {
+    return ast.Node("Invalid", scanner.Span(0, 0), List<ast.Edge>(), "", "");
+}
+
+ast.Node Child(ast.Tree tree, ast.NodeId id) {
+    if (let node = tree.Get(id)) { return node; }
+    return Missing();
+}
+
+ast.Node Part(ast.Tree tree, ast.Node node, string role) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == role) { return Child(tree, edge.Child); }
+    }
+    return Missing();
+}
+
+Decl EmptyDecl() {
+    return Decl(-1, Missing(), Unknown(), Unknown(), "read", List<int>(), List<ParamInfo>(),
+                List<Requirement>(), List<Ty>(), List<int>(), false, false, false, false);
+}

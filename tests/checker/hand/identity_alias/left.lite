@@ -1,0 +1,2 @@
+pub type Diagnostic { pub int Id; pub constructor; }
+pub int Code(Diagnostic d) { return d.Id; }

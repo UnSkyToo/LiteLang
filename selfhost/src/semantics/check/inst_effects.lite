@@ -1,0 +1,203 @@
+// Compare nominal owners here. File-mode display names and aliases are
+// not identities, even for a declaration called Path or OutputError.
+string InstPlatformType(World w, Ty t) {
+    if (!Known(t)) { return ""; }
+    let info = w.Types.Get(t);
+    if (info.Def < 0) {
+        if (info.Name == "List" && info.Args.Count == 1) {
+            let element = InstPlatformType(w, info.Args[0]);
+            return $"List<{element}>";
+        }
+        return info.Name;
+    }
+    if (info.Args.Count != 0) { return "?"; }
+    let at = w.Location(info.Def);
+    if (!w.Project.Files.IsValidIndex(at.File)) { return "?"; }
+    let file = w.Project.Files[at.File];
+    if (file.Path != file.Module) { return "?"; }
+    return $"{file.Module}.{info.Name}";
+}
+
+string InstPlatformSignature(World w, Decl d, List<string> inputs, string result, string failure, string op) {
+    if (d.Inputs.Count != inputs.Count || InstPlatformType(w, d.Type) != result ||
+        InstPlatformType(w, d.Throws) != failure) { return "unknown"; }
+    var i = 0;
+    foreach (let input in d.Inputs) {
+        if (input.Mode != "read" || InstPlatformType(w, input.Type) != inputs[i]) { return "unknown"; }
+        i += 1;
+    }
+    return op;
+}
+
+// A platform operation must come from an embedded declaration without a
+// body. A file-mode user module with a similar name cannot acquire effects
+// (or purity) by spelling one of these private names.
+string InstPlatform(World w, int def) {
+    let symbol = w.Index.SymbolAt(def);
+    let file = w.Project.Files[symbol.File];
+    let module = file.Module;
+    let name = symbol.Name;
+    let d = w.Get(def);
+    if (file.Path != module || symbol.Public || d.Owner >= 0 || d.Params.Count != 0 ||
+        symbol.Kind != "function" || Part(file.Tree, d.Node, "body").Kind != "Invalid") { return "unknown"; }
+    if (module == "std.io") {
+        if (name == "RawRead") {
+            return InstPlatformSignature(w, d, List<string>(), "string", "std.io.InputError", "stdin");
+        }
+        if (name == "RawFlush") {
+            return InstPlatformSignature(w, d, List<string>(), "void", "std.io.OutputError", "stdout");
+        }
+        if (name == "RawWrite" || name == "RawWriteErrorLine") {
+            var stream = "stdout";
+            if (name == "RawWriteErrorLine") { stream = "stderr"; }
+            return InstPlatformSignature(w, d, ["string"], "void", "std.io.OutputError", stream);
+        }
+    }
+    if (module == "std.fs") {
+        let failure = "std.fs.FsError";
+        if (name == "RawReadDir") {
+            return InstPlatformSignature(w, d, ["std.path.Path"], "List<std.fs.DirEntry>", failure, "fs.list");
+        }
+        if (name == "RawReadBytes" || name == "RawReadUtf8") {
+            var result = "string";
+            if (name == "RawReadBytes") { result = "List<byte>"; }
+            return InstPlatformSignature(w, d, ["std.path.Path", "int"], result, failure, "fs.read");
+        }
+        if (name == "RawIsReparsePoint" || name == "RawFileIdentity") {
+            var result = "string";
+            if (name == "RawIsReparsePoint") { result = "bool"; }
+            return InstPlatformSignature(w, d, ["std.path.Path"], result, failure, "fs.read");
+        }
+    }
+    if (module == "std.env" && name == "RawCurrentDirectory") {
+        return InstPlatformSignature(w, d, List<string>(), "std.path.Path", "std.env.EnvError", "env.cwd");
+    }
+    if (module == "std.path") {
+        let path = "std.path.Path";
+        let failure = "std.path.PathError";
+        if (name == "RawParse") { return InstPlatformSignature(w, d, ["string"], path, failure, ""); }
+        if (name == "RawResolve") { return InstPlatformSignature(w, d, [path, path], path, failure, ""); }
+        if (name == "RawJoin") { return InstPlatformSignature(w, d, [path, "string"], path, failure, ""); }
+        if (name == "RawParent" || name == "RawFileName") {
+            return InstPlatformSignature(w, d, [path], "string", "", "");
+        }
+    }
+    if (module == "std.identity" && name == "RawNext") {
+        return InstPlatformSignature(w, d, List<string>(), "int", "", "");
+    }
+    return "unknown";
+}
+
+bool InstIncludes(List<string> items, string name) {
+    foreach (let item in items) { if (item == name) { return true; } }
+    return false;
+}
+
+Effect InstCombine(Effect current, Effect incoming, Site at, bool address) {
+    var operations = current.Operations;
+    if (!address) {
+        foreach (let name in incoming.Operations) {
+            if (!InstIncludes(operations, name)) { operations = [..operations, name]; }
+        }
+    }
+    var path = current.Path;
+    if (!current.Gc && incoming.Gc) {
+        path = incoming.Path;
+        if (at.File >= 0) { path = [at, ..path]; }
+    }
+    return Effect(current.Instance, operations, current.Gc || incoming.Gc,
+                  current.Unknown || incoming.Unknown, path);
+}
+
+// Reverse adjacency keeps propagation linear in the number of changed
+// summaries, even across long chains and mutually recursive groups. Finish
+// executable paths before adding address-only linker dependencies.
+void InstPropagate(mut InstGraph g, bool addresses) {
+    var heads = ListBuilder<int>();
+    var previous = ListBuilder<int>();
+    var pending = ListBuilder<int>();
+    var i = 0;
+    while (i < g.Queue.Count) {
+        heads.Add(-1);
+        let effect = g.Effects[i];
+        if (effect.Gc || effect.Unknown || (!addresses && effect.Operations.Count != 0)) {
+            pending.Add(i);
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < g.Links.Count) {
+        let link = g.Links[i];
+        previous.Add(heads[link.Callee]);
+        if (addresses || !link.Address) { heads[link.Callee] = i; }
+        i += 1;
+    }
+    i = 0;
+    while (i < pending.Count) {
+        let frame = pending[i];
+        i += 1;
+        let source = g.Effects[frame];
+        var index = heads[frame];
+        while (index >= 0) {
+            let edge = g.Links[index];
+            let old = g.Effects[edge.Caller];
+            let next = InstCombine(old, source, edge.At, edge.Address);
+            if (next.Gc != old.Gc || next.Unknown != old.Unknown ||
+                next.Operations.Count != old.Operations.Count) {
+                g.Effects[edge.Caller] = next;
+                pending.Add(edge.Caller);
+            }
+            index = previous[index];
+        }
+    }
+}
+
+void InstEffects(mut World w, mut InstGraph g, bool noGc) {
+    InstPropagate(mut g, false);
+    if (g.Addresses.Count > 0) { InstPropagate(mut g, true); }
+    // Process arguments are acquired by startup, not by a recursive or
+    // ordinary source-level call to Main with a supplied list.
+    if (!w.Library) {
+        let roots = g.Roots.ToList();
+        foreach (let frame in roots) {
+            let signature = g.Signatures[g.Queue[frame].Instance - g.First];
+            if (signature.Inputs.Count == 1) { g.Operation(frame, "env.args"); }
+        }
+    }
+    var i = 0;
+    while (i < g.Effects.Count) {
+        let effect = g.Effects[i];
+        let row = effect.Instance;
+        let prior = w.Effects[row];
+        w.Effects[row] = InstCombine(prior, effect, Absent(), false);
+        i += 1;
+    }
+    i = g.First;
+    while (i < w.Effects.Count) {
+        let effect = w.Effects[i];
+        if (effect.Operations.Count > 1) {
+            var sorted = ListBuilder<string>();
+            foreach (let name in ["env.args", "env.cwd", "fs.list", "fs.read", "stderr", "stdin", "stdout"]) {
+                if (InstIncludes(effect.Operations, name)) { sorted.Add(name); }
+            }
+            w.Effects[i] = effect with { Operations = List<string>.From(move sorted) };
+        }
+        i += 1;
+    }
+    // An invalid invocation already has a source diagnostic. Only a valid
+    // call with an unresolved dependency introduces a new unknown target.
+    foreach (let at in g.Uncertain) {
+        if (noGc) { w.Error(at, "E0501", "unknown_target", Absent()); }
+        else { w.Error(at, "E0108", "unknown_target", Absent()); }
+    }
+    foreach (let root in g.Roots) {
+        let effect = g.Effects[root];
+        if (!noGc || !effect.Gc) { continue; }
+        let origin = w.Bodies[w.Instances[effect.Instance].Body].At;
+        var at = origin;
+        var related = origin;
+        if (effect.Path.Count > 0) { at = effect.Path[effect.Path.Count - 1]; }
+        if (effect.Path.Count > 1) { related = effect.Path[0]; }
+        w.Error(at, "E0501", "gc_dependency", related);
+    }
+}

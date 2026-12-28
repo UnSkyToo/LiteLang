@@ -1,0 +1,3 @@
+type Pair<A, B> { A First; B Second; }
+int First(Pair<int, string> p) { return p.First; }
+int Main() { return First(Pair<string, int>("x", 42)); }

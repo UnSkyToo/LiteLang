@@ -1,0 +1,50 @@
+// Keep the sorted projection and reuse the immutable diagnostic table. The
+// read-only World supplies file names and target sets to the JSON writer.
+interface Sink<T> {
+    mut void Report(T item, World w, string target) throws io.OutputError;
+}
+
+type Batch<T> {
+    List<T> Items;
+    List<ReportKey> Order;
+    Dictionary<int, string> Targets;
+
+    void ReportTo<borrow S>(mut S sink, World w)
+        throws io.OutputError where S : Sink<T>
+    {
+        foreach (let key in this.Order) {
+            let target = this.Targets.TryGet(key.Row) ?? "";
+            sink.Report(this.Items[key.Row], w, target)?;
+        }
+    }
+}
+
+mutable type Counter : Sink<ReportDiagnostic> {
+    mut int Count;
+
+    pub mut void Report(ReportDiagnostic item, World w, string target) throws io.OutputError {
+        this.Count += 1;
+    }
+}
+
+mutable type Writer : Sink<ReportDiagnostic> {
+    mut int Count;
+
+    pub mut void Report(ReportDiagnostic item, World w, string target) throws io.OutputError {
+        WriteDiagnostic(w, item, target)?;
+        this.Count += 1;
+    }
+}
+
+int ReportDiagnostics(World w, List<ReportKey> errors, ReportBatch diagnostics,
+                      bool countOnly) throws io.OutputError {
+    let batch = Batch<ReportDiagnostic>(diagnostics.Details, errors, diagnostics.Targets);
+    if (countOnly) {
+        var counter = Counter(0);
+        batch.ReportTo(mut counter, w)?;
+        return counter.Count;
+    }
+    var writer = Writer(0);
+    batch.ReportTo(mut writer, w)?;
+    return writer.Count;
+}

@@ -4,10 +4,11 @@
 //! cleanup stack. A child expression is cleaned up only after its parent has
 //! taken a copy or received ownership. All slots live in the entry block.
 use crate::ast::*;
-use crate::facts::Facts;
+use crate::facts::{Capture, Facts};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
+mod callbacks;
 mod calls;
 mod control;
 mod eq;
@@ -33,6 +34,7 @@ declare i32 @lite_equal(ptr, ptr)
 declare i32 @lite_bytes(ptr)
 declare i32 @lite_runes(ptr)
 %View = type { ptr, i64 }
+%Callback = type { ptr, ptr }
 declare void @lite_view(ptr, ptr)
 declare void @lite_view_range(ptr, ptr, i32, i32, i32, i32)
 declare ptr @lite_owned(ptr)
@@ -75,6 +77,7 @@ fn llvm(ty: &Ty) -> String {
         Ty::Int | Ty::Char => "i32".into(),
         Ty::Byte => "i8".into(),
         Ty::View | Ty::ListView(_) => "%View".into(),
+        Ty::Function(_) => "%Callback".into(),
         Ty::Bool => "i1".into(),
         Ty::Named(name) => format!("%T.{name}"),
         _ if ty.table().is_some() => "ptr".into(),
@@ -158,6 +161,14 @@ fn generate(
         .any(|key| facts.shared.get(key).is_some_and(|uses| !uses.is_empty()));
     let mut module = Module {
         facts,
+        callbacks: facts
+            .function_values
+            .iter()
+            .map(|(site, key)| {
+                let captures = facts.captures.get(site).map_or(&[][..], Vec::as_slice);
+                (key.as_str(), captures)
+            })
+            .collect(),
         files,
         enums: program
             .enums
@@ -187,9 +198,6 @@ fn generate(
         layouts: BTreeSet::new(),
         globals: PRELUDE.to_owned(),
     };
-    if io {
-        module.globals.push_str(IO);
-    }
     if instrumented {
         module.globals.push_str("declare void @lite_report()\n");
     }
@@ -238,11 +246,20 @@ fn generate(
         }
     }
     module.emit_helpers();
-    if module
+    // An address-taken function can need stream symbols without ever being
+    // invoked from Main. Only executed effects require finalizing streams.
+    if io || code.contains("@lite_print(") || code.contains("@lite_io_") {
+        module.globals.push_str(IO);
+    }
+    let mut main_args = Vec::new();
+    if module.callbacks.contains_key("Main") {
+        main_args.push("ptr null");
+    }
+    let wide_entry = module
         .functions
         .get("Main")
-        .is_some_and(|f| !f.params.is_empty())
-    {
+        .is_some_and(|f| !f.params.is_empty());
+    if wide_entry {
         module
             .globals
             .push_str("declare ptr @lite_args(i32, ptr)\n");
@@ -253,12 +270,20 @@ entry:
   %slot = alloca ptr
   %args = call ptr @lite_args(i32 %argc, ptr %argv)
   store ptr %args, ptr %slot
-  %result = call i32 @F.Main(ptr %slot)
-  call void @lite_list_release(ptr %args)
 "#,
         );
+        main_args.push("ptr %slot");
     } else {
-        code.push_str("\ndefine i32 @main() {\nentry:\n  %result = call i32 @F.Main()\n");
+        code.push_str("\ndefine i32 @main() {\nentry:\n");
+    }
+    writeln!(
+        code,
+        "  %result = call i32 @F.Main({})",
+        main_args.join(", ")
+    )
+    .unwrap();
+    if wide_entry {
+        code.push_str("  call void @lite_list_release(ptr %args)\n");
     }
     if module.globals.contains("@lite_list_") || code.contains("@lite_list_") {
         module.globals.push_str(lists::DECLS);
@@ -289,6 +314,8 @@ entry:
 
 struct Module<'a> {
     facts: &'a Facts,
+    // Concrete symbols, including separately specialized copies of one lambda.
+    callbacks: BTreeMap<&'a str, &'a [Capture]>,
     files: Vec<Lines<'a>>,
     enums: BTreeMap<&'a str, &'a EnumDecl>,
     functions: BTreeMap<String, &'a Function>,
@@ -412,7 +439,7 @@ struct Slot {
 }
 
 struct Local {
-    name: String,
+    name: Name,
     slot: Slot,
     // A foreach element and its projections are stable throughout the
     // loop body. Other locals may need snapshots before evaluating more code.
@@ -462,7 +489,7 @@ impl Emitter<'_, '_> {
             .locals
             .iter()
             .rev()
-            .find(|local| local.name == name.text)
+            .find(|local| local.name.text == name.text)
     }
 
     fn borrows_element(&self, mut expr: &Expr) -> bool {
@@ -577,6 +604,9 @@ impl Emitter<'_, '_> {
 
     fn own(&mut self, slot: &Slot) {
         let cleanup = match &slot.ty {
+            // An annotated nullable handle may only ever hold null. Without
+            // any reachable shared allocation there is no collector to root it in.
+            Ty::Shared(..) if !self.module.gc => return,
             Ty::Shared(..) => {
                 let root = self.alloca("%Root");
                 self.line(format!(

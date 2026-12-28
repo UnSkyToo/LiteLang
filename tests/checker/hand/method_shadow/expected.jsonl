@@ -1,0 +1,2 @@
+{"event":"Diagnostic","file":"main.lite","start":30,"end":31,"$within":true}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

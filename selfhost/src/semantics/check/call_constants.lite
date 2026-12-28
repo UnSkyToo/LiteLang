@@ -1,0 +1,230 @@
+import syntax.ast;
+
+// Follow only direct, immutable local initializers, never a rebindable
+// variable, a call or a path whose contents could change at run time.
+ast.Node CallInitializer(World w, int body, ast.Node expr) {
+    if (expr.Kind != "Name") { return expr; }
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let def = w.Lookup(CallWord(w, file, expr));
+    if (w.Kind(def) != "local") { return expr; }
+    let at = w.Location(def);
+    if (at.File != file || at.End > expr.Location.Start) { return expr; }
+    let tree = w.Project.Files[file].Tree;
+    var node = frame.Node;
+    while (node.Kind != "Invalid") {
+        if (node.Kind == "Bind" && node.Data == "let" && At(file, Part(tree, node, "name")) == at) {
+            return Part(tree, node, "value");
+        }
+        var next = Missing();
+        foreach (let edge in node.Children) {
+            let child = Child(tree, edge.Child);
+            if (child.Location.Start <= at.Start && at.End <= child.Location.End) {
+                next = child;
+                break;
+            }
+        }
+        node = next;
+    }
+    return expr;
+}
+
+mutable type CallKeyBudget { mut int Nodes; mut int Bytes; }
+
+// Encode the value of a statically known immutable key. A component's byte
+// length keeps separate fields unambiguous even with embedded delimiters.
+// Do not execute user functions, methods or other non-constant expressions.
+string? CallKey(mut World w, int body, ast.Node key, int depth, mut CallKeyBudget remaining) {
+    if (depth >= 64 || remaining.Nodes <= 0) { return None; }
+    remaining.Nodes -= 1;
+    let file = w.Bodies[body].At.File;
+    let expr = CallInitializer(w, body, key);
+    if (expr.Kind == "String" || expr.Kind == "Char" || expr.Kind == "Boolean") {
+        if (expr.Data.ByteLength > remaining.Bytes) { return None; }
+        remaining.Bytes -= expr.Data.ByteLength;
+        return Some(expr.Kind + expr.Data);
+    }
+    if (let n = BodyConstant(mut w, file, expr)) { return Some($"int{n}"); }
+    let tree = w.Project.Files[file].Tree;
+    let site = At(file, expr);
+    if (expr.Kind == "Name" && expr.Data == "None" && w.Lookup(CallWord(w, file, expr)) < 0) {
+        return Some("None");
+    }
+    if (expr.Kind == "Member") {
+        let name = Part(tree, expr, "name");
+        let def = w.Lookup(CallWord(w, file, name));
+        if (w.Kind(def) == "variant") { return Some($"variant{def}"); }
+        let base = Part(tree, expr, "target");
+        if (name.Data == "None" && base.Kind == "Name" && base.Data == "Option" &&
+            w.Types.Get(w.TypeOf(site)).Name == "Option") {
+            return Some("None");
+        }
+    }
+    if (expr.Kind == "Call") {
+        if (let call = w.Calls.TryGet(site)) {
+            if (!call.Valid) { return None; }
+            let kind = w.Kind(call.Def);
+            var tag = $"constructor{call.Def}";
+            if (kind != "variant" && kind != "type") {
+                if (call.Def >= 0 || w.Types.Get(call.Result).Name != "Option" ||
+                    (call.Builtin != "Some" && call.Builtin != Display(w, call.Result) + ".Some")) {
+                    return None;
+                }
+                tag = "Some";
+            }
+            var parts = StringBuilder();
+            parts.Append(tag);
+            foreach (let edge in expr.Children) {
+                if (edge.Role != "arg") { continue; }
+                let value = Part(tree, Child(tree, edge.Child), "value");
+                if (let part = CallKey(mut w, body, value, depth + 1, mut remaining)) {
+                    parts.Append($":{part.ByteLength}:");
+                    parts.Append(part);
+                } else { return None; }
+            }
+            return Some(string.From(move parts));
+        }
+    }
+    return None;
+}
+
+void CallKeys(mut World w, int body, ast.Node expr, mut DictionaryBuilder<string, Site> seen) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    // An explicit work stack also bounds expansion of repeated spreads.
+    var stack = ListBuilder<ast.Node>();
+    var visited = SetBuilder<Site>();
+    stack.Add(expr);
+    while (stack.Count > 0) {
+        let item = stack.RemoveLast();
+        if (item.Kind == "Collection") {
+            let site = At(file, item);
+            if (!visited.Add(site)) {
+                if (item.Children.Count > 0) {
+                    foreach (let edge in item.Children) {
+                        if (edge.Role == "item" && Child(tree, edge.Child).Kind == "Pair") {
+                            w.Error(At(file, expr), "E1301", "duplicate_key", site);
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            var i = item.Children.Count;
+            while (i > 0) {
+                i -= 1;
+                let edge = item.Children[i];
+                if (edge.Role == "item") { stack.Add(Child(tree, edge.Child)); }
+            }
+        } else if (item.Kind == "Spread") {
+            let source = CallInitializer(w, body, Part(tree, item, "value"));
+            if (source.Kind == "Collection") { stack.Add(source); }
+        } else if (item.Kind == "Pair") {
+            let key = Part(tree, item, "key");
+            var budget = CallKeyBudget(16384, 1048576);
+            if (let value = CallKey(mut w, body, key, 0, mut budget)) {
+                let site = At(file, key);
+                if (let prior = seen.TryGet(value)) {
+                    w.Error(site, "E1301", "duplicate_key", prior);
+                } else { seen.Add(value, site); }
+            }
+        }
+    }
+}
+
+int CallLength(World w, int body, ast.Node base) {
+    let value = CallInitializer(w, body, base);
+    if (value.Kind != "List") { return -1; }
+    let tree = w.Project.Files[w.Bodies[body].At.File].Tree;
+    foreach (let edge in value.Children) {
+        if (Child(tree, edge.Child).Kind == "Spread") { return -1; }
+    }
+    return value.Children.Count;
+}
+
+int? CallOffset(mut World w, int file, ast.Node node, int length, bool single) {
+    let tree = w.Project.Files[file].Tree;
+    var expr = node;
+    if (node.Kind == "FromEnd") { expr = Part(tree, node, "value"); }
+    if (let n = BodyConstant(mut w, file, expr)) {
+        if (n < 0 || (length >= 0 && n > length) ||
+            (single && ((node.Kind == "FromEnd" && n == 0) ||
+                        (node.Kind != "FromEnd" && n == length)))) {
+            w.Error(At(file, node), "E1302", "index_out_of_bounds", Absent());
+            return None;
+        }
+        if (node.Kind != "FromEnd") { return Some(n); }
+        if (length >= 0) { return Some(length - n); }
+    }
+    return None;
+}
+
+void CallIndexBounds(mut World w, int body, ast.Node expr, ast.Node base) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let single = expr.Kind == "Index";
+    let start = Part(tree, expr, "start");
+    let end = Part(tree, expr, "end");
+    if (single) {
+        let index = Part(tree, expr, "index");
+        if (index.Kind == "Name" || index.Kind == "Member") { return; }
+        let length = CallLength(w, body, base);
+        CallOffset(mut w, file, index, length, true);
+    } else if (start.Kind != "Invalid" || end.Kind != "Invalid") {
+        let length = CallLength(w, body, base);
+        let low = CallOffset(mut w, file, start, length, false);
+        let high = CallOffset(mut w, file, end, length, false);
+        if (let a = low) {
+            if (let b = high) {
+                if (a > b) { w.Error(At(file, expr), "E1302", "reversed_range", Absent()); }
+            }
+        }
+    }
+}
+
+bool CallBadOffset(int n, int length, bool element) {
+    return n < 0 || (length >= 0 && (n > length || (n == length && element)));
+}
+
+// Check only non-recoverable operations. TryGet, IsBoundary and the
+// IsValid* predicates must continue to accept out-of-bounds arguments.
+void CallMethodBounds(mut World w, CallContext ctx, ast.Node base, Ty receiver, string method) {
+    let n = w.Types.Get(receiver).Name;
+    let text = n == "string" || n == "StringView";
+    let element = (text && (method == "ByteAt" || method == "CharAtByte")) ||
+                  (CallList(n) && (method == "Get" || method == "Set"));
+    let range = (text && (method == "SliceBytes" || method == "ViewBytes")) ||
+                (CallList(n) && (method == "Slice" || method == "View"));
+    let reserve = CallBuilder(n) && method == "Reserve";
+    if ((!element && !range && !reserve) || ctx.Values.Count == 0) { return; }
+    let file = ctx.At.File;
+    let first = BodyConstant(mut w, file, ctx.Values[0].Value);
+    var last = Option<int>.None;
+    if (range && ctx.Values.Count >= 2) { last = BodyConstant(mut w, file, ctx.Values[1].Value); }
+    if (first == Option<int>.None && last == Option<int>.None) { return; }
+    var length = -1;
+    var literal = "";
+    var code = "E1302";
+    if (text) {
+        code = "E0903";
+        let source = CallInitializer(w, ctx.Body, base);
+        if (source.Kind == "String") {
+            literal = source.Data;
+            length = literal.ByteLength;
+        }
+    } else if (!reserve) { length = CallLength(w, ctx.Body, base); }
+    let boundary = text && method != "ByteAt" && length >= 0;
+    if (let start = first) {
+        if (CallBadOffset(start, length, element) || (boundary && !literal.IsBoundary(start))) {
+            w.Error(At(file, ctx.Values[0].Value), code, "invalid_offset", ctx.Target);
+        }
+        if (let end = last) {
+            if (start > end) { w.Error(ctx.At, code, "reversed_range", ctx.Target); }
+        }
+    }
+    if (let end = last) {
+        if (CallBadOffset(end, length, false) || (boundary && !literal.IsBoundary(end))) {
+            w.Error(At(file, ctx.Values[1].Value), code, "invalid_offset", ctx.Target);
+        }
+    }
+}

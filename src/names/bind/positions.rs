@@ -1,22 +1,11 @@
 //! Recover boundaries that the raw AST doesn't store. Never tokenize across
 //! statement/expression bodies (notably interpolation holes and strings).
 use super::*;
-use crate::parser::lexer::{Lexer, Token, TokenKind};
+use crate::parser::lexer::{Token, TokenKind};
+use crate::project::tokens::Tokens;
 
 pub(super) fn tokens(source: &str, span: Span) -> impl Iterator<Item = Token<'_>> {
-    let mut lexer = Lexer::new(
-        source.get(span.start..span.end).unwrap_or_default(),
-        span.file,
-    );
-    std::iter::from_fn(move || {
-        let mut t = lexer.next_token().ok()?;
-        if t.kind == TokenKind::Eof {
-            return None;
-        }
-        t.span.start += span.start;
-        t.span.end += span.start;
-        Some(t)
-    })
+    Tokens::new(source, span, &[])
 }
 
 pub(super) fn closed(source: &str, before: Span, limit: usize, delimiter: &str) -> usize {
@@ -43,7 +32,7 @@ impl Binder<'_, '_> {
     pub(super) fn path_parts(&self, path: &Name) -> Vec<Name> {
         let mut depth = 0usize;
         let mut names = vec![];
-        for t in tokens(self.source, path.span) {
+        for t in Tokens::new(self.source, path.span, self.skipped) {
             match t.text {
                 "<" => depth += 1,
                 ">" => depth = depth.saturating_sub(1),
@@ -65,14 +54,66 @@ impl Binder<'_, '_> {
         }
         // Nested Ty values have lost their own spans and even their spelling
         // (Option<T> vs T?). Partition the bounded token range by type slots.
-        let tokens: Vec<_> = tokens(self.source, ty.span).collect();
+        let tokens: Vec<_> = Tokens::new(self.source, ty.span, self.skipped).collect();
         self.type_slot(&ty.ty, &tokens);
     }
 
-    fn type_slot(&mut self, ty: &Ty, tokens: &[Token<'_>]) {
-        if ty == &Ty::Error {
-            return;
+    // Return the number of consumed tokens. In particular, a nested function
+    // consumes its own commas and throws clause before its parent resumes.
+    fn type_slot(&mut self, ty: &Ty, tokens: &[Token<'_>]) -> usize {
+        // Both a missing slot and a discarded range leave only the delimiter.
+        if matches!(ty, Ty::Error) {
+            return 0;
         }
+        if let Ty::Function(sig) = ty {
+            let Some(open) = tokens.iter().position(|t| t.text == "(") else {
+                return 0;
+            };
+            let mut pos = open + 1;
+            for (_, param) in &sig.params {
+                if tokens
+                    .get(pos)
+                    .is_some_and(|t| matches!(t.text, "mut" | "move"))
+                {
+                    pos += 1;
+                }
+                pos += self.type_slot(param, &tokens[pos..]);
+                if tokens.get(pos).is_some_and(|t| t.text == ",") {
+                    pos += 1;
+                }
+            }
+            // Recovery may have inserted the closing parenthesis.
+            if tokens.get(pos).is_some_and(|t| t.text == ")") {
+                pos += 1;
+            }
+            if tokens.get(pos).is_some_and(|t| t.text == "->") {
+                pos += 1;
+                pos += self.type_slot(&sig.ret, &tokens[pos..]);
+            }
+            if let Some(error) = &sig.throws
+                && tokens.get(pos).is_some_and(|t| t.text == "throws")
+            {
+                pos += 1;
+                pos += self.type_slot(error, &tokens[pos..]);
+            }
+            return pos;
+        }
+        let mut depth = 0;
+        let mut end = 0;
+        for t in tokens {
+            match t.text {
+                "," | ">" | ")" | "->" | "throws" if depth == 0 => break,
+                "<" | "(" => depth += 1,
+                ">" | ")" => depth -= 1,
+                _ => {}
+            }
+            end += 1;
+        }
+        self.value_type(ty, &tokens[..end]);
+        end
+    }
+
+    fn value_type(&mut self, ty: &Ty, tokens: &[Token<'_>]) {
         let mut ty = ty;
         if tokens.last().is_some_and(|t| t.text == "?")
             && let Ty::Option(inner) = ty
@@ -109,20 +150,7 @@ impl Binder<'_, '_> {
         };
         let mut rest = &tokens[head + 1..];
         for arg in args {
-            let mut depth = 0;
-            let boundary = rest
-                .iter()
-                .position(|t| {
-                    match t.text {
-                        "," | ">" if depth == 0 => return true,
-                        "<" => depth += 1,
-                        ">" => depth -= 1,
-                        _ => {}
-                    }
-                    false
-                })
-                .unwrap_or(rest.len());
-            self.type_slot(arg, &rest[..boundary]);
+            let boundary = self.type_slot(arg, rest);
             rest = rest.get(boundary + 1..).unwrap_or_default();
         }
     }

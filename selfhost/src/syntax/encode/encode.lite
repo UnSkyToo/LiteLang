@@ -74,7 +74,8 @@ void WriteData(string kind, string data) throws io.OutputError {
         return;
     } else if (kind == "Unary" || kind == "Binary" || kind == "Bind" || kind == "Assign") {
         io.Write(",\"op\":")?;
-    } else if (kind == "Parameter" || kind == "Argument") {
+    } else if (kind == "Parameter" || kind == "Argument" || kind == "FunctionType" ||
+               kind == "FunctionArg" || kind == "Capture" || kind == "LambdaParam") {
         io.Write(",\"mode\":")?;
     } else if (kind == "ErrorExpr" || kind == "ErrorStmt" || kind == "ErrorType" ||
                kind == "ErrorDecl") {
@@ -173,7 +174,7 @@ void WriteDiagnostic(ast.Diagnostic diag, List<ast.Link> links) throws io.Output
 int Summary(int bytes, int nodes, int errors, bool truncated) throws io.OutputError {
     var status = "ok";
     if (errors != 0 || truncated) { status = "error"; }
-    io.WriteLine($"{{\"event\":\"Summary\",\"version\":2,\"status\":\"{status}\",\"bytes\":{bytes},\"nodes\":{nodes},\"errors\":{errors},\"truncated\":{truncated}}}")?;
+    io.WriteLine($"{{\"event\":\"Summary\",\"version\":3,\"status\":\"{status}\",\"bytes\":{bytes},\"nodes\":{nodes},\"errors\":{errors},\"truncated\":{truncated}}}")?;
     io.FlushStdout()?;
     if (status == "error") { return 1; }
     return 0;

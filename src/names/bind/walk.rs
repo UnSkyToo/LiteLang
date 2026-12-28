@@ -5,9 +5,7 @@ impl<'a> Binder<'a, '_> {
     pub(super) fn declarations(&mut self, tree: &'a Program) {
         for t in &tree.types {
             self.parameters(&t.name, t.span, &t.type_params);
-            for path in &t.implements {
-                self.path(&self.path_parts(path), "type");
-            }
+            self.bounds(&t.implements);
             self.constraints(&t.constraints);
             for field in &t.fields {
                 self.ty(&field.ty);
@@ -28,9 +26,12 @@ impl<'a> Binder<'a, '_> {
             self.frames.pop();
         }
         for i in &tree.interfaces {
+            self.parameters(&i.name, i.span, &i.type_params);
+            self.constraints(&i.constraints);
             for f in &i.methods {
                 self.function(f, true);
             }
+            self.frames.pop();
         }
         for f in &tree.functions {
             self.function(f, false);
@@ -48,8 +49,15 @@ impl<'a> Binder<'a, '_> {
     fn constraints(&mut self, clauses: &[Constraint]) {
         for c in clauses {
             self.simple(&c.parameter, "type");
-            for p in &c.bounds {
-                self.path(&self.path_parts(p), "type");
+            self.bounds(&c.bounds);
+        }
+    }
+
+    fn bounds(&mut self, bounds: &[InterfaceRef]) {
+        for bound in bounds {
+            self.path(&self.path_parts(&bound.name), "type");
+            for arg in &bound.args {
+                self.ty(arg);
             }
         }
     }
@@ -159,7 +167,15 @@ impl<'a> Binder<'a, '_> {
                         self.binding(target, span);
                     }
                 }
-                Bind { name, init, .. } => {
+                Bind {
+                    name,
+                    annotation,
+                    init,
+                    ..
+                } => {
+                    if let Some(ty) = annotation {
+                        self.ty(ty);
+                    }
                     self.expr(init, "read");
                     self.binding(name, span);
                 }
@@ -223,6 +239,30 @@ impl<'a> Binder<'a, '_> {
         match &expr.kind {
             Error => return Base::Blocked,
             Name(name) => return self.simple(name, role),
+            Lambda(lambda) => {
+                // Captures are uses in the enclosing scope, never new declarations.
+                // Leave outer bindings visible even for a missing capture so the
+                // checker can relate the offending use to its original declaration.
+                for capture in &lambda.captures {
+                    let role = if capture.mode == Mode::Mut {
+                        "write"
+                    } else {
+                        "read"
+                    };
+                    self.simple(&capture.name, role);
+                }
+                self.push(expr.span, Some("function"));
+                for param in &lambda.params {
+                    self.local(&param.name, "parameter", self.owner, param.name.span);
+                }
+                match &lambda.body {
+                    LambdaBody::Expr(value) => {
+                        self.expr(value, "read");
+                    }
+                    LambdaBody::Block(body, _) => self.statements(body),
+                }
+                self.frames.pop();
+            }
             Member(obj, name) | OptionalMember(obj, name) => {
                 let base = self.expr(obj, "base");
                 return self.member(base, name, role);

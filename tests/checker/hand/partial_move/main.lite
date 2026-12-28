@@ -1,0 +1,13 @@
+unique mutable type Buffers {
+    mut ListBuilder<int> Values;
+    mut ListBuilder<int> Left;
+    mut ListBuilder<int> Right;
+}
+int Main() {
+    var p = Buffers(ListBuilder<int>(), ListBuilder<int>(), ListBuilder<int>());
+    p.Left.Add(20);
+    p.Right.Add(22);
+    p.Values.Add(42);
+    let data = move p.Values;
+    return data[0];
+}

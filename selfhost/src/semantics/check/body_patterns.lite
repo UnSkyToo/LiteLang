@@ -1,0 +1,286 @@
+import syntax.ast;
+
+// The final component of a Pattern or a mapping is always the last
+// identifier, even if an earlier component carried generic arguments.
+Site BodyVariantSite(int file, ast.Node node) {
+    var i = node.Data.ByteLength;
+    while (i > 0 && node.Data.ByteAt(i - 1) != b'.') { i -= 1; }
+    let end = node.Location.End;
+    return Site(file, end - (node.Data.ByteLength - i), end);
+}
+
+void BodyBinding(mut World w, Site at, int def, string builtin, string reason) {
+    if (!w.Probing) { w.Bindings.Upsert(at, Binding(def, builtin, List<int>(), reason)); }
+}
+
+Ty BodyFieldType(mut World w, TypeInfo owner, int def) {
+    let params = w.Get(owner.Def).Params;
+    let field = w.Get(def).Type;
+    if (owner.Args.Count != params.Count || !Known(field)) { return Unknown(); }
+    return w.Types.Sub(field, params, owner.Args);
+}
+
+void BodyDestructure(mut World w, int body, ast.Node stmt) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let typeNode = Part(tree, stmt, "type");
+    let t = ParseType(mut w, file, typeNode);
+    let info = w.Types.Get(t);
+    let expr = Part(tree, stmt, "value");
+    Eval(mut w, body, expr, t, "initializer");
+    let at = At(file, typeNode);
+    if (Known(t) && w.Kind(info.Def) != "type") {
+        w.Error(at, "E1202", "record_required", Absent());
+    }
+    var seen = DictionaryBuilder<int, Site>();
+    foreach (let edge in stmt.Children) {
+        if (edge.Role != "field") { continue; }
+        let item = Child(tree, edge.Child);
+        let name = Part(tree, item, "name");
+        let site = At(file, name);
+        let field = w.Member(info.Def, name.Data);
+        var payload = Unknown();
+        if (w.Kind(field) != "field") {
+            BodyBinding(mut w, site, -1, "", "unknown_field");
+            if (Known(t)) { w.Error(site, "E1202", "unknown_field", at); }
+        } else {
+            let origin = w.Location(field);
+            BodyBinding(mut w, site, field, "", "");
+            if (!w.Index.SymbolAt(field).Public && w.Project.Files[origin.File].Module != w.Project.Files[file].Module) {
+                w.Error(site, "E0604", "private_field", origin);
+            }
+            if (let prior = seen.TryGet(field)) { w.Error(site, "E1202", "duplicate_field", prior); }
+            else { seen.Add(field, site); }
+            payload = BodyFieldType(mut w, info, field);
+        }
+        let binding = Part(tree, item, "binding");
+        if (binding.Data != "_") {
+            let def = w.Lookup(At(file, binding));
+            BodyLocal(mut w, def, payload, false, true);
+        }
+    }
+    let record = w.Get(info.Def);
+    foreach (let field in record.Members) {
+        if (w.Kind(field) == "field" && !seen.ContainsKey(field)) {
+            let origin = w.Location(field);
+            w.Error(at, "E1202", "missing_fields", origin);
+        }
+    }
+}
+
+ValueInfo BodyPropagate(mut World w, int body, ast.Node expr) {
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let target = Part(tree, expr, "target");
+    let value = BodyEval(mut w, body, target, Unknown(), "value", true);
+    if (w.Probing) { return value; }
+    let at = At(file, expr);
+    let mapping = Part(tree, expr, "mapping");
+    var failure = Unknown();
+    if (let call = w.Calls.TryGet(At(file, target))) { failure = call.Throws; }
+    if (target.Kind != "Call" || !Known(failure)) {
+        if (Known(value.Type)) { w.Error(at, "E0802", "not_throwing_call", frame.At); }
+    } else if (!Known(frame.Throws)) {
+        w.Error(at, "E0802", "missing_error_exit", frame.At);
+    } else if (mapping.Kind == "Invalid") {
+        if (failure != frame.Throws) { w.Error(at, "E0802", "propagation_type_mismatch", frame.At); }
+    } else {
+        let site = BodyVariantSite(file, mapping);
+        let def = w.Lookup(site);
+        let owner = w.Types.Get(frame.Throws);
+        let origin = w.Location(def);
+        let payload = BodyFieldType(mut w, owner, def);
+        if (w.Kind(def) != "variant" || w.Get(def).Owner != owner.Def || payload != failure) {
+            w.Error(At(file, mapping), "E0803", "invalid_error_mapping", origin);
+        } else { BodyBinding(mut w, site, def, "", ""); }
+    }
+    return value;
+}
+
+type BodyPattern { string Name; Ty Payload; bool Valid; }
+
+BodyPattern BodyVariant(mut World w, int file, ast.Node pattern, Ty subject, Ty failure, bool probingCall) {
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, pattern);
+    let site = BodyVariantSite(file, pattern);
+    let path = pattern.Data;
+    let info = w.Types.Get(subject);
+    if (Known(failure) || (w.Probing && probingCall && (path == "Ok" || path == "Err"))) {
+        if (path == "Ok" && pattern.Children.Count == 0) {
+            if (info.Name == "void") { return BodyPattern(path, Unknown(), true); }
+            return BodyPattern(path, subject, true);
+        }
+        if (path == "Err" && pattern.Children.Count == 0) { return BodyPattern(path, failure, true); }
+        w.Error(at, "E0702", "result_pattern_required", Absent());
+        return BodyPattern("", Unknown(), false);
+    }
+    var count = 0;
+    var exact = true;
+    foreach (let edge in pattern.Children) {
+        if (edge.Role == "arg") {
+            let t = ParseType(mut w, file, Child(tree, edge.Child));
+            if (count >= info.Args.Count || t != info.Args[count]) { exact = false; }
+            count += 1;
+        }
+    }
+    if (!Known(subject)) { return BodyPattern("", Unknown(), false); }
+    if (!exact || count != info.Args.Count) {
+        w.Error(at, "E0702", "pattern_type_arguments", Absent());
+    }
+    if ((info.Name == "Option" || info.Name == "InsertResult") && info.Args.Count == 1) {
+        let hasValue = path == "Option.Some" || path == "InsertResult.Existing";
+        let empty = path == "Option.None" || path == "InsertResult.Inserted";
+        if ((hasValue || empty) && path.ByteLength > info.Name.ByteLength &&
+            path.ViewBytes(0, info.Name.ByteLength).Equals(info.Name)) {
+            if (hasValue) { return BodyPattern(path, info.Args[0], true); }
+            return BodyPattern(path, Unknown(), true);
+        }
+    }
+    let def = w.Lookup(site);
+    if (w.Kind(def) == "variant" && w.Get(def).Owner == info.Def) {
+        let payload = BodyFieldType(mut w, info, def);
+        BodyBinding(mut w, site, def, "", "");
+        return BodyPattern(w.Name(def), payload, true);
+    }
+    let owner = w.Location(info.Def);
+    w.Error(at, "E0702", "invalid_variant", owner);
+    return BodyPattern("", Unknown(), false);
+}
+
+// The failure type need not mention every parameter. Unknown substitutions
+// block only types that depend on them, never a fixed error declaration.
+Ty BodyDeclaredFailure(mut World w, int file, ast.Node name, Decl d, List<Ty> owners) {
+    if (!Known(d.Throws)) { return Unknown(); }
+    let outer = w.Get(d.Owner).Params;
+    if (outer.Count != owners.Count) { return Unknown(); }
+    if (d.Params.Count == 0) { return w.Types.Sub(d.Throws, outer, owners); }
+    let tree = w.Project.Files[file].Tree;
+    var args = ListBuilder<Ty>();
+    foreach (let edge in name.Children) {
+        if (edge.Role == "arg") {
+            let t = ParseType(mut w, file, Child(tree, edge.Child));
+            args.Add(t);
+        }
+    }
+    if (args.Count == 0) {
+        foreach (let p in d.Params) { args.Add(Unknown()); }
+    }
+    let supplied = List<Ty>.From(move args);
+    return w.Types.Sub(d.Throws, [..outer, ..d.Params], [..owners, ..supplied]);
+}
+
+// Probe does not commit an Invocation. A known declaration or callback
+// signature can still supply Err while inferring a surrounding argument.
+Ty BodyProbeFailure(mut World w, int body, ast.Node call) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let target = Part(tree, call, "target");
+    if (target.Kind == "Member" || target.Kind == "Name") {
+        var name = target;
+        if (target.Kind == "Member") { name = Part(tree, target, "name"); }
+        let id = w.Lookup(BodyIdentifier(tree, file, name));
+        if (w.Kind(id) == "function") {
+            let decl = w.Get(id);
+            return BodyDeclaredFailure(mut w, file, name, decl, List<Ty>());
+        }
+        if (target.Kind == "Member" && id < 0) {
+            let receiver = Probe(mut w, body, Part(tree, target, "target"));
+            let owner = w.Types.Get(receiver);
+            let def = w.Member(owner.Def, name.Data);
+            if (w.Kind(def) != "method") { return Unknown(); }
+            let method = w.Get(def);
+            return BodyDeclaredFailure(mut w, file, name, method, owner.Args);
+        }
+    }
+    let t = Probe(mut w, body, target);
+    let signature = w.Types.Get(t);
+    if (signature.Name != "fn" || signature.Args.Count != signature.Modes.Count + 2) { return Unknown(); }
+    return signature.Args[signature.Modes.Count + 1];
+}
+
+bool BodyMatch(mut World w, mut BodyScope scope, ast.Node node, bool reachable) {
+    let body = scope.Index;
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let expr = Part(tree, node, "subject");
+    let subject = BodyEval(mut w, body, expr, Unknown(), "value", true);
+    let site = At(file, expr);
+    var failure = Unknown();
+    if (expr.Kind == "Call") {
+        if (let call = w.Calls.TryGet(site)) { failure = call.Throws; }
+        else if (w.Probing) { failure = BodyProbeFailure(mut w, body, expr); }
+    }
+    let info = w.Types.Get(subject.Type);
+    let result = Known(failure);
+    let builtin = info.Name == "Option" || info.Name == "InsertResult";
+    let enumeration = w.Kind(info.Def) == "enum";
+    if (Known(subject.Type) && !result && !builtin && !enumeration) {
+        w.Error(site, "E0702", "match_requires_enum", Absent());
+    }
+    var seen = DictionaryBuilder<string, Site>();
+    var falls = false;
+    // The selected call carries the actual error type. Bind both payloads
+    // before using arm results to complete an earlier None or empty list.
+    let infer = node.Kind == "MatchExpr" && !w.Probing && !Known(scope.Expected);
+    var conflict = false;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arm") { continue; }
+        let arm = Child(tree, edge.Child);
+        let pattern = Part(tree, arm, "pattern");
+        let at = At(file, pattern);
+        let item = BodyVariant(mut w, file, pattern, subject.Type, failure, expr.Kind == "Call");
+        let binding = Part(tree, arm, "binding");
+        if (item.Valid) {
+            if (let prior = seen.TryGet(item.Name)) {
+                w.Error(at, "E0702", "duplicate_pattern", prior);
+            } else { seen.Add(item.Name, at); }
+            if (Known(item.Payload) != (binding.Kind == "Name")) {
+                w.Error(at, "E0702", "pattern_payload", site);
+            }
+        }
+        if (binding.Kind == "Name" && binding.Data != "_") {
+            let def = w.Lookup(At(file, binding));
+            BodyLocal(mut w, def, item.Payload, false, true);
+        }
+        let code = Part(tree, arm, "body");
+        if (node.Kind == "MatchStmt") {
+            let next = BodyBlock(mut w, mut scope, code, reachable);
+            falls = falls || next;
+        } else if (infer) {
+            let hint = Probe(mut w, body, code);
+            if (!Known(scope.Expected)) { scope.Expected = hint; }
+            else if (Known(hint) && hint != scope.Expected) {
+                let prior = w.Types.Get(scope.Expected).Name;
+                let next = w.Types.Get(hint).Name;
+                if (!BodyNumeric(prior) || !BodyNumeric(next)) { conflict = true; }
+                else if (next == "int") { scope.Expected = hint; }
+            }
+        } else {
+            BodyJoin(mut w, mut scope, code, reachable);
+        }
+    }
+    if (infer) {
+        // Conflicting typed evidence must not make the first arm's generic
+        // arguments an implicit conversion target for later constructors.
+        if (conflict) { scope.Expected = Unknown(); }
+        foreach (let edge in node.Children) {
+            if (edge.Role != "arm") { continue; }
+            let code = Part(tree, Child(tree, edge.Child), "body");
+            BodyJoin(mut w, mut scope, code, reachable);
+        }
+    }
+    if (result || builtin) {
+        if (seen.Count != 2) { w.Error(At(file, node), "E0701", "missing_variants", site); }
+    } else if (enumeration) {
+        let owner = w.Get(info.Def);
+        foreach (let id in owner.Members) {
+            if (w.Kind(id) == "variant" && !seen.ContainsKey(w.Name(id))) {
+                let origin = w.Location(id);
+                w.Error(At(file, node), "E0701", "missing_variants", origin);
+                break;
+            }
+        }
+    }
+    return falls;
+}

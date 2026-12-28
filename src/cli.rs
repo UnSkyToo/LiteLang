@@ -5,15 +5,59 @@ use lite::{
     workspace::{Overlay, Request},
 };
 use serde_json::{Value, json};
-use std::process::ExitCode;
+use std::{path::Path, process::ExitCode};
+
+mod v2;
 
 pub fn run(kind: &str, args: &[String], as_json: bool) -> Result<ExitCode, String> {
+    let new_query = matches!(kind, "type" | "ownership" | "explain")
+        || kind == "context" && args.windows(2).any(|p| p == ["--intent", "fix"]);
+    let version = args.iter().position(|s| s == "--json-version");
+    let as_json = as_json || version.is_some();
+    if new_query || version.is_some_and(|i| args.get(i + 1).is_none_or(|v| v != "1")) {
+        let result = parse(kind, args, true)
+            .map_err(v2::Failure::from)
+            .and_then(|(request, q, probe)| v2::execute(request, q, probe));
+        let json = as_json || args.iter().any(|s| s == "--max-bytes");
+        return match result {
+            Ok((status, value)) => {
+                if json {
+                    println!("{value}");
+                } else {
+                    human(&value, 0);
+                }
+                Ok(ExitCode::from(status))
+            }
+            Err(e) if json => {
+                println!("{}", e.report(kind));
+                Ok(ExitCode::from(2))
+            }
+            Err(e) => Err(e.message()),
+        };
+    }
+    let (request, q, probe) = parse(kind, args, false)?;
+    // Explicit v1 uses the original file adapters, including fix transactions,
+    // library exports and the executable adjacent to the source.
+    if !request.project
+        && matches!(kind, "check" | "api" | "build" | "fix")
+        && let Some(i) = version
+    {
+        let mut command = vec![kind.to_owned()];
+        command.extend_from_slice(&args[..i]);
+        command.extend_from_slice(&args[i + 2..]);
+        return crate::run(&command, as_json);
+    }
+    legacy(&request, &q, probe, as_json)
+}
+
+fn parse(kind: &str, args: &[String], v2: bool) -> Result<(Request, Query, bool), String> {
     let mut request = Request {
         api: kind == "api",
         ..Default::default()
     };
     let mut q = Query {
         kind: kind.to_owned(),
+        json_version: v2.then_some(2),
         ..Default::default()
     };
     let mut probe = false;
@@ -38,6 +82,11 @@ pub fn run(kind: &str, args: &[String], as_json: bool) -> Result<ExitCode, Strin
             "--target" => request.target = Some(next()?),
             "--all-targets" => request.all = true,
             "--json" => (),
+            "--json-version" => match next()?.as_str() {
+                "1" if !v2 => q.json_version = Some(1),
+                "2" if v2 => (),
+                _ => return Err(format!("{kind} 不支持指定的 --json-version")),
+            },
             "--no-gc" => request.no_gc = true,
             "--test-runtime" if kind == "build" => probe = true,
             "--apply" if matches!(kind, "fix" | "rename") => q.apply = true,
@@ -45,16 +94,29 @@ pub fn run(kind: &str, args: &[String], as_json: bool) -> Result<ExitCode, Strin
             "--allow-public" if kind == "rename" => q.allow_public = true,
             "--to" if kind == "rename" => q.to = Some(next()?),
             "--patch" if kind == "impact" => q.patch = Some(next()?),
+            "--why" if kind == "type" => q.why = true,
+            "--diagnostic" if matches!(kind, "explain" | "context") => q.diagnostic = Some(next()?),
+            "--span" if matches!(kind, "type" | "ownership") => {
+                let range = next()?;
+                let invalid = "--span 需要非空的 UTF-8 字节区间 start..end";
+                let (start, end) = range.split_once("..").ok_or(invalid)?;
+                let start = start.parse().map_err(|_| invalid)?;
+                let end = end.parse().map_err(|_| invalid)?;
+                if start >= end {
+                    return Err(invalid.into());
+                }
+                q.span = Some((start, end));
+            }
             "--offset" if !control => {
                 q.offset = Some(next()?.parse().map_err(|_| "字节偏移应为非负整数")?)
             }
             "--file" if !control => q.file = Some(next()?.replace('\\', "/")),
             "--symbol" if !control => q.symbol = Some(next()?),
             "--name" if kind == "symbols" => q.name = Some(next()?),
-            "--cursor" if !control => q.cursor = Some(next()?),
+            "--cursor" if !control || v2 => q.cursor = Some(next()?),
             "--level" if kind == "context" => q.level = Some(next()?),
             "--intent" if kind == "context" => q.intent = Some(next()?),
-            "--max-bytes" if !control => {
+            "--max-bytes" if !control || v2 => {
                 q.max_bytes = Some(next()?.parse().map_err(|_| "字节预算应为非负整数")?)
             }
             name if !name.starts_with('-') && request.entry.is_empty() => {
@@ -69,18 +131,29 @@ pub fn run(kind: &str, args: &[String], as_json: bool) -> Result<ExitCode, Strin
     {
         return Err("请指定单个文件，或指定清单和有效的目标选择".into());
     }
-    if q.symbol.is_some() && (q.offset.is_some() || q.file.is_some()) {
+    if q.symbol.is_some() && (q.offset.is_some() || q.file.is_some() || q.span.is_some()) {
         return Err("--symbol 和位置选择互斥".into());
     }
-    let mut a = analysis::analyze(&request, &Overlay::new())?;
+    if q.diagnostic.is_some() && kind != "explain" && q.intent.as_deref() != Some("fix") {
+        return Err("--diagnostic 仅用于 explain 或 context --intent fix".into());
+    }
+    Ok((request, q, probe))
+}
+
+fn legacy(request: &Request, q: &Query, probe: bool, as_json: bool) -> Result<ExitCode, String> {
+    let kind = q.kind.as_str();
+    let mut a = analysis::analyze(request, &Overlay::new())?;
     fix::classify(&mut a.diagnostics);
     let (status, result) = match kind {
-        "rename" => rename::run(&a, &q)?,
-        "impact" => impact::run(&a, &q)?,
+        "rename" => rename::run(&a, q)?,
+        "impact" => impact::run(&a, q)?,
         "fix" => fix::project(&a, q.apply)?,
-        "check" | "api" | "build" => project(kind, &a, probe)?,
-        _ => lite::query::run(&a, &q)?,
+        "check" | "api" | "build" => project(kind, &a)?,
+        _ => lite::query::run(&a, q)?,
     };
+    if kind == "build" && status == 0 {
+        build(&a, probe, &result)?;
+    }
     if as_json || q.max_bytes.is_some() {
         println!("{result}");
     } else if matches!(kind, "check" | "build") {
@@ -134,8 +207,11 @@ fn human(value: &Value, indent: usize) {
     }
 }
 
-fn project(kind: &str, a: &Analysis, probe: bool) -> Result<(u8, Value), String> {
+fn project(kind: &str, a: &Analysis) -> Result<(u8, Value), String> {
     let s = &a.snapshot;
+    if !s.request.project && a.ok() && kind == "api" {
+        return Ok((0, report::project_api(&a.checked[&s.selected[0]])));
+    }
     let mut targets = Vec::new();
     for name in &s.selected {
         let mut obj = a
@@ -181,24 +257,48 @@ fn project(kind: &str, a: &Analysis, probe: bool) -> Result<(u8, Value), String>
     } else if kind == "build" {
         let target = &s.selected[0];
         let checked = &a.checked[target];
-        let gc = checked.deps.requires_gc("Main");
-        let io = !checked.deps.io("Main").is_empty();
-        let plan = &checked.native;
-        let ir = lite::codegen::emit_project(
-            &plan.program,
-            &plan.facts,
-            &plan.reachable,
-            &checked.sources,
-            probe,
-            io,
-        )?;
-        let dir = s.root.join(".lite").join(target);
-        let exe = native::build_target(&dir, target, &ir, gc, probe, io)?;
-        let instances = plan.manifest(&checked.sources);
-        std::fs::write(dir.join("instances.json"), instances.to_string())
-            .map_err(|e| e.to_string())?;
+        let exe = if s.request.project {
+            s.root
+                .join(".lite")
+                .join(target)
+                .join(format!("{target}.exe"))
+        } else {
+            Path::new(&s.request.entry).with_extension("exe")
+        };
         out["output"] = json!(exe);
-        out["instances"] = instances;
+        out["instances"] = checked.native.manifest(&checked.sources);
     }
     Ok((0, out))
+}
+
+// The report can be sized and validated before creating any output directory.
+fn build(a: &Analysis, probe: bool, result: &Value) -> Result<(), String> {
+    let s = &a.snapshot;
+    let target = &s.selected[0];
+    let checked = &a.checked[target];
+    let gc = checked.deps.requires_gc("Main");
+    let plan = &checked.native;
+    let io = plan.link_io();
+    let ir = lite::codegen::emit_project(
+        &plan.program,
+        &plan.facts,
+        &plan.reachable,
+        &checked.sources,
+        probe,
+        io,
+    )?;
+    let dir = if s.request.project {
+        let dir = s.root.join(".lite").join(target);
+        native::build_target(&dir, target, &ir, gc, probe, io)?;
+        dir
+    } else {
+        let path = Path::new(&s.request.entry);
+        native::build(path, &ir, gc, probe, io, ir.contains("@lite_list_"))?;
+        path.parent()
+            .unwrap()
+            .join(".lite")
+            .join(path.file_stem().unwrap())
+    };
+    std::fs::write(dir.join("instances.json"), result["instances"].to_string())
+        .map_err(|e| e.to_string())
 }

@@ -1,0 +1,12 @@
+int First(int a, int b, borrow fn(int, int) -> bool before) {
+    if (before(a, b)) { print($"{a} {b}"); return a; }
+    print($"{b} {a}");
+    return b;
+}
+int Main() {
+    let descending = true;
+    return First(20, 22, [descending] (a, b) => {
+        if (descending) { return a > b; }
+        return a < b;
+    });
+}

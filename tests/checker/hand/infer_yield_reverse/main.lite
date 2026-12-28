@@ -1,0 +1,5 @@
+int Read(bool first) {
+    let x = { if (first) { yield Some(42); } yield None; };
+    return x ?? 0;
+}
+int Main() { return Read(true) + Read(false); }

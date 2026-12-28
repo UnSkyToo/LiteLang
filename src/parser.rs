@@ -1,6 +1,7 @@
 //! Recursive descent over UTF-8 byte offsets, with a bounded generic probe.
 mod decl;
 mod expr;
+mod probe;
 mod recovery;
 use recovery::Boundary;
 pub mod lexer;
@@ -39,6 +40,11 @@ pub fn recover(source: &str, file: FileId) -> Parsed {
         if result.diagnostics.len() == MAX_ERRORS {
             result.truncated = true;
         } else {
+            // A fatal interpolation error can point back to its opening.
+            // Provisional recoveries inside it cannot follow the stop event.
+            result
+                .diagnostics
+                .retain(|d| d.primary.start < error.primary.start);
             error.recovery = Some("stop");
             result.diagnostics.push(*error);
         }
@@ -189,11 +195,13 @@ impl<'s> Parser<'s> {
             }
             let start = self.current.span.start;
             let delimiters = self.delimiters;
+            let checkpoint = self.diagnostics.len();
             match self.statement(depth + 1) {
                 Ok(stmt) => body.push(stmt),
                 Err(error) => {
                     self.delimiters = delimiters;
-                    let span = self.synchronize(error, start, Boundary::Statement, depth + 1)?;
+                    let span =
+                        self.discard(error, start, Boundary::Statement, depth + 1, checkpoint)?;
                     body.push(Stmt {
                         kind: StmtKind::Error,
                         span,
@@ -285,7 +293,6 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
-        self.expect("=>")?;
         Ok(Arm {
             pattern,
             type_args,
@@ -299,7 +306,10 @@ impl<'s> Parser<'s> {
         let mut height = 0;
         let subject = self.match_subject(depth, &mut height)?;
         self.deepest = self.deepest.max(depth + height);
-        let arms = self.arms(depth, false, |p| p.block(depth))?;
+        let arms = self.arms(depth, false, |p| {
+            p.expect("=>")?;
+            p.block(depth)
+        })?;
         Ok(StmtKind::Match(subject, arms))
     }
 
@@ -311,6 +321,7 @@ impl<'s> Parser<'s> {
     ) -> Result<Vec<Arm<T>>> {
         self.expect("{")?;
         let mut arms = Vec::new();
+        let checkpoint = self.diagnostics.len();
         if self.current.text == "}" {
             self.gap("arm")?;
         }
@@ -339,6 +350,9 @@ impl<'s> Parser<'s> {
             }
         }
         self.need("}", false)?;
+        if arms.is_empty() {
+            self.reject_empty(checkpoint)?;
+        }
         Ok(arms)
     }
 
@@ -396,11 +410,17 @@ impl<'s> Parser<'s> {
         if name.text.contains('.') {
             return Err(self.expected("{"));
         }
+        let annotation = if self.eat(":")? {
+            Some(self.type_slot(depth)?)
+        } else {
+            None
+        };
         self.expect("=")?;
         let init = self.move_value(depth)?;
         Ok(StmtKind::Bind {
             mutable,
             name,
+            annotation,
             init,
         })
     }

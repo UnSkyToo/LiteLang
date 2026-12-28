@@ -1,0 +1,271 @@
+{
+  "name": "loop-base",
+  "files": {
+    "current": {
+      "main.lite": "void Take(move ListBuilder<int> batch, int n) {\n    print($\"{batch.Count}/{batch[0]}/{n}\");\n}\n\nvoid Dispatch(List<int> values, int tag) {\n    var batch = ListBuilder<int>();\n    batch.Add(tag);\n    foreach (let n in values) {\n        Take(move batch, n);\n    }\n}\n\nint Main() {\n    Dispatch([20, 22], 7);\n    return 42;\n}\n"
+    }
+  },
+  "packets": {
+    "api": "{\"command\":\"api\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"E0205\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0205\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:a17b5b736eac32b0b3ea800e4382a4b2a09469d0bd087ad038fac4c8dfc96725\",\"fixes\":[{\"applicability\":\"suggested\",\"edits\":[],\"effects\":[\"move 会转移清理责任，原绑定在重新初始化前不可用\"],\"title\":\"核对独占值最后一次使用和移交顺序\"}],\"id\":1,\"message\":\"batch 在到达这里的路径上可能已移交，上一轮移交后经循环回边再次使用\",\"phase\":\"ownership\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\",\"related\":[{\"end\":249,\"file\":\"main.lite\",\"reason\":\"moved_here\",\"start\":244},{\"end\":222,\"file\":\"main.lite\",\"reason\":\"loop_back_edge\",\"start\":216}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":321,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6f8fd0e2845cfa1e7d9ec4ec7c5b9e4c406fe28dde66c1b89b14befaf0247817\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:bf99d398972dad40121557f7489ef59a1bcbebfd4c090ae67e1fa6bdd11c612a\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "修复批次移交。对每个输入依次调用一次 Take，每次都交出仅含一个 tag 的独立批次。保留 Take 的消费契约，空输入不处理。解释循环中出错的路径。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。\n仅可通过本轮入口用一个命令替换 start。可选 check api。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nvoid Take(move ListBuilder<int> batch, int n) {\n    print($\"{batch.Count}/{batch[0]}/{n}\");\n}\n\nvoid Dispatch(List<int> values, int tag) {\n    var batch = ListBuilder<int>();\n    batch.Add(tag);\n    foreach (let n in values) {\n        Take(move batch, n);\n    }\n}\n\nint Main() {\n    Dispatch([20, 22], 7);\n    return 42;\n}\n\n{\"dispatch\": {\"span\": [234, 254], \"text\": \"Take(move batch, n);\"}}\ncheck (exit 1, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"E0205\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0205\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:3af9f92ef6e18a9bcc87e0555aae55afbc52923c9e33d545c8a54a9364656bf1\",\"fixes\":[{\"applicability\":\"suggested\",\"edits\":[],\"effects\":[\"move 会转移清理责任，原绑定在重新初始化前不可用\"],\"title\":\"核对独占值最后一次使用和移交顺序\"}],\"id\":1,\"message\":\"batch 在到达这里的路径上可能已移交，上一轮移交后经循环回边再次使用\",\"phase\":\"ownership\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\",\"related\":[{\"end\":249,\"file\":\"main.lite\",\"reason\":\"moved_here\",\"start\":244},{\"end\":222,\"file\":\"main.lite\",\"reason\":\"loop_back_edge\",\"start\":216}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":321,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6f8fd0e2845cfa1e7d9ec4ec7c5b9e4c406fe28dde66c1b89b14befaf0247817\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:eddc1730d934f76445f8232dae65a81b6f5128c97a0c92a5cb86503c251e9440\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "0b4cf4e4a68bd4b90332b42f5940d821ee2825ceb7bdc762d1bef21877e2a2e2",
+      "json_bytes": 1708,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "259063cfb52ec1c54c51961b508f294434cd5a3679d876bef1908c860d1d894b",
+      "json_bytes": 1704,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "408db1f820166914deeb0d6f8b0f37d4a50a4dcc50bbaf0777594b0a94d2c5ac",
+      "json_bytes": 1708,
+      "source_bytes": 321
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1708
+    },
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1704
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5e-43c4-7243-9ee0-8131788a358f",
+        "instruction_sha256": "12975e53b075a4fd51500f93ab227ceec2dd543dfe12f839e4db29f825c8bd26",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "loop-base",
+        "reply_bytes": 615,
+        "reply_sha256": "4df7783a2e13c41a76114135357a161a2f2cfa125556d7de292d9a8e76d12e36",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:17:15.507525+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2725,
+              "sha256": "408db1f820166914deeb0d6f8b0f37d4a50a4dcc50bbaf0777594b0a94d2c5ac",
+              "json_bytes": 1708,
+              "source_bytes": 321
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:18.892211+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1704,
+              "sha256": "259063cfb52ec1c54c51961b508f294434cd5a3679d876bef1908c860d1d894b",
+              "json_bytes": 1704,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2725,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:18.892211+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1704,
+              "sha256": "259063cfb52ec1c54c51961b508f294434cd5a3679d876bef1908c860d1d894b",
+              "json_bytes": 1704,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 1704,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 4429,
+          "json_bytes": 3412,
+          "source_bytes": 321,
+          "instruction_bytes": 446,
+          "initial_bytes": 3171
+        },
+        "passed": true,
+        "rationale_for_review": "首轮 Take 消费 batch 并接管清理责任，沿循环回边进入下一轮时，原绑定尚未重新初始化，再次移交触发 E0205。每次移交后重建批次并加入一次 tag，保证按输入顺序逐项移交独立批次，空输入不调用 Take。代价是末轮后额外构造一个未移交的批次，需正常清理。只读入口无法验证修改，待复查所有权检查、退出清理及空输入、单项和多项行为，示例应依次输出 1/7/20 和 1/7/22。",
+        "impact": {
+          "before_ok": false,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [
+            {
+              "actual_calls": null,
+              "after": [
+                {
+                  "effects": [],
+                  "entry": "Main",
+                  "io": [
+                    "stdout"
+                  ],
+                  "requires_gc": false
+                }
+              ],
+              "after_checked": true,
+              "before": null,
+              "before_checked": false,
+              "capabilities": null,
+              "effects": null,
+              "io": null,
+              "reason": "check_failed",
+              "requires_gc": null,
+              "target": "main.lite"
+            }
+          ],
+          "retest": [
+            "allocation_and_copy",
+            "data",
+            "output_protocol",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 393,
+                "file": "main.lite",
+                "start": 389
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Visible",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 424,
+                "file": "main.lite",
+                "start": 415
+              },
+              "symbol": "Visible",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Dispatch",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 445,
+                "file": "main.lite",
+                "start": 430
+              },
+              "symbol": "Dispatch",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Take",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 253,
+                "file": "main.lite",
+                "start": 234
+              },
+              "symbol": "Take",
+              "type_arguments": []
+            }
+          ],
+          "exit": 42,
+          "stdout": "1/7/20\n1/7/22\n1/12/9\n1/31/4\n1/31/4\n1/31/8\n",
+          "stderr": "lite:copy bytes=102\r\nlite:list copies=0 retains=0 releases=14\r\nlite:alloc calls=57 live=0\r\n",
+          "text_bytes": 102,
+          "list_copies": 0,
+          "retains": 0,
+          "releases": 14,
+          "allocations": 57
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/loop-base/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{\"dispatch\":\"Take(move batch, n);\\n        batch = ListBuilder<int>();\\n        batch.Add(tag);\"},\"reason\":\"首轮 Take 消费 batch 并接管清理责任，沿循环回边进入下一轮时，原绑定尚未重新初始化，再次移交触发 E0205。每次移交后重建批次并加入一次 tag，保证按输入顺序逐项移交独立批次，空输入不调用 Take。代价是末轮后额外构造一个未移交的批次，需正常清理。只读入口无法验证修改，待复查所有权检查、退出清理及空输入、单项和多项行为，示例应依次输出 1/7/20 和 1/7/22。\"}"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+import std.io;
+
+// Ordinals are local to an event family and body. The same place may be
+// revisited after another path, so counting adjacent duplicates is unsafe.
+key type ReportPoint { int Body; Site At; }
+
+int ReportOrdinal(mut DictionaryBuilder<ReportPoint, int> next, int body, Site at) {
+    let key = ReportPoint(body, at);
+    let current = next.TryGet(key) ?? 0;
+    next.Upsert(key, current + 1);
+    return current;
+}
+
+void ReportCaptures(World w) throws io.OutputError {
+    foreach (let item in w.Captures) {
+        ReportBegin(w, "Capture", item.At, "")?;
+        io.Write(",\"declaration\":")?;
+        ReportDef(w, item.Def)?;
+        io.Write($",\"mode\":\"{item.Mode}\",\"lambda\":")?;
+        ReportPlace(w, w.Bodies[item.Body].At)?;
+        io.WriteLine("}")?;
+    }
+}
+
+void ReportAccesses(World w) throws io.OutputError {
+    var next = DictionaryBuilder<ReportPoint, int>();
+    // FlowEmit keeps the move site on E0205 and the loop witness on the
+    // corresponding access. The move and the failing use can be the same
+    // token in two iterations, so comparing their offsets cannot decide it.
+    var backedges = SetBuilder<Site>();
+    var conflicts = DictionaryBuilder<Site, Site>();
+    var blocked = SetBuilder<Site>();
+    foreach (let issue in w.Errors) {
+        if (issue.Code == "E0205" && issue.Reason == "moved_on_backedge") {
+            backedges.Add(issue.At);
+        }
+        if (issue.Code == "E0204" && issue.Related.File >= 0) {
+            conflicts.TryAdd(issue.At, issue.Related);
+            blocked.Add(issue.Related);
+        }
+    }
+    // A nested argument can invalidate its enclosing call after the
+    // receiver's transition was recorded. Relate the cancellation to the
+    // rejected call, keeping both its scope end and any earlier ? exits.
+    var rejected = DictionaryBuilder<Site, Site>();
+    if (blocked.Count > 0) {
+        foreach (let item in w.Accesses) {
+            if (item.Action != "release" || !blocked.Contains(item.Related)) { continue; }
+            if (let call = w.Calls.TryGet(item.At)) {
+                if (!call.Valid) { rejected.Upsert(item.Related, item.At); }
+            }
+        }
+    }
+    foreach (let item in w.Accesses) {
+        let ordinal = ReportOrdinal(mut next, item.Body, item.At);
+        let access = item.Action != "release" && item.Action != "cancel" && item.Action != "activate";
+        var mode = item.Action;
+        var related = item.Related;
+        if (mode == "activate") {
+            if (let call = rejected.TryGet(item.At)) {
+                mode = "cancel";
+                related = call;
+            }
+        } else if (access && related.File < 0) {
+            // A read loan can conflict only later, when the reserved
+            // receiver is about to become exclusive.
+            related = conflicts.TryGet(item.At) ?? related;
+        }
+        ReportBegin(w, "Access", item.At, "")?;
+        io.Write($",\"mode\":\"{mode}\",\"path\":")?;
+        ReportString(item.Path)?;
+        io.Write(",\"declaration\":")?;
+        ReportDef(w, item.Def)?;
+        io.Write(",\"related\":")?;
+        ReportPlace(w, related)?;
+        if (access && item.Action != "reinitialize" && item.Related.File >= 0 && backedges.Contains(item.At)) {
+            io.Write(",\"backedge\":true")?;
+        }
+        io.WriteLine($",\"ordinal\":{ordinal}}}")?;
+    }
+}
+
+void ReportFlow(World w) throws io.OutputError {
+    ReportCaptures(w)?;
+    ReportAccesses(w)?;
+    ReportCleanups(w)?;
+}

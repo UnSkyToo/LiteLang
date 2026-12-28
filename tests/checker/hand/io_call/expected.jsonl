@@ -1,0 +1,3 @@
+{"event":"Effects","declaration":{"file":"main.lite","start":86,"end":90,"kind":"function"},"io":["stdout"]}
+{"event":"CallEdge","file":"main.lite","start":75,"end":78,"declaration":{"file":"main.lite","start":4,"end":8,"kind":"function"}}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

@@ -1,0 +1,4 @@
+{"event":"Access","file":"main.lite","start":64,"end":65,"mode":"reserve"}
+{"event":"Expression","file":"main.lite","start":70,"end":74,"type":"int"}
+{"event":"Access","file":"main.lite","start":64,"end":65,"mode":"activate"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

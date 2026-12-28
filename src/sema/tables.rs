@@ -112,7 +112,7 @@ impl Checker<'_, '_> {
             self.writable(base, receiver, false);
         }
         // call_expected restores the enclosing loans after the last argument.
-        self.borrow(base, write);
+        self.borrow_receiver(base, write, span);
         self.arity(span, params.len(), args.len());
         for (arg, param) in args.iter().zip(params) {
             let actual = self.argument(arg, Mode::Read, param);
@@ -185,6 +185,7 @@ impl Checker<'_, '_> {
                 self.record_count(base, receiver.collection_count());
             }
         }
+        self.end_loans(mark, span);
         self.loans.truncate(mark);
         Value::new(value.clone())
     }
@@ -230,6 +231,10 @@ impl Checker<'_, '_> {
         let context = source_ty.as_ref().and_then(Ty::table);
         let mut keys = Element::new(context.map(|(k, _, _)| k));
         let mut values = Element::new(context.and_then(|(_, v, _)| v));
+        keys.hint_from(self, items, 0);
+        if dictionary {
+            values.hint_from(self, items, 1);
+        }
         let mut empty_spreads = vec![];
         let mut known = HashMap::new();
         let mut count = Some(0i32);
@@ -453,6 +458,7 @@ fn initializer(block: &Block, site: Span) -> Option<&Expr> {
             name,
             mutable: false,
             init,
+            ..
         } if name.span == site => Some(init),
         StmtKind::Block(b)
         | StmtKind::While { body: b, .. }
@@ -673,6 +679,11 @@ mod tests {
 
     #[test]
     fn writes_require_exclusive_access_until_the_final_argument() {
+        crate::check(
+            &main("var b = DictionaryBuilder { 1: 2 }; b.Insert(1, b[1]);"),
+            true,
+        )
+        .unwrap();
         for (body, code) in [
             ("let b = SetBuilder { 1 }; b.Add(2);", "E0202"),
             ("let b = DictionaryBuilder { 1: 2 }; b[1] = 3;", "E0202"),
@@ -687,7 +698,7 @@ mod tests {
                 "E0204",
             ),
             (
-                "var b = DictionaryBuilder { 1: 2 }; b.Insert(1, b[1]);",
+                "var b = DictionaryBuilder { 1: 2 }; b.Insert(1, b.Remove(1) ?? 0);",
                 "E0204",
             ),
             (

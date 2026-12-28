@@ -25,6 +25,9 @@ impl Checker<'_, '_> {
                 return;
             }
         }
+        // The conditional terminator requires a bool even when it is split
+        // across short-circuit blocks and no temporary is materialized.
+        self.facts.expected.insert(expr.span, Ty::Bool);
         self.facts.types.insert(expr.span, Ty::Bool);
     }
 
@@ -35,9 +38,23 @@ impl Checker<'_, '_> {
     pub(super) fn expr_expected(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
         use ExprKind::*;
         let span = expr.span;
+        if let Some(target) = expected
+            && *target != Ty::Error
+        {
+            self.facts.expected.insert(span, target.clone());
+        }
         let value = match &expr.kind {
             Error => Value::new(Ty::Error),
             Move(e) => self.move_value(e),
+            Lambda(_) | Generic(..) | Name(_)
+                if let Some(v) = self.callback_value(expr, expected) =>
+            {
+                v
+            }
+            Lambda(_) => {
+                self.error("E1701", span, "Lambda 需要明确的目标签名");
+                Value::new(Ty::Error)
+            }
             Generic(..) => {
                 self.error("E1001", span, "类型实参只能用于构造、调用或限定成员");
                 Value::new(Ty::Error)
@@ -65,8 +82,7 @@ impl Checker<'_, '_> {
                 constant: Some(Constant::Int(*c as i32)),
                 ..Value::new(Ty::Char)
             },
-            Block(b) => self.block_expr(span, b, expected),
-            Match(subject, arms) => self.match_expr(span, subject, arms, expected),
+            Block(_) | Match(..) => self.joined_expr(expr, expected),
             Try(operand, mapping) => self.propagate(span, operand, mapping.as_ref()),
             Int(n) => self.checked_int(span, i32::try_from(*n).ok()),
             Bool(b) => Value {
@@ -343,7 +359,28 @@ impl Checker<'_, '_> {
     fn binary(&mut self, span: Span, op: BinOp, left: &Expr, right: &Expr) -> Value {
         use BinOp::*;
         use Constant::*;
-        let a = self.expr(left);
+        let equality = matches!(op, Eq | Ne);
+        let is_none = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n.text == "None");
+        // Bare None cannot have effects. Only postpone that literal, never a
+        // value-producing operand, and still require Equatable below.
+        let mut rhs = None;
+        let a = if equality && is_none(left) {
+            if is_none(right) {
+                self.errors.push(
+                    Diagnostic::new("E1101", left.span, "比较的两侧都是 None，无法推导可选类型")
+                        .related(right.span, "other_operand"),
+                );
+                self.facts.types.insert(left.span, Ty::Error);
+                self.facts.types.insert(right.span, Ty::Error);
+                return Value::new(Ty::Error);
+            }
+            let b = self.expr(right);
+            let a = self.expr_expected(left, Some(&b.ty));
+            rhs = Some(b);
+            a
+        } else {
+            self.expr(left)
+        };
         if op == Coalesce {
             return self.coalesce(a, left.span, right);
         }
@@ -371,7 +408,10 @@ impl Checker<'_, '_> {
             };
         }
 
-        let b = self.expr(right);
+        let b = rhs.unwrap_or_else(|| {
+            let expected = (equality && is_none(right)).then_some(&a.ty);
+            self.expr_expected(right, expected)
+        });
         if matches!(a.ty, Ty::Error) || matches!(b.ty, Ty::Error) {
             return Value::new(Ty::Error);
         }
@@ -388,8 +428,12 @@ impl Checker<'_, '_> {
                 ..Value::new(Ty::String)
             };
         }
-        if matches!(op, Eq | Ne) {
+        if equality {
             let numeric = matches!(a.ty, Ty::Byte | Ty::Int) && matches!(b.ty, Ty::Byte | Ty::Int);
+            if numeric && a.ty != b.ty {
+                self.expect(left.span, &Ty::Int, &a);
+                self.expect(right.span, &Ty::Int, &b);
+            }
             if !numeric && a.ty == b.ty {
                 self.symbols
                     .require_capability(&a.ty, span, "Equatable", self.errors);

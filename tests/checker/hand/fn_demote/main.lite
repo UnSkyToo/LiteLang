@@ -1,0 +1,3 @@
+int Run(fn(int) -> int f) { return f(42); }
+int Relay(borrow fn(int) -> int f) { return Run(f); }
+int Main() { return 0; }

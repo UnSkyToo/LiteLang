@@ -1,0 +1,221 @@
+import std.io;
+
+void ReportSignature(World w, Decl d) throws io.OutputError {
+    io.Write(",\"parameters\":[")?;
+    var i = 0;
+    foreach (let input in d.Inputs) {
+        if (i > 0) { io.Write(",")?; }
+        io.Write("{\"type\":")?;
+        ReportString(Display(w, input.Type))?;
+        io.Write($",\"mode\":\"{input.Mode}\"}}")?;
+        i += 1;
+    }
+    io.Write("],\"throws\":")?;
+    ReportString(Display(w, d.Throws))?;
+}
+
+void ReportParameters(World w, Decl d) throws io.OutputError {
+    io.Write(",\"type_parameters\":[")?;
+    var i = 0;
+    foreach (let id in d.Params) {
+        if (i > 0) { io.Write(",")?; }
+        io.Write("{\"name\":")?;
+        ReportString(w.Name(id))?;
+        let borrowed = w.Get(id).Borrowed;
+        io.Write($",\"borrow\":{borrowed}}}")?;
+        i += 1;
+    }
+    io.Write("],\"constraints\":[")?;
+    i = 0;
+    foreach (let param in d.Params) {
+        foreach (let requirement in d.Bounds) {
+            if (requirement.Param == param) {
+                if (i > 0) { io.Write(",")?; }
+                let name = w.Name(param);
+                let bound = Display(w, requirement.Bound);
+                ReportString($"{name}:{bound}")?;
+                i += 1;
+            }
+        }
+    }
+    io.Write("]")?;
+}
+
+void ReportDeclarations(World w) throws io.OutputError {
+    var i = 0;
+    while (i < w.Index.SymbolCount()) {
+        let symbol = w.Index.SymbolAt(i);
+        let kind = symbol.Kind;
+        let d = w.Get(i);
+        var ty = d.Type;
+        var mode = d.Mode;
+        // A variant constructs its enclosing enum. Its signature stores
+        // only the optional payload, in that enum's type parameter scope.
+        if (kind == "variant") { ty = w.Get(d.Owner).Type; }
+        if (d.Mutable) { mode = "mut"; }
+        if (let value = w.Locals.TryGet(i)) {
+            ty = value.Type;
+            if (value.Writable) { mode = "mut"; }
+            else if (kind == "parameter" && value.Owned) { mode = "move"; }
+        }
+        ReportBegin(w, "Declaration", w.Location(i), "")?;
+        io.Write($",\"kind\":\"{kind}\",\"name\":")?;
+        ReportString(symbol.Name)?;
+        io.Write(",\"type\":")?;
+        ReportString(Display(w, ty))?;
+        io.Write($",\"mode\":\"{mode}\",\"public\":{symbol.Public}")?;
+        if (kind == "variant") {
+            io.Write(",\"payload\":")?;
+            ReportString(Display(w, d.Type))?;
+        }
+        let callable = kind == "method" || kind == "function";
+        if (callable) { ReportSignature(w, d)?; }
+        if (callable || kind == "type" || kind == "enum" || kind == "interface") {
+            ReportParameters(w, d)?;
+        }
+        if (kind == "type") {
+            io.Write(",\"implements\":")?;
+            ReportTypes(w, d.Implements)?;
+        }
+        io.WriteLine("}")?;
+        i += 1;
+    }
+}
+
+void ReportBodies(World w, ListBuilder<string> states) throws io.OutputError {
+    var i = 0;
+    let count = InstBodyCount(w);
+    while (i < count) {
+        ReportBodyRow(w, w.Bodies[i], states[i], "")?;
+        i += 1;
+    }
+}
+
+bool ReportConversion(ExprInfo item) {
+    let kind = item.Conversion;
+    if (item.Status != "known" || !Known(item.Expected)) { return false; }
+    if (kind == "contextual") { return true; }
+    return Known(item.Type) && item.Type != item.Expected &&
+           (kind == "numeric_widening" || kind == "nullable_shared" || kind == "borrow");
+}
+
+void ReportValueRow(World w, ExprInfo item, string kind) throws io.OutputError {
+    ReportBegin(w, "Expression", item.At, "")?;
+    io.Write($",\"role\":\"{item.Role}\",\"type\":")?;
+    ReportString(ReportSourceType(w, item, kind))?;
+    io.Write(",\"expected\":")?;
+    ReportString(Display(w, item.Expected))?;
+    io.WriteLine($",\"status\":\"{item.Status}\"}}")?;
+}
+
+void ReportExpressions(World w) throws io.OutputError {
+    let operands = ReportCollectOperands(w);
+    foreach (let row in w.Expressions) {
+        let item = ReportOperand(operands, row.Value);
+        if (let spread = operands.Spreads.TryGet(item.At)) {
+            ReportValueRow(w, item with { Role = "value", Expected = spread.Expected }, "")?;
+            var state = item.Status;
+            if (operands.Errors.Contains(spread.At)) { state = "error"; }
+            else if (state != "known") { state = "blocked"; }
+            let wrapper = item with { At = spread.At, Role = "argument", Expected = Unknown(), Status = state };
+            ReportValueRow(w, wrapper, "")?;
+        } else {
+            ReportValueRow(w, item, ReportConversionKind(w, row.Value))?;
+        }
+    }
+    foreach (let row in w.Expressions) {
+        let item = row.Value;
+        let kind = ReportConversionKind(w, item);
+        if (kind == "") { continue; }
+        ReportBegin(w, "Conversion", item.At, "")?;
+        io.Write($",\"role\":\"{item.Role}\",\"from\":")?;
+        // Context supplies the type itself. Only Expression has the
+        // completed type, there was no independent source type.
+        if (kind == "contextual") { ReportString("")?; }
+        else { ReportString(ReportSourceType(w, item, kind))?; }
+        io.Write(",\"to\":")?;
+        ReportString(Display(w, item.Expected))?;
+        io.WriteLine($",\"kind\":\"{kind}\"}}")?;
+    }
+}
+
+type ReportBindingCounts { int Total; int Blocked; }
+
+// Drive coverage from the resolver, including deferred names for which
+// checking could not produce a row. A failed receiver must not disappear.
+ReportBindingCounts ReportBindings(World w, bool countOnly) throws io.OutputError {
+    var total = 0;
+    var blocked = 0;
+    var i = 0;
+    while (i < w.Index.UseCount()) {
+        let item = w.Index.UseAt(i);
+        i += 1;
+        if (item.State != "deferred" && item.State != "error") { continue; }
+        let at = Site(item.File, item.Start, item.End);
+        let binding = w.Bindings.TryGet(at) ?? Binding(-1, "", List<int>(), item.Reason);
+        // A missing base can stop the name walk before it reaches the
+        // deferred state. Emit that use only when checking independently
+        // reached this member and recorded the missing receiver type.
+        if (item.State == "error" &&
+            (item.Reason != "dependency_error" || binding.Reason != "receiver_type")) { continue; }
+        total += 1;
+        var reason = binding.Reason;
+        if (reason == "" && binding.Def < 0 && binding.Builtin == "" && binding.Contracts.Count == 0) {
+            reason = "receiver_type";
+        }
+        var status = "known";
+        if (reason != "") { blocked += 1; status = "blocked"; }
+        if (!countOnly) {
+            ReportBegin(w, "Binding", at, "")?;
+            io.Write($",\"role\":\"{item.Role}\",\"status\":\"{status}\"")?;
+            ReportResolution(w, binding.Def, binding.Builtin, binding.Contracts)?;
+            io.Write(",\"reason\":")?;
+            ReportString(reason)?;
+            io.WriteLine("}")?;
+        }
+    }
+    return ReportBindingCounts(total, blocked);
+}
+
+string ReportCallBuiltin(World w, Invocation call) {
+    // Generic constructors have one builtin identity. The specialization
+    // belongs in owner_arguments and result_type. Keep member names intact.
+    if (call.Builtin != "" && !Known(call.Receiver) && call.OwnerArgs.Count > 0 &&
+        call.Modes.Count == 0 && call.Builtin == Display(w, call.Result)) {
+        return w.Types.Get(call.Result).Name;
+    }
+    return call.Builtin;
+}
+
+// Type arguments are positional. A gap is neither a type nor permission
+// to shift a later argument into the missing position.
+List<Ty> ReportCallArguments(List<Ty> args) {
+    foreach (let arg in args) {
+        if (!Known(arg)) { return List<Ty>(); }
+    }
+    return args;
+}
+
+void ReportCalls(World w) throws io.OutputError {
+    foreach (let row in w.Calls) {
+        let call = row.Value;
+        ReportBegin(w, "Call", call.At, "")?;
+        ReportResolution(w, call.Def, ReportCallBuiltin(w, call), call.Contracts)?;
+        io.Write(",\"receiver_type\":")?;
+        ReportString(Display(w, call.Receiver))?;
+        io.Write($",\"receiver_mode\":\"{call.Mode}\",\"owner_arguments\":")?;
+        ReportTypes(w, ReportCallArguments(call.OwnerArgs))?;
+        io.Write(",\"type_arguments\":")?;
+        ReportTypes(w, ReportCallArguments(call.Args))?;
+        io.Write(",\"modes\":")?;
+        ReportStrings(call.Modes)?;
+        io.Write(",\"result_type\":")?;
+        ReportString(Display(w, call.Result))?;
+        io.Write(",\"throws\":")?;
+        ReportString(Display(w, call.Throws))?;
+        // Inference and instance growth can reject a call after its
+        // signature has been recorded. Keep the signature as evidence.
+        let valid = InstCallValid(w, call);
+        io.WriteLine($",\"valid\":{valid}}}")?;
+    }
+}

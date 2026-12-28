@@ -1,0 +1,34 @@
+enum Fault { Argument, Callee }
+
+int Step(int mode) throws Fault {
+    print("step");
+    if (mode == 1) { throw Fault.Argument; }
+    return 2;
+}
+
+int Take(move ListBuilder<int> b, int x, int mode) throws Fault {
+    print("take");
+    if (mode == 2) { throw Fault.Callee; }
+    return b[0] + x;
+}
+
+int Run(int mode) throws Fault {
+    var b = ListBuilder<int>();
+    b.Add(40);
+    return Take(move b, Step(mode)?, mode)?;
+}
+
+int Main() {
+    foreach (let mode in [0, 1, 2]) {
+        match (Run(mode)) {
+            Ok(value) => { print($"{value}"); }
+            Err(error) => {
+                match (error) {
+                    Fault.Argument => { print("argument"); }
+                    Fault.Callee => { print("callee"); }
+                }
+            }
+        }
+    }
+    return 0;
+}

@@ -28,10 +28,17 @@ impl<'m, 'a> Emitter<'m, 'a> {
         } else {
             llvm(&f.ret.ty)
         };
+        if let Some(&captures) = e.module.callbacks.get(key) {
+            args.push("ptr %env".to_owned());
+            e.bind_environment(captures);
+        }
         if let Some(owner) = owner {
             args.push("ptr %self".to_owned());
             e.frame.locals.push(Local {
-                name: "this".into(),
+                name: Name {
+                    text: "this".into(),
+                    span: f.name.span,
+                },
                 element: false,
                 slot: Slot {
                     ty: Ty::Named(owner.into()),
@@ -50,7 +57,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 e.own(&slot);
             }
             e.frame.locals.push(Local {
-                name: p.name.text.clone(),
+                name: p.name.clone(),
                 slot,
                 element: false,
             });
@@ -107,7 +114,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
     fn bind(&mut self, name: &Name, slot: Slot) {
         self.own(&slot);
         self.frame.locals.push(Local {
-            name: name.text.clone(),
+            name: name.clone(),
             slot,
             element: false,
         });
@@ -179,8 +186,21 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     self.line(format!("br label %{}", target.done));
                     return Ok(false);
                 }
-                StmtKind::Bind { name, init, .. } => {
-                    let slot = self.init(init)?;
+                StmtKind::Bind {
+                    name,
+                    init,
+                    annotation,
+                    ..
+                } => {
+                    let slot = if let Some(target) = annotation {
+                        // The initializer keeps its own type, e.g. byte in
+                        // `var n: int = b'A'`. All later stores use the binding's type.
+                        let slot = self.slot(target.ty.clone());
+                        self.transfer(&slot, init)?;
+                        slot
+                    } else {
+                        self.init(init)?
+                    };
                     self.bind(name, slot);
                 }
                 StmtKind::Assign { target, op, value } => {
@@ -249,13 +269,17 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     self.line(format!("br i1 {cond}, label %{yes}, label %{no}"));
                     self.label(&yes);
                     let bound = if let Some(n) = binding {
-                        let payload = if matches!(slot.ty, Ty::Shared(..)) {
-                            slot
+                        let payload = if let Ty::Shared(target, _) = slot.ty {
+                            // A capture of this binding sees its refined type.
+                            Slot {
+                                ty: Ty::Shared(target, false),
+                                addr: slot.addr,
+                            }
                         } else {
                             self.some_payload(&slot)?
                         };
                         Some(Local {
-                            name: n.text.clone(),
+                            name: n.clone(),
                             slot: payload,
                             element: borrowed,
                         })
@@ -332,7 +356,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
             e.block(
                 body,
                 Some(Local {
-                    name: binding.text.clone(),
+                    name: binding.clone(),
                     element: true,
                     slot,
                 }),

@@ -1,0 +1,3 @@
+{"event":"Access","file":"main.lite","start":163,"end":164,"mode":"move","backedge":true}
+{"event":"Diagnostic","file":"main.lite","start":163,"end":164,"code":"E0205","related":[{"file":"main.lite","start":163,"end":164}]}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

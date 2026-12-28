@@ -1,0 +1,2 @@
+T Pick<T>(T left,T right) { return left; }
+int Main() { return Pick(b'Q', 87); }

@@ -18,11 +18,23 @@ fn a04_unused_bodies_are_checked_for_arbitrary_values() {
         "type Pair<T, T> { T Item; }",
         "type Bad<int> { int Item; }",
         "type Missing { Box<int, int> Item; }",
-        "type Wrong<T> { T Item; U Convert<U>(U x) { return x; } }",
+        "type Wrong<T> { T Item; T Convert<T>(T x) { return x; } }",
     ] {
         let src = format!("type Box<T> {{ T Value; }} {decl} int Main() {{ return 0; }}");
         reject(&src, "E1001", decl);
     }
+}
+
+#[test]
+fn v05_method_parameters_have_their_own_substitution_and_cannot_shadow_the_owner() {
+    let decl = "type Wrong<T> { T Item; U Convert<U>(U x) { return x; } }";
+    Case::new(&format!("{decl} int Main() {{ return 0; }}")).check();
+    Case::new(&format!(
+        "{decl} int Main() {{ let item = Wrong<string>(\"x\"); return item.Convert<int>(42); }}"
+    ))
+    .check();
+    let bad = "interface Sink { U Convert<U>(U x); } int Main() { return 0; }";
+    reject(bad, "E1001", "Convert<U>");
 }
 
 #[test]

@@ -1,0 +1,34 @@
+// Paths use '/' and are relative to the supplied snapshot root. Enumerating
+// in insertion order deliberately leaves deterministic ordering to the loader.
+pub type Memory : SourceProvider {
+    pub Dictionary<string, string> Contents;
+    pub constructor;
+
+    pub List<string>? ListFiles(string relativeDirectory) throws SourceError {
+        var prefix = "";
+        if (relativeDirectory != "") { prefix = $"{relativeDirectory}/"; }
+        var names = ListBuilder<string>();
+        var seen = SetBuilder<string>();
+        foreach (let pair in this.Contents) {
+            let name = pair.Key;
+            let start = prefix.ByteLength;
+            if (start < name.ByteLength && name.IsBoundary(start) && name.ViewBytes(0, start).Equals(prefix)) {
+                var end = start;
+                while (end < name.ByteLength && name.ByteAt(end) != b'/') { end += 1; }
+                if (end < name.ByteLength) { end += 1; }
+                let child = name.SliceBytes(start, end);
+                if (seen.Add(child)) { names.Add(child); }
+            }
+        }
+        if (names.Count == 0 && relativeDirectory != "") { return None; }
+        return Some(List<string>.From(move names));
+    }
+
+    pub string? ReadSource(string relativeFile) throws SourceError {
+        if (let text = this.Contents.TryGet(relativeFile)) {
+            if (text.ByteLength > 67108864) { throw SourceError.Failure($"{relativeFile} exceeds 67108864 bytes"); }
+            return Some(text);
+        }
+        return None;
+    }
+}

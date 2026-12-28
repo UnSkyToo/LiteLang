@@ -1,0 +1,6 @@
+int Twice(borrow mut fn(int) -> int f) { return f(20) + f(18); }
+int Relay(borrow fn(int) -> int f) { return Twice(f); }
+int Main() {
+    let step = 2;
+    return Relay([step] x => x + step);
+}

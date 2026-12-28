@@ -1,0 +1,5 @@
+int Read(bool choose) {
+    let x = { if (choose) { yield 42; } yield None; };
+    return 0;
+}
+int Main() { return Read(false); }

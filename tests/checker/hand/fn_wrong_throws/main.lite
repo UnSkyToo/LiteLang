@@ -1,0 +1,3 @@
+enum Fault { Bad }
+int Raise(int n) throws Fault { throw Fault.Bad; }
+int Main() { let f: fn(int) -> int = Raise; return f(42); }

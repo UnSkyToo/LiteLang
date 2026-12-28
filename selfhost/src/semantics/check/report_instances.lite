@@ -1,0 +1,117 @@
+import std.io;
+
+// Instance substitution must not mutate the pool (or its hit statistics)
+// while printing. Owner arguments already hold the concrete types in order.
+string ReportReceiver(World w, Body body, List<Ty> args) {
+    if (body.Def < 0) { return ""; }
+    let owner = w.Get(body.Def).Owner;
+    if (owner < 0) { return ""; }
+    let info = w.Types.Get(w.Get(owner).Type);
+    let name = PoolName(w, info);
+    if (args.Count == 0 || name == "") { return name; }
+    var text = StringBuilder();
+    text.Append(name);
+    text.Append("<");
+    var i = 0;
+    foreach (let arg in args) {
+        if (i > 0) { text.Append(", "); }
+        text.Append(Display(w, arg));
+        i += 1;
+    }
+    text.Append(">");
+    return string.From(move text);
+}
+
+void ReportInstance(World w, Instance item, string event) throws io.OutputError {
+    let body = w.Bodies[item.Body];
+    var at = body.At;
+    if (body.Def >= 0) { at = w.Location(body.Def); }
+    ReportBegin(w, event, at, item.Target)?;
+    io.Write(",\"declaration\":")?;
+    ReportBodyDef(w, body)?;
+    io.Write(",\"receiver_type\":")?;
+    ReportString(ReportReceiver(w, body, item.OwnerArgs))?;
+    io.Write(",\"owner_arguments\":")?;
+    ReportTypes(w, item.OwnerArgs)?;
+    io.Write(",\"type_arguments\":")?;
+    ReportTypes(w, item.Args)?;
+}
+
+// Edges flatten the two substitution lists. Stream the common single-list
+// cases without allocating a concatenated list for every call site.
+void ReportEdgeArguments(World w, Instance item) throws io.OutputError {
+    if (item.OwnerArgs.Count == 0) { ReportTypes(w, item.Args)?; return; }
+    if (item.Args.Count == 0) { ReportTypes(w, item.OwnerArgs)?; return; }
+    ReportTypes(w, [..item.OwnerArgs, ..item.Args])?;
+}
+
+void ReportEdge(World w, CallEdge edge) throws io.OutputError {
+    let caller = w.Instances[edge.Caller];
+    ReportBegin(w, "CallEdge", edge.At, caller.Target)?;
+    io.Write($",\"kind\":\"{edge.Kind}\",\"caller\":")?;
+    ReportBodyDef(w, w.Bodies[caller.Body])?;
+    io.Write(",\"caller_arguments\":")?;
+    ReportEdgeArguments(w, caller)?;
+    io.Write(",\"declaration\":")?;
+    if (edge.Callee < 0) { io.WriteLine("null,\"arguments\":[]}")?; return; }
+    let callee = w.Instances[edge.Callee];
+    ReportBodyDef(w, w.Bodies[callee.Body])?;
+    io.Write(",\"arguments\":")?;
+    ReportEdgeArguments(w, callee)?;
+    io.WriteLine("}")?;
+}
+
+void ReportOperations(List<string> operations) throws io.OutputError {
+    if (operations.Count == 0) { io.Write(",\"io\":[],\"effects\":[]")?; return; }
+    var rows = ListBuilder<ReportKey>();
+    var seen = SetBuilder<string>();
+    foreach (let op in operations) {
+        if (seen.Add(op)) { rows.Add(ReportKey(op, 0, "", 0, 0)); }
+    }
+    let ordered = ReportSorted(move rows);
+    var streams = ListBuilder<string>();
+    var effects = ListBuilder<string>();
+    foreach (let item in ordered) {
+        let op = item.File;
+        if (op == "stdin" || op == "stdout" || op == "stderr") { streams.Add(op); }
+        else { effects.Add(op); }
+    }
+    io.Write(",\"io\":")?;
+    ReportStrings(List<string>.From(move streams))?;
+    io.Write(",\"effects\":")?;
+    ReportStrings(List<string>.From(move effects))?;
+}
+
+void ReportEffects(World w, Effect effect) throws io.OutputError {
+    ReportInstance(w, w.Instances[effect.Instance], "Effects")?;
+    ReportOperations(effect.Operations)?;
+    var status = "known";
+    if (effect.Unknown) { status = "blocked"; }
+    io.Write($",\"requires_gc\":{effect.Gc},\"status\":\"{status}\",\"path\":[")?;
+    var i = 0;
+    foreach (let at in effect.Path) {
+        if (i > 0) { io.Write(",")?; }
+        ReportPlace(w, at)?;
+        i += 1;
+    }
+    io.WriteLine("]}")?;
+}
+
+void ReportGraph(World w) throws io.OutputError {
+    var i = 0;
+    while (i < w.Instances.Count) {
+        ReportInstance(w, w.Instances[i], "Instance")?;
+        io.WriteLine("}")?;
+        i += 1;
+    }
+    i = 0;
+    while (i < w.Edges.Count) {
+        ReportEdge(w, w.Edges[i])?;
+        i += 1;
+    }
+    i = 0;
+    while (i < w.Effects.Count) {
+        ReportEffects(w, w.Effects[i])?;
+        i += 1;
+    }
+}

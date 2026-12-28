@@ -1,0 +1,178 @@
+import syntax.ast;
+
+// The checker records promoted operands directly. An int operand needs
+// no conversion, but the selected numeric operator still expects an int.
+unique mutable type ReportOperands {
+    mut SetBuilder<Site> Exact;
+    mut SetBuilder<Site> Inferred;
+    mut SetBuilder<Site> Errors;
+    mut SetBuilder<Site> Blocked;
+    mut DictionaryBuilder<Site, ReportSpread> Spreads;
+}
+
+type ReportSpread { Site At; Ty Expected; }
+
+void ReportSpreadSite(World w, Site collection, ast.Node child, mut ReportOperands operands) {
+    let file = collection.File;
+    let outer = At(file, child);
+    if (w.Expressions.ContainsKey(outer)) { return; }
+    let source = At(file, Part(w.Project.Files[file].Tree, child, "value"));
+    if (!w.Expressions.ContainsKey(source)) { return; }
+    if (let parent = w.Expressions.TryGet(collection)) {
+        // An expected type is external evidence only if the collection
+        // supplied it. A spread from a view need not have the target type.
+        var expected = Unknown();
+        if (parent.Expected == w.TypeOf(source)) { expected = parent.Expected; }
+        operands.Spreads.Upsert(source, ReportSpread(outer, expected));
+    }
+}
+
+void ReportOperator(World w, int file, ast.Node node, mut ReportOperands operands) {
+    let tree = w.Project.Files[file].Tree;
+    let left = At(file, Part(tree, node, "left"));
+    let right = At(file, Part(tree, node, "right"));
+    let a = w.TypeOf(left);
+    let b = w.TypeOf(right);
+    if (!Known(a) || !Known(b)) { return; }
+    if (a == b && (node.Data == "==" || node.Data == "!=")) { return; }
+    let first = w.Types.Get(a).Name;
+    let second = w.Types.Get(b).Name;
+    if (node.Data == "+" && first == "string" && second == "string") {
+        operands.Exact.Add(right);
+        return;
+    }
+    if (!BodyNumeric(first) || !BodyNumeric(second)) { return; }
+    if (first == "int") { operands.Exact.Add(left); }
+    if (second == "int") { operands.Exact.Add(right); }
+}
+
+// A probe can establish an arm's type before its enclosing block has a
+// target. The join type is not an external expectation for that arm.
+void ReportJoinedValue(int file, ast.Node value, mut ReportOperands operands) {
+    if (BodyNone(value) || value.Kind == "Null" || value.Kind == "Lambda") { return; }
+    if (value.Kind == "List" || value.Kind == "Collection") {
+        var empty = true;
+        foreach (let edge in value.Children) { if (edge.Role == "item") { empty = false; } }
+        if (empty) { return; }
+    }
+    operands.Inferred.Add(At(file, value));
+}
+
+void ReportOperandSites(World w, int file, ast.Node node, bool infer, mut ReportOperands operands) {
+    let tree = w.Project.Files[file].Tree;
+    var joining = infer;
+    if (node.Kind == "Binary" && w.Types.Valid(w.TypeOf(At(file, node)))) {
+        ReportOperator(w, file, node, mut operands);
+    } else if (node.Kind == "Assign" && node.Data != "=") {
+        let target = At(file, Part(tree, node, "target"));
+        if (w.Types.Get(w.TypeOf(target)).Name == "int") { operands.Exact.Add(target); }
+    } else if (node.Kind == "BlockExpr" || node.Kind == "MatchExpr") {
+        joining = false;
+        if (let expr = w.Expressions.TryGet(At(file, node))) { joining = !Known(expr.Expected); }
+    } else if (node.Kind == "Lambda") {
+        joining = false;
+        let at = At(file, node);
+        if (ReportLambdaFailure(w, at)) { operands.Blocked.Add(at); }
+    } else if (joining && node.Kind == "Yield") {
+        ReportJoinedValue(file, Part(tree, node, "value"), mut operands);
+    } else if (node.Kind == "Call") {
+        // Without an external Option target, Some infers its payload
+        // from the argument. Do not report that as a constraint on it.
+        let at = At(file, node);
+        if (let call = w.Calls.TryGet(at)) {
+            if (call.Builtin == "Some") {
+                if (let expr = w.Expressions.TryGet(at)) {
+                    if (!Known(expr.Expected) || operands.Inferred.Contains(at)) {
+                        let arg = Part(tree, node, "arg");
+                        ReportJoinedValue(file, Part(tree, arg, "value"), mut operands);
+                    }
+                }
+            }
+        }
+    }
+    // Only propagate an invalid operand to the expression consuming it.
+    // Independent statements and the remaining arguments retain their facts.
+    let dependent = operands.Errors.Count > 0 && (node.Kind == "Index" || node.Kind == "Slice" ||
+                    node.Kind == "Unary" || node.Kind == "Binary" || node.Kind == "Member" ||
+                    node.Kind == "OptionalMember");
+    foreach (let edge in node.Children) {
+        let child = Child(tree, edge.Child);
+        if (joining && node.Kind == "MatchExpr" && edge.Role == "arm") {
+            ReportJoinedValue(file, Part(tree, child, "body"), mut operands);
+        }
+        if (child.Kind == "Spread" && edge.Role == "item") {
+            ReportSpreadSite(w, At(file, node), child, mut operands);
+        }
+        if (child.Children.Count > 0) { ReportOperandSites(w, file, child, joining, mut operands); }
+        if (dependent && edge.Role != "name") {
+            let site = At(file, child);
+            if (operands.Errors.Contains(site) || operands.Blocked.Contains(site)) {
+                operands.Blocked.Add(At(file, node));
+            }
+        }
+    }
+}
+
+// A method parameter that hides an owner parameter cannot give an
+// unambiguous meaning to an open type in this body. Retain the spelling
+// and restrict the blockage to expressions using one of these definitions.
+void ReportParameterConflict(World w, ReportDiagnostic issue, mut ReportOperands operands) {
+    let param = w.Lookup(issue.At);
+    if (w.Kind(param) != "type_parameter") { return; }
+    let method = w.Get(param).Owner;
+    if (w.Kind(method) != "method") { return; }
+    let owner = w.Get(method).Owner;
+    foreach (let link in issue.Related) {
+        let prior = w.Lookup(link);
+        if (w.Kind(prior) != "type_parameter" || w.Get(prior).Owner != owner ||
+            w.Name(prior) != w.Name(param)) { continue; }
+        foreach (let row in w.Expressions) {
+            let item = row.Value;
+            var body = w.Bodies[item.Body];
+            while (body.Parent >= 0) { body = w.Bodies[body.Parent]; }
+            if (body.Def != method) { continue; }
+            if (CallDepends(w, item.Type, param) || CallDepends(w, item.Type, prior) ||
+                CallDepends(w, item.Expected, param) || CallDepends(w, item.Expected, prior)) {
+                operands.Blocked.Add(item.At);
+            }
+        }
+    }
+}
+
+ReportOperands ReportCollectOperands(World w) {
+    var operands = ReportOperands(SetBuilder<Site>(), SetBuilder<Site>(), SetBuilder<Site>(), SetBuilder<Site>(),
+                                  DictionaryBuilder<Site, ReportSpread>());
+    // Flow and instance checks may diagnose a use after Eval has finished.
+    // A target-wide GC restriction does not invalidate its local type.
+    foreach (let issue in ReportDiagnose(w)) {
+        if (issue.Code != "E0501") { operands.Errors.Add(issue.At); }
+        if (issue.Code == "E1001") { ReportParameterConflict(w, issue, mut operands); }
+    }
+    foreach (let body in w.Bodies) {
+        // Lambdas are reached through their enclosing declaration.
+        if (body.Def >= 0 && body.Node.Kind != "External") {
+            ReportOperandSites(w, body.At.File, body.Node, false, mut operands);
+        }
+    }
+    return move operands;
+}
+
+int ReportExpressionCount(World w) {
+    let operands = ReportCollectOperands(w);
+    return w.Expressions.Count + operands.Spreads.Count;
+}
+
+ExprInfo ReportOperand(ReportOperands operands, ExprInfo item) {
+    var result = item;
+    if (!Known(item.Expected) && operands.Exact.Contains(item.At)) {
+        result = result with { Expected = item.Type };
+    } else if (item.Conversion == "identity" && operands.Inferred.Contains(item.At)) {
+        result = result with { Expected = Unknown() };
+    }
+    if (operands.Errors.Contains(item.At) && !ReportConversion(item)) {
+        result = result with { Status = "error" };
+    } else if (operands.Blocked.Contains(item.At) && item.Status != "unchecked" && !ReportConversion(item)) {
+        result = result with { Status = "blocked" };
+    }
+    return result;
+}

@@ -63,6 +63,53 @@ pub(super) fn blocked(a: &Analysis) -> Option<Value> {
             "name":u.name,"state":u.state,"detail":u.reason}),
         );
     }
+    for target in &s.selected {
+        let facts = &a.checked[target].facts;
+        if !facts.invalid_calls.is_empty()
+            || a.target_diagnostics
+                .get(target)
+                .is_none_or(|d| !d.is_empty())
+        {
+            return Some(json!({"reason":"invalid_target","target":target}));
+        }
+        // A union index alone cannot prove that every target supplied
+        // the same type-dependent reference or set of contract methods.
+        let mut resolved = BTreeMap::<_, Vec<_>>::new();
+        for u in a
+            .index
+            .uses
+            .iter()
+            .filter(|u| u.typed && s.files[u.span.file].targets.contains(target))
+        {
+            if let Some(def) = u.definition {
+                resolved
+                    .entry(u.span)
+                    .or_default()
+                    .push(a.index.symbols[def].span);
+            } else if facts.builtins.get(&u.span) != u.builtin.as_ref() {
+                return Some(
+                    json!({"reason":"unverified_builtin","target":target,"location":s.location(u.span)}),
+                );
+            }
+        }
+        for (site, mut definitions) in resolved {
+            let mut expected = facts
+                .contracts
+                .get(&site)
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| facts.resolved.get(&site).copied().into_iter().collect());
+            for set in [&mut definitions, &mut expected] {
+                set.sort_unstable();
+                set.dedup();
+            }
+            if definitions != expected {
+                return Some(
+                    json!({"reason":"inconsistent_binding","target":target,"location":s.location(site)}),
+                );
+            }
+        }
+    }
     None
 }
 
@@ -183,8 +230,18 @@ fn contracts(before: &CheckedProgram, after: &CheckedProgram, edits: &Positions)
         return false;
     }
     if !same(&a.types, &b.types, edits)
+        || !same(&a.expected, &b.expected, edits)
+        || !same(&a.locals, &b.locals, edits)
+        || !same(&a.receiver_modes, &b.receiver_modes, edits)
+        || !same(&a.owner_arity, &b.owner_arity, edits)
         || !same(&a.throws, &b.throws, edits)
         || !same(&a.type_args, &b.type_args, edits)
+        || a.indirect.len() != b.indirect.len()
+        || !a
+            .indirect
+            .iter()
+            .all(|s| b.indirect.contains(&edits.span(*s)))
+        || !permissions(a, b, edits)
         || a.dispatch.len() != b.dispatch.len()
         || !a.dispatch.iter().all(|(s, x)| {
             b.dispatch.get(&edits.span(*s)).is_some_and(|y| {
@@ -214,11 +271,57 @@ fn contracts(before: &CheckedProgram, after: &CheckedProgram, edits: &Positions)
             || before.deps.effects(&old_key) != after.deps.effects(&new_key)
             || before.deps.conditional(&old_key) != after.deps.conditional(&new_key)
             || before.deps.requires_gc(&old_key) != after.deps.requires_gc(&new_key)
+            || before
+                .deps
+                .unknown_indirect(&old_key)
+                .map(|s| edits.span(s))
+                != after.deps.unknown_indirect(&new_key)
         {
             return false;
         }
     }
     new.is_empty()
+}
+
+fn permissions(a: &lite::facts::Facts, b: &lite::facts::Facts, edits: &Positions) -> bool {
+    // The first path component is a spelling. The declaration identifies
+    // the root even when it was renamed. Field projections must be unchanged.
+    let accesses = a.accesses.len() == b.accesses.len()
+        && a.accesses.iter().zip(&b.accesses).all(|(x, y)| {
+            edits.span(x.site) == y.site
+                && edits.declaration(x.definition) == y.definition
+                && x.action == y.action
+                && x.related.map(|s| edits.span(s)) == y.related
+                && x.path.split('.').skip(1).eq(y.path.split('.').skip(1))
+        });
+    let cleanups = a.cleanups.len() == b.cleanups.len()
+        && a.cleanups.iter().zip(&b.cleanups).all(|(x, y)| {
+            edits.span(x.site) == y.site
+                && edits.declaration(x.definition) == y.definition
+                && x.action == y.action
+                && x.exit == y.exit
+        });
+    let captures = a.captures.len() == b.captures.len()
+        && a.captures.iter().all(|(site, old)| {
+            b.captures.get(&edits.span(*site)).is_some_and(|new| {
+                old.len() == new.len()
+                    && old.iter().zip(new).all(|(x, y)| {
+                        edits.usage(x.name.span) == y.name.span
+                            && edits.declaration(x.definition) == y.definition
+                            && x.mode == y.mode
+                            && x.ty == y.ty
+                            && a.resolved.get(&x.name.span) == Some(&x.definition)
+                            && b.resolved.get(&y.name.span) == Some(&y.definition)
+                    })
+            })
+        });
+    let contracts = a.contracts.len() == b.contracts.len()
+        && a.contracts.iter().all(|(site, old)| {
+            b.contracts.get(&edits.usage(*site)).is_some_and(|new| {
+                old.len() == new.len() && old.iter().all(|s| new.contains(&edits.declaration(*s)))
+            })
+        });
+    accesses && cleanups && captures && contracts
 }
 
 #[cfg(test)]

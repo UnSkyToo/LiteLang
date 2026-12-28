@@ -1,0 +1,54 @@
+// The by-value graph includes every payload and nested type argument,
+// including elements behind collection handles. Shared is the explicit
+// recursion boundary. Walk definitions instead of expanding Grow<List<T>>.
+type DeclVisit { Ty Type; int Field; bool Exit; }
+
+void DeclLayouts(mut World w, List<int> ids) {
+    var active = SetBuilder<int>();
+    var done = SetBuilder<int>();
+    var stack = ListBuilder<DeclVisit>();
+    foreach (let root in ids) {
+        if (done.Contains(root) || (w.Kind(root) != "type" && w.Kind(root) != "enum")) { continue; }
+        let open = w.Get(root).Type;
+        if (!Known(open)) {
+            let at = w.Location(root);
+            w.Error(at, "E1003", "type_limit", Absent());
+            continue;
+        }
+        stack.Add(DeclVisit(open, -1, false));
+        while (stack.Count > 0) {
+            let step = stack.RemoveLast();
+            let info = w.Types.Get(step.Type);
+            if (step.Exit) {
+                active.Remove(info.Def);
+                done.Add(info.Def);
+                continue;
+            }
+            if (DeclShared(info) || info.Mode != "") { continue; }
+            foreach (let arg in info.Args) { stack.Add(DeclVisit(arg, step.Field, false)); }
+            let def = info.Def;
+            if (def < 0 || done.Contains(def) || w.Kind(def) == "type_parameter") { continue; }
+            if (!active.Add(def)) {
+                let file = w.Location(step.Field).File;
+                let field = w.Get(step.Field).Node;
+                var role = "type";
+                if (field.Kind == "Variant") { role = "payload"; }
+                let at = At(file, Part(w.Project.Files[file].Tree, field, role));
+                let related = w.Location(def);
+                w.Error(at, "E0105", "recursive_layout", related);
+                continue;
+            }
+            stack.Add(DeclVisit(step.Type, step.Field, true));
+            let members = w.Get(def).Members;
+            var i = members.Count;
+            while (i > 0) {
+                i -= 1;
+                let member = members[i];
+                let d = w.Get(member);
+                if (d.Node.Kind != "Function" && Known(d.Type)) {
+                    stack.Add(DeclVisit(d.Type, member, false));
+                }
+            }
+        }
+    }
+}

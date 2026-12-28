@@ -1,0 +1,268 @@
+import syntax.ast;
+
+// One scope per result-producing expression. Ordinary statement blocks
+// forward the nearest yield target, lambdas start with no such target.
+mutable type BodyScope {
+    int Index;
+    bool Produces;
+    mut Ty Expected;
+    mut Ty Joined;
+    mut Site First;
+    mut bool HasResult;
+    mut bool Conflict;
+    mut int Loops;
+}
+
+void BodyStatements(mut World w, int body, ast.Node block) {
+    var scope = BodyScope(body, false, Unknown(), Unknown(), Absent(), false, false, 0);
+    BodyBlock(mut w, mut scope, block, true);
+}
+
+ValueInfo BodyResult(mut World w, int body, ast.Node expr, Ty expected) {
+    var target = expected;
+    // The first pass sees only local type evidence. In particular, a
+    // preceding let or a pattern may supply the type of a later yield.
+    if (expr.Kind == "BlockExpr" && !w.Probing && !Known(target)) {
+        target = Probe(mut w, body, expr);
+    }
+    var scope = BodyScope(body, true, target, Unknown(), Absent(), false, false, 0);
+    let at = At(w.Bodies[body].At.File, expr);
+    if (expr.Kind == "MatchExpr") {
+        BodyMatch(mut w, mut scope, expr, true);
+    } else {
+        BodyBlock(mut w, mut scope, expr, true);
+        // CheckFlow diagnoses each reachable normal exit without a value.
+        // Even a block that always returns must have a reachable yield.
+        if (!scope.HasResult) {
+            w.Error(at, "E0704", "missing_yield", scope.First);
+        }
+    }
+    if (scope.Conflict) { return BodyValue(Unknown()); }
+    return BodyValue(scope.Joined);
+}
+
+void BodyJoin(mut World w, mut BodyScope scope, ast.Node expr, bool reachable) {
+    let at = At(w.Bodies[scope.Index].At.File, expr);
+    let value = Eval(mut w, scope.Index, expr, scope.Expected, "value");
+    if (!reachable) { return; }
+    scope.HasResult = true;
+    if (!Known(value.Type)) { return; }
+    let info = w.Types.Get(value.Type);
+    if (info.Name == "void") {
+        w.Error(at, "E0703", "void_result", Absent());
+        return;
+    }
+    if (info.Name == "fn" && info.Mode != "plain") {
+        w.Error(at, "E1703", "borrowed_callback_result", Absent());
+    }
+    if (!Known(scope.Joined)) {
+        scope.Joined = value.Type;
+        scope.First = at;
+    } else if (scope.Joined != value.Type) {
+        if (BodyNumeric(w.Types.Get(scope.Joined).Name) && BodyNumeric(info.Name)) {
+            scope.Joined = w.Types.Basic("int");
+        } else if (Known(scope.Expected) && CanAssign(w, scope.Joined, scope.Expected) &&
+                   CanAssign(w, value.Type, scope.Expected)) {
+            scope.Joined = scope.Expected;
+        } else {
+            scope.Conflict = true;
+            w.Error(at, "E0703", "incompatible_results", scope.First);
+        }
+    }
+}
+
+bool BodyBlock(mut World w, mut BodyScope scope, ast.Node block, bool reachable) {
+    let tree = w.Project.Files[w.Bodies[scope.Index].At.File].Tree;
+    var falls = reachable;
+    foreach (let edge in block.Children) {
+        if (edge.Role != "stmt") { continue; }
+        let step = BodyStatement(mut w, mut scope, Child(tree, edge.Child), falls);
+        falls = falls && step;
+    }
+    return falls;
+}
+
+void BodyBind(mut World w, int body, ast.Node stmt) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let name = Part(tree, stmt, "name");
+    let def = w.Lookup(At(file, name));
+    let annotation = Part(tree, stmt, "annotation");
+    var target = Unknown();
+    if (annotation.Kind != "Invalid") { target = ParseType(mut w, file, annotation); }
+    let expr = Part(tree, stmt, "value");
+    let value = Eval(mut w, body, expr, target, "initializer");
+    let at = At(file, expr);
+    let actual = w.Types.Get(value.Type);
+    if (!Known(target)) { target = value.Type; }
+    let info = w.Types.Get(target);
+    if (info.Name == "void") { w.Error(at, "E0104", "void_binding", Absent()); }
+    if ((info.Name == "fn" && info.Mode != "plain") || (actual.Name == "fn" && actual.Mode != "plain")) {
+        let origin = w.Location(value.Def);
+        w.Error(at, "E1703", "borrowed_callback_local", origin);
+    }
+    if ((info.Def >= 0 && w.Get(info.Def).Borrowed) || (actual.Def >= 0 && w.Get(actual.Def).Borrowed)) {
+        let origin = w.Location(value.Def);
+        w.Error(at, "E1503", "borrowed_parameter_local", origin);
+    }
+    var writable = stmt.Data == "var";
+    if (info.Name == "Shared" || info.Name == "Shared?") {
+        writable = writable && (value.Writable || expr.Kind == "Null");
+    }
+    BodyLocal(mut w, def, target, writable, true);
+}
+
+void BodyAssign(mut World w, int body, ast.Node stmt) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let target = Part(tree, stmt, "target");
+    let site = At(file, target);
+    let dst = Eval(mut w, body, target, Unknown(), "value");
+    let expr = Part(tree, stmt, "value");
+    let value = Eval(mut w, body, expr, dst.Type, "assignment");
+    if (target.Kind != "Name" && target.Kind != "Member" && target.Kind != "Index") {
+        w.Error(site, "E0201", "invalid_assignment_target", Absent());
+    }
+    let info = w.Types.Get(dst.Type);
+    if (stmt.Data != "=" && Known(dst.Type) && info.Name != "int") {
+        w.Error(site, "E0104", "compound_assignment_requires_int", Absent());
+    }
+    if ((info.Name == "Shared" || info.Name == "Shared?") && dst.Writable &&
+        Known(value.Type) && !value.Writable && expr.Kind != "Null") {
+        let source = w.Location(value.Def);
+        w.Error(At(file, expr), "E0201", "shared_permission", source);
+    }
+    if (info.Name == "fn" && info.Mode != "plain") {
+        w.Error(At(file, expr), "E1703", "borrowed_callback_assignment", site);
+    }
+}
+
+Ty BodyElement(mut World w, Ty t, Site at) {
+    let info = w.Types.Get(t);
+    let name = info.Name;
+    if ((name == "List" || name == "ListBuilder" || name == "ListView" ||
+         name == "Set" || name == "SetBuilder") && info.Args.Count == 1) {
+        return info.Args[0];
+    }
+    if ((name == "Dictionary" || name == "DictionaryBuilder") && info.Args.Count == 2) {
+        return w.Types.Make("KeyValuePair", -1, info.Args);
+    }
+    if (Known(t)) { w.Error(at, "E1301", "not_iterable", Absent()); }
+    return Unknown();
+}
+
+void BodyCondition(mut World w, int body, ast.Node stmt) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let binding = Part(tree, stmt, "binding");
+    let condition = Part(tree, stmt, "condition");
+    if (binding.Kind == "Invalid") {
+        let boolean = w.Types.Basic("bool");
+        Eval(mut w, body, condition, boolean, "condition");
+        return;
+    }
+    let input = Eval(mut w, body, condition, Unknown(), "condition");
+    let info = w.Types.Get(input.Type);
+    var item = Unknown();
+    if (info.Name == "Option" && info.Args.Count == 1) {
+        item = info.Args[0];
+    } else if (info.Name == "Shared?" && info.Args.Count == 1) {
+        item = w.Types.Make("Shared", -1, info.Args);
+    } else if (Known(input.Type)) {
+        w.Error(At(file, condition), "E1101", "if_let_requires_optional", Absent());
+    }
+    let def = w.Lookup(At(file, binding));
+    BodyLocal(mut w, def, item, false, false);
+}
+
+// A block expression may itself occur in a loop body. Follow just the
+// enclosing path, stopping at this function/lambda's root.
+bool BodyInLoop(ast.Tree tree, ast.Node node, Site jump) {
+    foreach (let edge in node.Children) {
+        let part = Child(tree, edge.Child);
+        if (part.Location.Start <= jump.Start && part.Location.End >= jump.End) {
+            if ((node.Kind == "Foreach" || node.Kind == "While") && edge.Role == "body") { return true; }
+            return BodyInLoop(tree, part, jump);
+        }
+    }
+    return false;
+}
+
+bool BodyStatement(mut World w, mut BodyScope scope, ast.Node stmt, bool reachable) {
+    let body = scope.Index;
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let kind = stmt.Kind;
+    let at = At(file, stmt);
+    if (kind == "Block") { return BodyBlock(mut w, mut scope, stmt, reachable); }
+    if (kind == "If") {
+        BodyCondition(mut w, body, stmt);
+        let condition = Part(tree, stmt, "condition");
+        let always = condition.Kind == "Boolean" && condition.Data == "true";
+        let never = condition.Kind == "Boolean" && condition.Data == "false";
+        let yes = BodyBlock(mut w, mut scope, Part(tree, stmt, "then"), reachable && !never);
+        let alternate = Part(tree, stmt, "else");
+        if (alternate.Kind == "Invalid") { return !always || yes; }
+        let no = BodyStatement(mut w, mut scope, alternate, reachable && !always);
+        return yes || no;
+    }
+    if (kind == "Foreach" || kind == "While") {
+        if (kind == "Foreach") {
+            let source = Part(tree, stmt, "source");
+            let value = Eval(mut w, body, source, Unknown(), "value");
+            let def = w.Lookup(At(file, Part(tree, stmt, "binding")));
+            let element = BodyElement(mut w, value.Type, At(file, source));
+            BodyLocal(mut w, def, element, false, false);
+        } else { BodyCondition(mut w, body, stmt); }
+        scope.Loops += 1;
+        let condition = Part(tree, stmt, "condition");
+        let never = condition.Kind == "Boolean" && condition.Data == "false";
+        BodyBlock(mut w, mut scope, Part(tree, stmt, "body"), reachable && !never);
+        scope.Loops -= 1;
+        return true;
+    }
+    if (kind == "MatchStmt") { return BodyMatch(mut w, mut scope, stmt, reachable); }
+    if (kind == "Break" || kind == "Continue") {
+        if (scope.Loops == 0 && !BodyInLoop(tree, frame.Node, at)) {
+            w.Error(at, "E1303", "loop_target_required", Absent());
+        }
+        return false;
+    }
+    if (kind == "Bind") { BodyBind(mut w, body, stmt); return true; }
+    if (kind == "Destructure") { BodyDestructure(mut w, body, stmt); return true; }
+    if (kind == "Assign") {
+        if (!w.Probing) { BodyAssign(mut w, body, stmt); }
+        return true;
+    }
+    let expr = Part(tree, stmt, "value");
+    if (kind == "Yield") {
+        if (!scope.Produces) {
+            w.Error(at, "E0704", "yield_outside_block", Absent());
+            Eval(mut w, body, expr, Unknown(), "value");
+        } else { BodyJoin(mut w, mut scope, expr, reachable); }
+        return false;
+    }
+    if (kind == "Return") {
+        if (w.Probing) { return false; }
+        let empty = w.Types.Get(frame.Result).Name == "void";
+        if (expr.Kind == "Invalid") {
+            if (Known(frame.Result) && !empty) { w.Error(at, "E0104", "return_value_required", frame.At); }
+        } else {
+            Eval(mut w, body, expr, frame.Result, "return");
+            if (empty) { w.Error(At(file, expr), "E0104", "unexpected_return_value", frame.At); }
+        }
+        return false;
+    }
+    if (kind == "Throw") {
+        if (w.Probing) { return false; }
+        Eval(mut w, body, expr, frame.Throws, "throw");
+        return false;
+    }
+    if (kind == "ExprStmt") {
+        if (!w.Probing) { Eval(mut w, body, expr, Unknown(), "value"); }
+        return true;
+    }
+    if (kind != "ErrorStmt" && kind != "Invalid") { w.Error(at, "E0104", "invalid_statement", Absent()); }
+    return true;
+}

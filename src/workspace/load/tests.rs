@@ -48,6 +48,102 @@ const Z: &str = "lib/src/app/z/z.lite";
 const SHARED: &str = "lib/src/aa/Z.lite";
 
 #[test]
+fn target_alias_changes_relocate_generic_types_and_lambda_bindings() {
+    let case = Case::new();
+    case.write("lite.toml", PROJECT);
+    let library = "pub type Item {} pub interface Sink<T> { void Add(T value); }";
+    case.write(SHARED, library);
+    case.write("lib/src/bb/Z.lite", library.replace("pub type", "type"));
+    let code = "import aa as m;
+        interface Reader<T> where T : m.Sink<m.Item> { T Read(); }
+        type Box<T> : m.Sink<T> { void Add(T value) {} }
+        int Main() {
+            var total = 0;
+            let f: fn(m.Item) -> int = [mut total] (x) => { total += 1; return total; };
+            return total;
+        }";
+    case.write(A, code);
+    case.write(Z, code);
+    let mut req = case.request("lite.toml");
+    req.all = true;
+    let original = snapshot(&req, &Overlay::new()).unwrap();
+    assert!(crate::names::bind(&original).diagnostics.is_empty());
+    assert_eq!(original.files[0].targets, ["a", "z"]);
+    let overlay = Overlay::from([(
+        A.into(),
+        code.replace("import aa", "import bb").into_bytes(),
+    )]);
+    let changed = snapshot(&req, &overlay).unwrap();
+    let index = crate::names::bind(&changed);
+    assert_eq!(changed.files.len(), 4);
+    assert_eq!(index.diagnostics.len(), 2, "{:?}", index.diagnostics);
+    for (target, file, module) in [("a", A, "bb"), ("z", Z, "aa")] {
+        let id = changed.file(file).unwrap();
+        let tree = &changed.files[id].tree;
+        let interface = &tree.interfaces[0];
+        let clause = &interface.constraints[0];
+        let bound = &clause.bounds[0];
+        let implementation = &tree.types[0].implements[0];
+        let StmtKind::Bind {
+            annotation: Some(ty),
+            init,
+            ..
+        } = &tree.functions[0].body[1].kind
+        else {
+            panic!()
+        };
+        let ExprKind::Lambda(lambda) = &init.kind else {
+            panic!()
+        };
+        let LambdaBody::Block(body, block) = &lambda.body else {
+            panic!()
+        };
+        for (span, spelling) in [
+            (interface.type_params[0].span, "T"),
+            (clause.parameter.span, "T"),
+            (clause.span, "where T : m.Sink<m.Item>"),
+            (bound.name.span, "m.Sink"),
+            (bound.full_span, "m.Sink<m.Item>"),
+            (bound.args[0].span, "m.Item"),
+            (implementation.full_span, "m.Sink<T>"),
+            (implementation.args[0].span, "T"),
+            (ty.span, "fn(m.Item) -> int"),
+            (lambda.captures[0].span, "mut total"),
+            (lambda.captures[0].name.span, "total"),
+            (lambda.params[0].span, "x"),
+            (lambda.params[0].name.span, "x"),
+            (*block, "{ total += 1; return total; }"),
+            (body[0].span, "total += 1;"),
+        ] {
+            assert_eq!(span.file, id);
+            assert_eq!(changed.text(span), spelling);
+        }
+        let (sources, program) = crate::project::assemble(&changed, target);
+        let reader = program
+            .interfaces
+            .iter()
+            .find(|i| i.name.text == "Reader")
+            .unwrap();
+        let actual = &reader.constraints[0].bounds[0];
+        assert_eq!(actual.text, format!("{module}$Sink"));
+        assert_eq!(actual.args[0].ty, Ty::Named(format!("{module}$Item")));
+        assert_eq!(sources.diagnostics.len(), if target == "a" { 2 } else { 0 });
+        for d in &sources.diagnostics {
+            assert_eq!(d.code, "E0604");
+            assert_eq!(d.primary.file, id);
+            assert_eq!(changed.text(d.primary), "Item");
+            assert_eq!(changed.files[d.related[0].0.file].module, module);
+            assert!(
+                index
+                    .diagnostics
+                    .iter()
+                    .any(|other| other.primary == d.primary && other.related == d.related)
+            );
+        }
+    }
+}
+
+#[test]
 fn union_id_is_shared_by_all_targets_and_every_span_in_a_file() {
     let case = Case::new();
     case.write("lite.toml", PROJECT);

@@ -1,0 +1,8 @@
+int Take(move ListBuilder<int> items) { return items[0]; }
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(42);
+    let value = Take(move b);
+    b.Add(1);
+    return value;
+}

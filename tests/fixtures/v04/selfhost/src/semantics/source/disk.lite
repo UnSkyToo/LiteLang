@@ -1,0 +1,124 @@
+import std.env;
+import std.fs;
+import std.path;
+
+SourceError? AccessError(string name, fs.FsError error) {
+    match (error) {
+        fs.FsError.NotFound(_) => { return None; }
+        fs.FsError.InvalidUtf8(at) => { return Some(SourceError.InvalidUtf8(at)); }
+        fs.FsError.Denied(code) => { return Some(SourceError.Failure($"{name} access denied {code}")); }
+        fs.FsError.WrongKind(code) => { return Some(SourceError.Failure($"{name} wrong file kind {code}")); }
+        fs.FsError.TooLarge(limit) => { return Some(SourceError.Failure($"{name} exceeds {limit} bytes")); }
+        fs.FsError.InvalidLimit(limit) => { return Some(SourceError.Failure($"invalid limit {limit}")); }
+        fs.FsError.System(code) => { return Some(SourceError.Failure($"{name} system error {code}")); }
+        fs.FsError.InvalidName => { return Some(SourceError.Failure($"{name} invalid name")); }
+    }
+}
+
+SourceError Failure(string name, fs.FsError error) {
+    if (let reason = AccessError(name, error)) { return reason; }
+    return SourceError.Failure($"input disappeared {name}");
+}
+
+path.Path Absolute(path.Path base, string name) throws SourceError {
+    if (name == "") { return base; }
+    match (path.Parse(name)) {
+        Err(_) => { throw SourceError.Failure($"invalid path {name}"); }
+        Ok(input) => {
+            match (path.Resolve(base, input)) {
+                Err(_) => { throw SourceError.Failure($"cannot resolve {name}"); }
+                Ok(value) => { return value; }
+            }
+        }
+    }
+}
+
+bool Exists(path.Path value, string name) throws SourceError {
+    match (fs.IsReparsePoint(value)) {
+        Err(error) => {
+            if (let reason = AccessError(name, error)) { throw reason; }
+            return false;
+        }
+        Ok(link) => {
+            if (link) { throw SourceError.Failure($"refusing reparse point {name}"); }
+            return true;
+        }
+    }
+}
+
+type Disk : SourceProvider {
+    path.Path Root;
+
+    pub List<string>? ListFiles(string relativeDirectory) throws SourceError {
+        let location = Absolute(this.Root, relativeDirectory)?;
+        if (!Exists(location, relativeDirectory)?) { return None; }
+        var names = ListBuilder<string>();
+        match (fs.ReadDir(location)) {
+            Err(error) => { throw Failure(relativeDirectory, error); }
+            Ok(entries) => {
+                foreach (let entry in entries) {
+                    match (entry.Kind) {
+                        fs.EntryKind.File => { names.Add(entry.Name); }
+                        fs.EntryKind.Directory => { names.Add($"{entry.Name}/"); }
+                        // Do not follow a link to classify it. Either attempted
+                        // use will fail Exists, unrelated links remain inert.
+                        fs.EntryKind.ReparsePoint => {
+                            names.Add(entry.Name);
+                            names.Add($"{entry.Name}/");
+                        }
+                        fs.EntryKind.Other => {}
+                    }
+                }
+            }
+        }
+        return Some(List<string>.From(move names));
+    }
+
+    pub string? ReadSource(string relativeFile) throws SourceError {
+        let location = Absolute(this.Root, relativeFile)?;
+        if (!Exists(location, relativeFile)?) { return None; }
+        match (fs.ReadUtf8(location, 67108864)) {
+            Ok(text) => { return Some(text); }
+            Err(error) => { throw Failure(relativeFile, error); }
+        }
+    }
+
+    string Identity(string name) throws SourceError {
+        let location = Absolute(this.Root, name)?;
+        match (fs.FileIdentity(location)) {
+            Err(error) => { throw Failure(name, error); }
+            Ok(id) => { return id; }
+        }
+    }
+}
+
+path.Path Current() throws SourceError {
+    match (env.CurrentDirectory()) {
+        Ok(directory) => { return directory; }
+        Err(error) => {
+            match (error) {
+                env.EnvError.System(code) => { throw SourceError.Failure($"current directory error {code}"); }
+                env.EnvError.InvalidName => { throw SourceError.Failure("invalid current directory"); }
+            }
+        }
+    }
+}
+
+Project LoadDisk(Command command) throws SourceError {
+    let entry = Absolute(Current()?, command.Entry)?;
+    if (let root = path.Parent(entry)) {
+        let disk = Disk(root);
+        let name = path.FileName(entry);
+        let project = SnapshotOf(disk, command with { Entry = name })?;
+        // Check only reachable physical inputs. Builtins have no disk path.
+        var identities = SetBuilder<string>();
+        if (command.Manifest) { identities.Add(disk.Identity(name)?); }
+        foreach (let file in project.Files) {
+            if (LiteFile(file.Path) && !identities.Add(disk.Identity(file.Path)?)) {
+                throw SourceError.Failure($"duplicate physical source {file.Path}");
+            }
+        }
+        return project;
+    }
+    throw SourceError.Failure("entry path has no parent");
+}

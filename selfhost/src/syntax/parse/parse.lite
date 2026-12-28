@@ -165,6 +165,19 @@ unique mutable type Parser {
         this.FaultAt = this.Current.At;
     }
 
+    // Member and arm lists cannot hold standalone error nodes. When no
+    // item survived, let the enclosing declaration or statement own the
+    // first diagnostic and the discarded span. Leave the next item intact.
+    mut void FinishItems(bool empty, int checkpoint, scanner.Span first, string expected) {
+        if (empty && this.Tree.ErrorCount() > checkpoint && !this.Halted()) {
+            this.Eat("}");
+            this.Fail("E0005", expected);
+            this.FaultAt = first;
+        } else {
+            this.Need("}");
+        }
+    }
+
     mut bool Check(int depth, scanner.Span at) {
         if (this.Halted()) { return false; }
         if (depth > 64) {
@@ -195,7 +208,7 @@ unique mutable type Parser {
 
     mut ast.NodeId Gap(ast.NodeKind kind, string expected) {
         let pos = this.Start();
-        if (this.Current.Kind != "end") { this.GapEnd = pos; }
+        this.GapEnd = pos;
         this.Missing(expected, "error_node");
         return this.Leaf(kind, scanner.Span(pos, pos), "E0005");
     }
@@ -216,41 +229,91 @@ string Mode(mut Parser p) {
     return "read";
 }
 
-// Lookahead reads only copies. A failed probe owns no nodes, diagnostics or
-// modifications to the actual cursor. Track angle depth iteratively so even an
-// unterminated chain of '<' costs at most 64 nested type scans per position.
-bool Generic(string source, scanner.Cursor afterOpen, bool initializer) {
-    var cursor = afterOpen;
-    var depth = 1;
-    var token = Read(source, mut cursor);
-    while (true) {
-        if (!Identifier(source, token)) { return false; }
-        token = Read(source, mut cursor);
-        if (Spells(source, token, ".")) {
-            token = Read(source, mut cursor);
-            continue;
-        }
-        if (Spells(source, token, "<")) {
-            if (depth == 64) { return false; }
-            depth += 1;
-            token = Read(source, mut cursor);
-            continue;
-        }
+// Lookahead reads a copy of the cursor and never builds nodes or diagnostics.
+// Match the type grammar here as well, including function arguments nested in
+// angle brackets. Bound recursion even on an unterminated chain of '<'.
+mutable type Probe {
+    string Source;
+    mut scanner.Cursor Cursor;
+    mut Look Current;
+
+    bool At(string text) {
+        return Spells(this.Source, this.Current, text);
+    }
+
+    mut void Advance() {
+        this.Current = Read(this.Source, mut this.Cursor);
+    }
+
+    mut bool Eat(string text) {
+        if (!this.At(text)) { return false; }
+        this.Advance();
+        return true;
+    }
+
+    mut bool Name() {
+        if (!Identifier(this.Source, this.Current)) { return false; }
+        this.Advance();
+        return true;
+    }
+
+    mut bool Types(int depth) {
         while (true) {
-            if (Spells(source, token, "?")) { token = Read(source, mut cursor); }
-            if (Spells(source, token, ",")) {
-                token = Read(source, mut cursor);
-                break;
-            }
-            if (!Spells(source, token, ">")) { return false; }
-            depth -= 1;
-            token = Read(source, mut cursor);
-            if (depth == 0) {
-                if (initializer) { return Spells(source, token, "{"); }
-                return Spells(source, token, "(") || Spells(source, token, ".");
-            }
+            if (!this.TypeRef(depth)) { return false; }
+            if (!this.Eat(",")) { return this.Eat(">"); }
         }
     }
+
+    mut bool TypeRef(int depth) {
+        if (depth > 64) { return false; }
+        if (FunctionStart(this.Source, this.Current, this.Cursor)) {
+            if (this.Eat("borrow")) { this.Eat("mut"); }
+            this.Advance();
+            this.Advance();
+            if (!this.Eat(")")) {
+                while (true) {
+                    if (!this.Eat("mut")) { this.Eat("move"); }
+                    if (!this.TypeRef(depth + 1)) { return false; }
+                    if (!this.Eat(",")) { break; }
+                }
+                if (!this.Eat(")")) { return false; }
+            }
+            if (!this.Eat("->") || !this.TypeRef(depth + 1)) { return false; }
+            return !this.Eat("throws") || this.TypeRef(depth + 1);
+        }
+        if (!this.Name()) { return false; }
+        while (this.Eat(".")) {
+            if (!this.Name()) { return false; }
+        }
+        if (this.Eat("<") && !this.Types(depth + 1)) { return false; }
+        this.Eat("?");
+        return true;
+    }
+}
+
+bool FunctionStart(string source, Look token, scanner.Cursor after) {
+    if (token.Kind != "word") { return false; }
+    var cursor = after;
+    if (Spells(source, token, "borrow")) {
+        var next = Read(source, mut cursor);
+        if (Spells(source, next, "mut")) { next = Read(source, mut cursor); }
+        if (!Spells(source, next, "fn")) { return false; }
+    } else if (!Spells(source, token, "fn")) {
+        return false;
+    }
+    return Spells(source, Read(source, mut cursor), "(");
+}
+
+bool Generic(string source, scanner.Cursor afterOpen, bool initializer) {
+    var cursor = afterOpen;
+    let first = Read(source, mut cursor);
+    var probe = Probe(source, cursor, first);
+    if (!probe.Types(1)) { return false; }
+    if (initializer) { return probe.At("{"); }
+    // A specialized function may also be passed or returned without a call.
+    return probe.At("(") || probe.At(".") || probe.At(";") || probe.At(",") ||
+           probe.At(")") || probe.At("]") || probe.At("}") || probe.At(":") ||
+           probe.Current.Kind == "end";
 }
 
 Look Peek(Parser p) {
@@ -277,31 +340,71 @@ string Path(mut Parser p, bool importing) {
     return string.From(move text);
 }
 
+ast.NodeId TypeItem(mut Parser p, int depth) {
+    let start = p.Start();
+    let checkpoint = p.Tree.ErrorCount();
+    let item = TypeRef(mut p, depth);
+    if (p.Fault == "") { return item; }
+    return Discard(mut p, "type", ast.NodeKind.ErrorTypeNode, start, depth, checkpoint);
+}
+
 void TypeArguments(mut Parser p, mut ListBuilder<ast.Edge> edges, int depth, string role) {
     if (!p.Eat("<")) { return; }
     while (true) {
-        let start = p.Start();
-        let arg = TypeRef(mut p, depth + 1);
-        if (p.Fault != "") {
-            Add(mut edges, role, Discard(mut p, "type", ast.NodeKind.ErrorTypeNode, start, depth + 1));
-        } else {
-            Add(mut edges, role, arg);
-        }
-        if (p.Eat(",")) { continue; }
-        break;
+        Add(mut edges, role, TypeItem(mut p, depth + 1));
+        if (!p.Eat(",")) { break; }
     }
     p.Need(">");
+}
+
+ast.NodeId FunctionArgument(mut Parser p, int depth) {
+    let before = p.Start();
+    let mode = Mode(mut p);
+    let start = p.Start();
+    let checkpoint = p.Tree.ErrorCount();
+    var arg = TypeRef(mut p, depth);
+    // Adjacent types do not prove two parameters. Discard the whole type
+    // slot up to the next outer separator, preserving its explicit mode.
+    if (start != p.Start() && (p.HasName() || p.At("mut") || p.At("move"))) {
+        p.Fail("E0005", ",");
+        arg = Discard(mut p, "type", ast.NodeKind.ErrorTypeNode, start, depth, checkpoint);
+    }
+    return p.ThroughLast(ast.NodeKind.FunctionArgNode, before, [ast.Edge("type", arg)], mode);
+}
+
+ast.NodeId FunctionType(mut Parser p, int depth) {
+    let start = p.Start();
+    var mode = "plain";
+    if (p.Eat("borrow")) {
+        mode = "borrow";
+        if (p.Eat("mut")) { mode = "borrow_mut"; }
+    }
+    p.Need("fn");
+    p.Need("(");
+    var edges = ListBuilder<ast.Edge>();
+    if (!p.At(")") && !p.At("->")) {
+        while (true) {
+            Add(mut edges, "param", FunctionArgument(mut p, depth + 1));
+            if (!p.Eat(",")) { break; }
+        }
+    }
+    p.Need(")");
+    p.Need("->");
+    Add(mut edges, "return", TypeRef(mut p, depth + 1));
+    if (p.Eat("throws")) { Add(mut edges, "throws", TypeRef(mut p, depth + 1)); }
+    return p.ThroughLast(ast.NodeKind.FunctionTypeNode, start, List<ast.Edge>.From(move edges), mode);
 }
 
 ast.NodeId TypeRef(mut Parser p, int depth) {
     let at = p.Current.At;
     if (!p.Check(depth, at)) { return p.Leaf(ast.NodeKind.ErrorTypeNode, at, "E0006"); }
     if (!p.HasName()) {
-        if (p.Done() || p.At(">") || p.At(",") || Close(p) || p.At(";") || p.At("{")) {
+        if (p.Done() || p.At(">") || p.At(",") || Close(p) || p.At(";") || p.At("{") || p.At("=")) {
             return p.Gap(ast.NodeKind.ErrorTypeNode, "type");
         }
         return Recover(mut p, "type", ast.NodeKind.ErrorTypeNode, at.Start, depth);
     }
+    if (FunctionStart(p.Source, p.Current, p.Cursor)) { return FunctionType(mut p, depth); }
     let text = Path(mut p, false);
     var edges = ListBuilder<ast.Edge>();
     TypeArguments(mut p, mut edges, depth, "arg");
@@ -358,9 +461,10 @@ void ReadParts(mut Parser p, scanner.Token opening, int depth, bool skip,
                     Skip(mut p, "hole", depth + 1, part.Delimiter.End);
                 } else {
                     let start = p.Start();
+                    let checkpoint = p.Tree.ErrorCount();
                     let value = Expression(mut p, depth + 1, 1);
                     if (p.Fault != "") {
-                        Add(mut parts, "part", Discard(mut p, "hole", ast.NodeKind.ErrorExprNode, start, depth + 1));
+                        Add(mut parts, "part", Discard(mut p, "hole", ast.NodeKind.ErrorExprNode, start, depth + 1, checkpoint));
                     } else {
                         Add(mut parts, "part", value);
                     }
@@ -437,7 +541,7 @@ void Skip(mut Parser p, string scope, int depth, int start) {
             if (hole) {
                 if (p.At("}")) { return; }
             } else {
-                if (scope == "type" && (p.At(">") || p.At("{"))) { return; }
+                if (scope == "type" && (p.At(">") || p.At("{") || p.At("="))) { return; }
                 if (item && (p.At(",") || Close(p) || p.At(";"))) { return; }
                 if (p.At("}") && scope != "declaration") { return; }
                 if (p.Eat(";")) { return; }
@@ -487,6 +591,9 @@ ast.Diagnostic SkipDiagnostic(mut Parser p, string scope, string expected, int s
         if (scope == "statement") { from = at.Start; }
         Skip(mut p, scope, depth, from);
     }
+    // An enclosing delimiter can follow trivia, including whitespace at EOF.
+    // Keep the range up to that delimiter even if Skip consumed no token.
+    if (p.GapEnd < at.Start) { p.GapEnd = at.Start; }
     return ast.Diagnostic(code, at, wanted, found, "synchronize", p.Since(start));
 }
 
@@ -496,10 +603,12 @@ scanner.Span Synchronize(mut Parser p, string scope, string expected, int start,
     return diag.Detail;
 }
 
-ast.NodeId Discard(mut Parser p, string scope, ast.NodeKind kind, int start, int depth) {
-    let code = p.Fault;
-    let span = Synchronize(mut p, scope, "", start, depth);
-    return p.Leaf(kind, span, code);
+ast.NodeId Discard(mut Parser p, string scope, ast.NodeKind kind, int start, int depth, int checkpoint) {
+    let skipped = SkipDiagnostic(mut p, scope, "", start, depth);
+    if (p.Stopped) { return p.Leaf(kind, skipped.Detail, skipped.Code); }
+    let diag = p.Tree.Collapse(checkpoint, skipped);
+    p.Report(diag);
+    return p.Leaf(kind, diag.Detail, diag.Code);
 }
 
 ast.NodeId Recover(mut Parser p, string scope, ast.NodeKind kind, int start, int depth) {

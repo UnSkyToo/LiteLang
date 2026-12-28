@@ -1,0 +1,109 @@
+// Resolve names in the snapshot that supplied the declaration indices. An
+// import alias is local to a file and must never enter a canonical spelling.
+string PoolName(World w, TypeInfo info) {
+    if (info.Def == -1) {
+        if (info.Name == "Shared?") { return "Shared"; }
+        return info.Name;
+    }
+    let kind = w.Kind(info.Def);
+    if (kind == "type_parameter") { return w.Name(info.Def); }
+    if (kind != "type" && kind != "enum" && kind != "interface") { return ""; }
+    let file = w.Location(info.Def).File;
+    if (!w.Project.Files.IsValidIndex(file)) { return ""; }
+    let name = w.Name(info.Def);
+    let path = w.Project.Files[file].Module;
+    // Manifest entry modules keep their names even when only one target is
+    // selected. A file invocation has exactly one unqualified root.
+    if (!w.Project.Manifest && w.Project.Entries.Count == 1 && path == w.Project.Entries[0]) { return name; }
+    if (path == "") { return ""; }
+    if (path.ByteLength > 4 && path.ViewBytes(0, 4).Equals("std.")) {
+        let short = path.SliceBytes(4, path.ByteLength);
+        return $"{short}.{name}";
+    }
+    return $"{path}.{name}";
+}
+
+bool PoolWrite(World w, Ty t, int before, mut StringBuilder text) {
+    if (!w.Types.Valid(t) || t.Row >= before) { return false; }
+    let info = w.Types.Get(t);
+    if (info.Mode != "") {
+        if (info.Modes.Count + 2 != info.Args.Count) { return false; }
+        if (info.Mode == "borrow") { text.Append("borrow "); }
+        if (info.Mode == "borrow_mut") { text.Append("borrow mut "); }
+        text.Append("fn(");
+        var i = 0;
+        foreach (let mode in info.Modes) {
+            if (i > 0) { text.Append(", "); }
+            if (mode != "read") { text.Append(mode); text.Append(" "); }
+            if (!PoolWrite(w, info.Args[i], t.Row, mut text)) { return false; }
+            i += 1;
+        }
+        text.Append(") -> ");
+        if (!PoolWrite(w, info.Args[i], t.Row, mut text)) { return false; }
+        let failure = info.Args[i + 1];
+        if (failure != Unknown()) {
+            text.Append(" throws ");
+            if (!PoolWrite(w, failure, t.Row, mut text)) { return false; }
+        }
+        return true;
+    }
+    let name = PoolName(w, info);
+    if (name == "") { return false; }
+    text.Append(name);
+    if (info.Args.Count > 0) {
+        text.Append("<");
+        var i = 0;
+        foreach (let item in info.Args) {
+            if (i > 0) { text.Append(", "); }
+            if (!PoolWrite(w, item, t.Row, mut text)) { return false; }
+            i += 1;
+        }
+        text.Append(">");
+    }
+    if (info.Def == -1 && info.Name == "Shared?") { text.Append("?"); }
+    return true;
+}
+
+string Display(World w, Ty t) {
+    if (w.Owner != w.Types.Owner || !w.Types.Valid(t)) { return ""; }
+    let info = w.Types.Get(t);
+    if (info.Args.Count == 0) { return PoolName(w, info); }
+    var text = StringBuilder();
+    if (!PoolWrite(w, t, w.Types.Count(), mut text)) { return ""; }
+    return string.From(move text);
+}
+
+// Optional read-only audit after declarations are complete. Check each row
+// once in topological order, including definitions in uncalled bodies.
+bool PoolValidate(World w) {
+    if (w.Owner != w.Types.Owner || w.Types.Count() != w.Types.ByKey.Count) { return false; }
+    var id = 0;
+    foreach (let item in w.Types.Prefixes) {
+        id += 1;
+        let parent = item.Key.Prefix;
+        if (item.Value != PoolArgsId(w.Types.Token, id) || !w.Types.Valid(item.Key.Last) ||
+            !w.Types.ValidArgs(parent) || parent.Row >= id) { return false; }
+    }
+    var i = 0;
+    while (i < w.Types.Count()) {
+        let t = Ty(w.Types.Token, i);
+        let row = w.Types.Rows[i];
+        let info = row.Info;
+        if (w.Types.Find(info) != t || !w.Types.ValidArgs(row.Args)) { return false; }
+        let size = w.Types.Measure(info);
+        if (size.Depth != row.Size.Depth || size.Nodes != row.Size.Nodes) { return false; }
+        foreach (let child in info.Args) {
+            if (child.Row >= i) { return false; }
+        }
+        if (info.Def >= 0) {
+            let kind = w.Kind(info.Def);
+            if (kind != "type" && kind != "enum" && kind != "interface" && kind != "type_parameter") {
+                return false;
+            }
+            if (info.Def >= w.Decls.Count || w.Name(info.Def) != info.Name ||
+                w.Get(info.Def).Params.Count != info.Args.Count) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}

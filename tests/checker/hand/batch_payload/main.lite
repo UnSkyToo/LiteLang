@@ -1,0 +1,34 @@
+interface Sink<T> {
+    mut void Report(T item);
+}
+
+mutable type Total : Sink<string> {
+    mut int Sum;
+
+    pub mut void Report(string item) {
+        this.Sum += 1;
+    }
+}
+
+type Batch<T> {
+    List<T> Items;
+
+    void ReportTo<borrow S>(mut S sink, borrow fn(T) -> bool include)
+        where S : Sink<T>
+    {
+        foreach (let item in this.Items) {
+            if (include(item)) {
+                sink.Report(item);
+            }
+        }
+    }
+}
+
+int Main() {
+    let values: List<int> = [1, 20, 22];
+    let limit = 20;
+    let batch = Batch<int>(values);
+    var total = Total(0);
+    batch.ReportTo(mut total, [limit] (x) => x >= limit);
+    return total.Sum;
+}

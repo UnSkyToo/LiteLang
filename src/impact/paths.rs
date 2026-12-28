@@ -17,6 +17,7 @@ pub(super) fn collect(a: &Analysis, q: &Query, out: &mut Value) -> Result<usize,
     let refs = Query {
         kind: "references".into(),
         patch: None,
+        cursor: None,
         max_bytes: None,
         ..q.clone()
     };
@@ -102,17 +103,20 @@ pub(super) fn collect(a: &Analysis, q: &Query, out: &mut Value) -> Result<usize,
                 }
                 if selected_type || !methods.is_empty() {
                     relations.push(json!({"interface":query::symbol(a,interface),"implementation":query::symbol(a,ty),
+                        "contract":super::source::interface_name(clause),
                         "site":a.snapshot.location(clause.span),"methods":methods}));
                 }
             }
         }
     }
     let mut actual = vec![];
-    if !related.is_empty() {
+    if !related.is_empty() || matches!(s.kind.as_str(), "function" | "method") {
+        let members = super::source::members_at_calls(&a.snapshot);
         for (target, p) in &a.checked {
-            let facts = super::typed::ProgramFacts::new(&a.snapshot, target, p);
+            let facts = super::typed::ProgramFacts::new(&a.snapshot, target, p, &members);
             actual.extend(facts.calls_matching(|method, interface| {
-                interface.is_some_and(|contract| related.contains(&(method, contract)))
+                method == s.span
+                    || interface.is_some_and(|contract| related.contains(&(method, contract)))
             }));
         }
     }

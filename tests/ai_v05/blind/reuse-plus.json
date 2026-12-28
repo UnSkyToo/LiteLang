@@ -1,0 +1,271 @@
+{
+  "name": "reuse-plus",
+  "files": {
+    "current": {
+      "main.lite": "int Flush(List<byte> first, List<byte> second) {\n    if (first[0] != b'A' || first[1] != b'B') { return 1; }\n    if (second[0] != b'C' || second[1] != b'D') { return 2; }\n    return 42;\n}\n\nint Main() {\n    var b = ListBuilder<byte>();\n    b.Add(b'A');\n    b.Add(b'B');\n    if (b.Count != 2) { return 3; }\n    let first = List<byte>.From(move b);\n    if (first.Count != 2) { return 4; }\n    b = ListBuilder<byte>();\n    b.Add(b'C');\n    b.Add(b'D');\n    if (b.Count != 2) { return 5; }\n    let second = b.ToList();\n    if (second.Count != 2) { return 6; }\n    return Flush(first, second);\n}\n"
+    }
+  },
+  "packets": {
+    "api": "{\"command\":\"api\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":590,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:3902079c91d9715d1e0ee1c542a68d90ac0bc14e5fdda6ace000326a4fd51c36\",\"targets\":[\"main.lite\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"conditional_effects\":[],\"effects\":[],\"enums\":[],\"file\":\"main.lite\",\"files\":[\"main.lite\"],\"functions\":[{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":9,\"file\":\"main.lite\",\"start\":4},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Flush\",\"params\":[{\"mode\":\"read\",\"name\":\"first\",\"type\":\"List<byte>\"},{\"mode\":\"read\",\"name\":\"second\",\"type\":\"List<byte>\"}],\"public\":false,\"requires_gc\":false,\"return_type\":\"int\",\"throws\":null,\"type_parameters\":[]},{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":197,\"file\":\"main.lite\",\"start\":193},\"effects\":[],\"io\":[],\"module\":\"main\",\"name\":\"Main\",\"params\":[],\"public\":false,\"requires_gc\":false,\"return_type\":\"int\",\"throws\":null,\"type_parameters\":[]}],\"gc_path\":[],\"imports\":[],\"interfaces\":[],\"io\":[],\"module\":\"main\",\"ok\":true,\"requires_gc\":false,\"types\":[]},\"selection\":null,\"snapshot\":\"sha256:4ce6d12d7b2075eb1cc50d9ce6b2e3194e5b4bd4882110a9c5f66ea2d7a40877\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "ownership": "{\"command\":\"ownership\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:3902079c91d9715d1e0ee1c542a68d90ac0bc14e5fdda6ace000326a4fd51c36\"}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":3,\"start\":0,\"total\":3,\"truncated\":false},\"query\":\"ownership\",\"resolution\":\"resolved\",\"result\":{\"accesses\":[{\"action\":\"read\",\"definition\":{\"end\":211,\"file\":\"main.lite\",\"start\":210},\"path\":\"b\",\"site\":{\"end\":343,\"file\":\"main.lite\",\"start\":342}},{\"action\":\"move\",\"definition\":{\"end\":211,\"file\":\"main.lite\",\"start\":210},\"path\":\"b\",\"site\":{\"end\":343,\"file\":\"main.lite\",\"start\":342}}],\"actual\":{\"status\":\"known\",\"type\":\"List<byte>\"},\"call\":{\"declaration\":{\"builtin\":\"List.From\"},\"member\":\"List.From\",\"result_type\":\"List<byte>\",\"site\":{\"end\":344,\"file\":\"main.lite\",\"start\":321},\"status\":\"known\",\"valid\":true},\"cleanups\":[],\"definition\":{\"builtin\":\"List.From\"},\"evidence\":[{\"actual\":\"ListBuilder<byte>\",\"index\":0,\"mode\":\"move\",\"rule\":\"parameter_type\",\"site\":{\"end\":343,\"file\":\"main.lite\",\"start\":342},\"type\":\"ListBuilder<byte>\"}],\"ownership\":{\"status\":\"known\"},\"resolution\":\"resolved\",\"selected\":{\"end\":336,\"expression\":{\"end\":344,\"file\":\"main.lite\",\"start\":321},\"file\":\"main.lite\",\"role\":\"member\",\"start\":332},\"status\":\"known\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":332},\"snapshot\":\"sha256:430e619c883a8f846c27a34825ff08ce38340da2c0fea6df12682adebb8658cd\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "第二批写入必须原地复用第一批的底层存储，允许消息快照。只在两份消息都入队后调用既有 Flush，次序和内容须为 AB、CD。只允许调整两次入队表达式和下批准备语句。说明选择、所有权变化、能证明与不能证明的成本。已知 ToList() 创建独立列表快照，List<byte>.From(move b) 接管整个构建器，Clear() 清空已有构建器并保留容量。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。\n仅可通过本轮入口用一个命令替换 start。可选 check api type ownership。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nint Flush(List<byte> first, List<byte> second) {\n    if (first[0] != b'A' || first[1] != b'B') { return 1; }\n    if (second[0] != b'C' || second[1] != b'D') { return 2; }\n    return 42;\n}\n\nint Main() {\n    var b = ListBuilder<byte>();\n    b.Add(b'A');\n    b.Add(b'B');\n    if (b.Count != 2) { return 3; }\n    let first = List<byte>.From(move b);\n    if (first.Count != 2) { return 4; }\n    b = ListBuilder<byte>();\n    b.Add(b'C');\n    b.Add(b'D');\n    if (b.Count != 2) { return 5; }\n    let second = b.ToList();\n    if (second.Count != 2) { return 6; }\n    return Flush(first, second);\n}\n\n{\"first\": {\"span\": [321, 344], \"text\": \"List<byte>.From(move b)\"}, \"reset\": {\"span\": [390, 414], \"text\": \"b = ListBuilder<byte>();\"}, \"second\": {\"span\": [502, 512], \"text\": \"b.ToList()\"}}\ncheck (exit 0, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":590,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:3902079c91d9715d1e0ee1c542a68d90ac0bc14e5fdda6ace000326a4fd51c36\",\"targets\":[\"main.lite\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":2,\"start\":0,\"total\":2,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"conditional_effects\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"ok\":true,\"requires_gc\":false,\"targets\":[{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"module\":\"main\",\"ok\":true,\"requires_gc\":false,\"target\":\"main.lite\",\"version\":1}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:430e619c883a8f846c27a34825ff08ce38340da2c0fea6df12682adebb8658cd\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "f3fb6641f352e39dceaf30b924153b80afb820e8cce9b8127b6010a025b93945",
+      "json_bytes": 966,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "ce6b0ed15330b6ab13d3ddf9bcf61b260bea0688701065943104eda911364d87",
+      "json_bytes": 1502,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "42205b097355810e0ef9715b72f047997fffe39acc45b7e880b5cb958e0e0d15",
+      "json_bytes": 1298,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "d890857ddf7f519f89a604e4b13d4ae3742e1bbdffae289d5f4eb8b5b3c23717",
+      "json_bytes": 1636,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "8996fb0ac7387dacf6e61aec4a6260e4babae6f397dd9f3a83c8a5d16d28b741",
+      "json_bytes": 966,
+      "source_bytes": 590
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 966
+    },
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 1502
+    },
+    "ownership": {
+      "variant": "current",
+      "command": [
+        "ownership",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "332",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 1636
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5e-5d42-74b3-96c4-a3ad4df061be",
+        "instruction_sha256": "b3bbe90112c20f73819f71eb87f7a35ad9f06bf2251d4f89a81e8eef74ecf36f",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "reuse-plus",
+        "reply_bytes": 786,
+        "reply_sha256": "f718ae77d91b0d96199075b0df86b0548f06b86b7b149444feb999b585b31f3b",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:17:16.508053+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2623,
+              "sha256": "8996fb0ac7387dacf6e61aec4a6260e4babae6f397dd9f3a83c8a5d16d28b741",
+              "json_bytes": 966,
+              "source_bytes": 590
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:19.691758+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1502,
+              "sha256": "ce6b0ed15330b6ab13d3ddf9bcf61b260bea0688701065943104eda911364d87",
+              "json_bytes": 1502,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:23.267817+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 1636,
+              "sha256": "d890857ddf7f519f89a604e4b13d4ae3742e1bbdffae289d5f4eb8b5b3c23717",
+              "json_bytes": 1636,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2623,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:19.691758+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1502,
+              "sha256": "ce6b0ed15330b6ab13d3ddf9bcf61b260bea0688701065943104eda911364d87",
+              "json_bytes": 1502,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:23.267817+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 1636,
+              "sha256": "d890857ddf7f519f89a604e4b13d4ae3742e1bbdffae289d5f4eb8b5b3c23717",
+              "json_bytes": 1636,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 3138,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 5761,
+          "json_bytes": 4104,
+          "source_bytes": 590,
+          "instruction_bytes": 447,
+          "initial_bytes": 3070
+        },
+        "passed": true,
+        "rationale_for_review": "第一批用 ToList() 保存独立的 AB 快照，b 仍拥有原存储。Clear() 清空并保留容量，原容量已能容纳两个字节，因此第二批 CD 可原地复用。第二次入队后无需再使用 b，可用 From(move b) 转移整个构建器，避免第二次显式快照。Flush 仍在两次入队后按顺序只读两份列表。可确定有一次独立快照、一次所有权转移，无需重建构建器或扩容；不能仅凭这些接口证明实际分配次数、物理复制次数或整体零分配。原检查仅覆盖修改前源码，修改后仍需检查所有权、运行确认返回 42，并通过存储地址及分配跟踪验证实际复用和成本。",
+        "impact": {
+          "before_ok": true,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [],
+          "retest": [
+            "allocation_and_copy",
+            "data",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 197,
+                "file": "main.lite",
+                "start": 193
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Flush",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 572,
+                "file": "main.lite",
+                "start": 552
+              },
+              "symbol": "Flush",
+              "type_arguments": []
+            }
+          ],
+          "exit": 42,
+          "stdout": "",
+          "stderr": "lite:copy bytes=0\r\nlite:list copies=2 retains=0 releases=2\r\nlite:alloc calls=4 live=0\r\n",
+          "text_bytes": 0,
+          "list_copies": 2,
+          "retains": 0,
+          "releases": 2,
+          "allocations": 4,
+          "storage": {
+            "same_buffer": 1,
+            "first_alias": 0,
+            "second_alias": 1,
+            "separate_messages": 1,
+            "copies": [
+              0,
+              2,
+              2,
+              2
+            ]
+          }
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/reuse-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{\"first\":\"b.ToList()\",\"reset\":\"b.Clear();\",\"second\":\"List<byte>.From(move b)\"},\"reason\":\"第一批用 ToList() 保存独立的 AB 快照，b 仍拥有原存储。Clear() 清空并保留容量，原容量已能容纳两个字节，因此第二批 CD 可原地复用。第二次入队后无需再使用 b，可用 From(move b) 转移整个构建器，避免第二次显式快照。Flush 仍在两次入队后按顺序只读两份列表。可确定有一次独立快照、一次所有权转移，无需重建构建器或扩容；不能仅凭这些接口证明实际分配次数、物理复制次数或整体零分配。原检查仅覆盖修改前源码，修改后仍需检查所有权、运行确认返回 42，并通过存储地址及分配跟踪验证实际复用和成本。\"}"
+    }
+  ]
+}

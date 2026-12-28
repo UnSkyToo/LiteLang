@@ -1,0 +1,281 @@
+// Empty slots are pending. An external caller may supply an unknown
+// callback. A function retained only for linking has no caller to supply one.
+int InstSlot(mut InstGraph g) {
+    let row = g.Uses.Count;
+    g.Uses.Add(List<int>());
+    g.Targets.Add(List<InstTarget>());
+    return row;
+}
+
+void InstOffer(mut InstGraph g, int slot, InstTarget value) {
+    if (slot < 0 || g.Exhausted) { return; }
+    let fact = InstFact(slot, value);
+    if (!g.Seen.Add(fact)) { return; }
+    if (g.Facts.Count >= 262144) { g.Exhausted = true; return; }
+    g.Facts.Add(fact);
+    let old = g.Targets[slot];
+    g.Targets[slot] = [..old, value];
+}
+
+void InstForward(mut InstGraph g, int source, int dest) {
+    if (dest < 0 || source == dest) { return; }
+    if (source < 0) { InstOffer(mut g, dest, InstTarget.Invalid); return; }
+    let prior = g.Uses[source];
+    foreach (let slot in prior) { if (slot == dest) { return; } }
+    g.Uses[source] = [..prior, dest];
+    // The source may already have been processed when a new indirect
+    // target installs a return edge.
+    let known = g.Targets[source];
+    foreach (let value in known) { InstOffer(mut g, dest, value); }
+}
+
+int InstJoin(mut InstGraph g, int left, int right) {
+    if (left < 0 || left == right) { return right; }
+    if (right < 0) { return left; }
+    let result = InstSlot(mut g);
+    InstForward(mut g, left, result);
+    InstForward(mut g, right, result);
+    return result;
+}
+
+int InstEnter(mut World w, mut InstGraph g, int row, int parent, List<InstPort> inputs, Site at, bool execute) {
+    if (row < g.First || row >= w.Instances.Count) { return -1; }
+    var context = 0;
+    foreach (let item in inputs) {
+        let key = InstContext(context, item);
+        let next = g.Contexts.Count + 1;
+        if (g.Contexts.TryAdd(key, next)) { context = next; }
+        else { context = g.Contexts[key]; }
+    }
+    let key = InstFrameKey(row, context);
+    if (let cached = g.Frames.TryGet(key)) { return cached; }
+
+    // Fold a callback-producing recursive cycle into its ancestor, adding
+    // the new inputs to its join slots. Ordinary recursion hits the key above.
+    if (context != 0 && g.ByInstance.ContainsKey(row)) {
+        var ancestor = parent;
+        while (ancestor >= 0) {
+            let old = g.Queue[ancestor];
+            if (old.Instance == row && old.Inputs.Count == inputs.Count) {
+                var i = 0;
+                while (i < inputs.Count && inputs[i].Def == old.Inputs[i].Def) { i += 1; }
+                if (i == inputs.Count) {
+                    i = 0;
+                    while (i < inputs.Count) {
+                        InstForward(mut g, inputs[i].Slot, old.Inputs[i].Slot);
+                        i += 1;
+                    }
+                    g.Frames.Add(key, ancestor);
+                    return ancestor;
+                }
+            }
+            ancestor = old.Parent;
+        }
+    }
+    if (g.Queue.Count >= 16384) {
+        let origin = w.Bodies[w.Instances[row].Body].At;
+        w.Error(at, "E1003", "callback_context_limit", origin);
+        return -1;
+    }
+    let signature = g.Signatures[row - g.First];
+    var result = -1;
+    if (w.Types.Get(signature.Result).Name == "fn") { result = InstSlot(mut g); }
+    var ports = ListBuilder<InstPort>();
+    var outputs = ListBuilder<InstPort>();
+    let body = w.Instances[row].Body;
+    foreach (let input in inputs) {
+        let slot = InstSlot(mut g);
+        InstForward(mut g, input.Slot, slot);
+        ports.Add(InstPort(input.Def, slot));
+        if (execute && w.Bodies[body].Def < 0 && BodyCaptureMode(w, body, input.Def) == "mut") {
+            outputs.Add(input);
+        }
+    }
+    let frame = g.Queue.Count;
+    g.Frames.Add(key, frame);
+    g.Queue.Add(InstFrame(row, parent, List<InstPort>.From(move ports), List<InstPort>.From(move outputs),
+                          result, !execute));
+    g.Effects.Add(Effect(row, List<string>(), false, false, List<Site>()));
+    let existing = g.ByInstance.TryGet(row) ?? List<int>();
+    g.ByInstance.Upsert(row, [..existing, frame]);
+    return frame;
+}
+
+void InstInvoke(mut World w, mut InstGraph g, InstCall call, InstValue target, string kind) {
+    let row = target.Instance;
+    if (row < g.First || row >= w.Instances.Count) {
+        if (kind == "indirect") {
+            g.Unresolved(call.Caller, call.At);
+            InstEdge(mut w, mut g, call.Caller, -1, call.At, kind);
+        } else {
+            g.Block(call.Caller);
+        }
+        if (kind == "indirect") { InstOffer(mut g, call.Result, InstTarget.External); }
+        else { InstOffer(mut g, call.Result, InstTarget.Invalid); }
+        return;
+    }
+    let signature = g.Signatures[row - g.First];
+    var inputs = ListBuilder<InstPort>();
+    foreach (let source in target.Captures) { inputs.Add(source); }
+    foreach (let arg in call.Args) {
+        if (signature.Inputs.IsValidIndex(arg.Def)) {
+            let formal = signature.Inputs[arg.Def];
+            inputs.Add(InstPort(formal.Def, arg.Slot));
+        }
+    }
+    let frame = InstEnter(mut w, mut g, row, call.Caller, List<InstPort>.From(move inputs), call.At, true);
+    if (frame < 0) { g.Block(call.Caller); return; }
+    InstEdge(mut w, mut g, call.Caller, row, call.At, kind);
+    g.Links.Add(InstLink(call.Caller, frame, call.At, false));
+    let result = g.Queue[frame].Result;
+    InstForward(mut g, result, call.Result);
+}
+
+int InstTake(mut World w, mut InstGraph g, int caller, Site at, InstValue target) {
+    let slot = InstSlot(mut g);
+    if (target.Instance < 0) {
+        g.Block(caller);
+        InstOffer(mut g, slot, InstTarget.Invalid);
+        return slot;
+    }
+    let value = g.Values.Count;
+    g.Values.Add(target);
+    g.Addresses.Add(InstAddress(caller, value, at));
+    InstEdge(mut w, mut g, caller, target.Instance, at, "address");
+    InstOffer(mut g, slot, InstTarget.Address(value));
+    return slot;
+}
+
+// Invocation.Result is insufficient: the calling convention also requires
+// exact input types, modes and throws, after generic substitution.
+bool InstMatches(World w, Ty signature, InstSignature target) {
+    let expected = w.Types.Get(signature);
+    let count = target.Inputs.Count;
+    if (expected.Name != "fn" || expected.Modes.Count != count || expected.Args.Count != count + 2 ||
+        expected.Args[count] != target.Result || expected.Args[count + 1] != target.Throws) { return false; }
+    var i = 0;
+    foreach (let input in target.Inputs) {
+        if (expected.Modes[i] != input.Mode || expected.Args[i] != input.Type) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+void InstIndirect(mut World w, mut InstGraph g, InstCall call, InstTarget source) {
+    match (source) {
+        InstTarget.Unbound => {
+            // Keep the parameter symbolic through forwarding and returns.
+            InstOffer(mut g, call.Result, InstTarget.Unbound);
+            return;
+        }
+        InstTarget.External => {
+            InstInvoke(mut w, mut g, call, InstValue(-1, List<InstPort>()), "indirect");
+            return;
+        }
+        InstTarget.Address(id) => {
+            let target = g.Values[id];
+            let signature = g.Signatures[target.Instance - g.First];
+            if (InstMatches(w, call.Signature, signature)) {
+                InstInvoke(mut w, mut g, call, target, "indirect");
+                return;
+            }
+        }
+        InstTarget.Invalid => {}
+    }
+    // A failed binding is not an external unknown and must not introduce
+    // a secondary E0501 or an execution edge to an incompatible function.
+    g.Block(call.Caller);
+    g.Rejected.Add(call.At);
+    InstOffer(mut g, call.Result, InstTarget.Invalid);
+}
+
+void InstRejectBindings(mut World w, SetBuilder<Site> rejected) {
+    if (rejected.Count == 0) { return; }
+    // Call is shared across all instantiations. A valid alternative or a
+    // different target can retain its own edge even on a damaged project.
+    var retained = SetBuilder<Site>();
+    foreach (let edge in w.Edges) {
+        if (edge.Kind == "indirect" && rejected.Contains(edge.At)) { retained.Add(edge.At); }
+    }
+    foreach (let at in rejected) {
+        if (retained.Contains(at)) { continue; }
+        if (let call = w.Calls.TryGet(at)) { w.Calls.Upsert(at, call with { Valid = false }); }
+        if (let expr = w.Expressions.TryGet(at)) {
+            if (expr.Status == "known") { w.Expressions.Upsert(at, expr with { Status = "blocked" }); }
+        }
+    }
+}
+
+void InstSolve(mut World w, mut InstGraph g) {
+    var frame = 0;
+    var fact = 0;
+    var address = 0;
+    var processed = ListBuilder<int>();
+    while (!g.Exhausted) {
+        while (frame < g.Queue.Count) {
+            InstScan(mut w, mut g, frame);
+            frame += 1;
+        }
+        while (fact < g.Facts.Count) {
+            let item = g.Facts[fact];
+            let uses = g.Uses[item.Slot];
+            foreach (let dest in uses) { InstOffer(mut g, dest, item.Value); }
+            fact += 1;
+        }
+        var index = 0;
+        while (index < g.Calls.Count) {
+            let call = g.Calls[index];
+            if (index == processed.Count) { processed.Add(0); }
+            let values = g.Targets[call.Slot];
+            var i = processed[index];
+            while (i < values.Count) {
+                InstIndirect(mut w, mut g, call, values[i]);
+                i += 1;
+            }
+            processed[index] = i;
+            index += 1;
+        }
+        if (frame < g.Queue.Count || fact < g.Facts.Count) { continue; }
+        // Code retained only by taking an address still needs all its link
+        // dependencies. Do not invent an unknown caller for a known call.
+        while (address < g.Addresses.Count && frame == g.Queue.Count) {
+            let dependency = g.Addresses[address];
+            address += 1;
+            let value = g.Values[dependency.Value];
+            if (!g.ByInstance.ContainsKey(value.Instance)) {
+                let added = InstEnter(mut w, mut g, value.Instance, dependency.Caller,
+                                      value.Captures, dependency.At, false);
+                if (added < 0) { g.Block(dependency.Caller); }
+            }
+        }
+        if (frame == g.Queue.Count) { break; }
+    }
+    if (g.Exhausted) {
+        let at = w.Bodies[w.Instances[g.First].Body].At;
+        w.Error(at, "E1003", "callback_flow_limit", Absent());
+    }
+    var i = 0;
+    while (i < g.Calls.Count) {
+        let call = g.Calls[i];
+        if (g.Targets[call.Slot].Count == 0) {
+            g.Unresolved(call.Caller, call.At);
+            InstEdge(mut w, mut g, call.Caller, -1, call.At, "indirect");
+        }
+        i += 1;
+    }
+    i = 0;
+    // Keep every source edge in World. Only the first address for a given
+    // caller and concrete target is needed to propagate link dependencies.
+    var linked = SetBuilder<InstFrameKey>();
+    while (i < g.Addresses.Count) {
+        let edge = g.Addresses[i];
+        i += 1;
+        let row = g.Values[edge.Value].Instance;
+        if (!linked.Add(InstFrameKey(row, edge.Caller))) { continue; }
+        if (let frames = g.ByInstance.TryGet(row)) {
+            foreach (let target in frames) {
+                g.Links.Add(InstLink(edge.Caller, target, edge.At, true));
+            }
+        }
+    }
+}

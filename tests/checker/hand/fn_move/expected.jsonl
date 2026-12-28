@@ -1,0 +1,3 @@
+{"event":"Call","file":"main.lite","start":104,"end":113,"valid":true,"result_type":"int"}
+{"event":"Access","file":"main.lite","start":111,"end":112,"mode":"move"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

@@ -1,0 +1,4 @@
+{"event":"Call","file":"main.lite","start":153,"end":174,"declaration":{"file":"main.lite","start":37,"end":44,"kind":"function"},"result_type":"int","valid":true,"type_arguments":["int"]}
+{"event":"Expression","file":"main.lite","start":161,"end":165,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":167,"end":169,"type":"List<int>"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

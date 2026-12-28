@@ -1,0 +1,286 @@
+import syntax.ast;
+
+FlowPlace FlowNone() {
+    return FlowPlace(-1, Absent(), "", List<int>(), Absent(), false, false);
+}
+
+bool FlowShared(World w, Ty t) {
+    let name = w.Types.Get(t).Name;
+    return name == "Shared" || name == "Shared?";
+}
+
+bool FlowIsView(World w, Ty t) {
+    let name = w.Types.Get(t).Name;
+    return name == "ListView" || name == "StringView";
+}
+
+FlowView FlowNoView() { return FlowView(-1, Absent()); }
+
+// An outer name that lacks a valid capture already has a header or
+// missing-capture diagnostic. Only operations requiring that authorization
+// are blocked. Other bindings in the same lambda remain checkable.
+string FlowCaptureMode(World w, FlowGraph g, int def) {
+    if (g.Function >= 0 || def < 0) { return ""; }
+    let origin = w.Location(def);
+    if (origin.File != g.File || origin.Start >= w.Bodies[g.Body].At.Start) { return ""; }
+    return g.CaptureModes.TryGet(def) ?? "invalid";
+}
+
+// A projected place is identified by declaration rows, never by the
+// diagnostic spelling. Built-in properties such as Count produce values,
+// but observing them still reads the storage of their receiver.
+FlowPlace FlowPath(World w, FlowGraph g, ast.Node node) {
+    let file = g.File;
+    if (node.Kind == "Name") {
+        let site = BodyIdentifier(g.Tree, file, node);
+        if (node.Data == "this" && w.Kind(g.Function) == "method") {
+            var denied = Absent();
+            if (w.Get(g.Function).Mode != "mut") { denied = w.Location(g.Function); }
+            return FlowPlace(g.Function, site, "this", List<int>(), denied, true, false);
+        }
+        let def = w.Lookup(site);
+        if (let local = w.Locals.TryGet(def)) {
+            var denied = Absent();
+            if (!local.Writable) { denied = w.Location(def); }
+            if (FlowCaptureMode(w, g, def) == "read") { denied = w.Location(def); }
+            return FlowPlace(def, site, node.Data, List<int>(), denied, true, false);
+        }
+        return FlowNone();
+    }
+    if (node.Kind != "Member" && node.Kind != "OptionalMember") { return FlowNone(); }
+    let base = Part(g.Tree, node, "target");
+    let root = FlowPath(w, g, base);
+    if (root.Def < 0) { return root; }
+    let name = Part(g.Tree, node, "name");
+    let at = BodyIdentifier(g.Tree, file, name);
+    let ty = w.TypeOf(At(file, base));
+    let info = w.Types.Get(ty);
+    var field = w.Member(info.Def, name.Data);
+    if (let binding = w.Bindings.TryGet(at)) { field = binding.Def; }
+    let throughShared = root.ThroughShared || FlowShared(w, ty);
+    if (w.Kind(field) != "field") {
+        return root with { Stable = false, ThroughShared = throughShared, ReadOnly = at };
+    }
+    var denied = root.ReadOnly;
+    if (denied.File < 0 && !w.Get(field).Mutable) { denied = w.Location(field); }
+    let path = root.Path + "." + name.Data;
+    return FlowPlace(root.Def, root.Root, path, [..root.Fields, field], denied,
+                     root.Stable && node.Kind == "Member", throughShared);
+}
+
+bool FlowOverlap(FlowPlace a, FlowPlace b) {
+    if (a.ThroughShared && b.ThroughShared) { return true; }
+    if (a.Def != b.Def) { return false; }
+    var i = 0;
+    while (i < a.Fields.Count && i < b.Fields.Count) {
+        if (a.Fields[i] != b.Fields[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool FlowLoan(string action) {
+    return action == "borrow" || action == "borrow_mut" || action == "reserve";
+}
+
+bool FlowAccess(mut FlowGraph g, FlowPlace place, Site at, string action) {
+    if (place.Def < 0) { return false; }
+    let reading = action == "read" || action == "borrow";
+    var earlier = Absent();
+    var i = g.Stack.Count;
+    while (i > 0) {
+        i -= 1;
+        let prior = g.Stack[i];
+        if (!FlowLoan(prior.Kind)) { continue; }
+        if (reading && prior.Kind != "borrow_mut") { continue; }
+        if (FlowOverlap(place, prior.Place)) {
+            earlier = prior.Origin;
+            g.Op(at, -1, "conflict", place.Path, earlier);
+            if (action == "move") {
+                g.Op(at, place.Def, "denied_move", place.Path, earlier);
+                return false;
+            }
+            break;
+        }
+    }
+    g.Op(at, place.Def, action, place.Path, earlier);
+    if (FlowLoan(action)) { g.Stack.Add(FlowDuty(action, at, place)); }
+    return earlier.File < 0;
+}
+
+// Reservation permits transient reads. At activation those reads must
+// already have ended. A read capture, for example, survives until return.
+bool FlowActivate(mut FlowGraph g, int slot) {
+    let pending = g.Stack[slot];
+    var i = slot + 1;
+    while (i < g.Stack.Count) {
+        let later = g.Stack[i];
+        if (later.Kind == "borrow" && FlowOverlap(pending.Place, later.Place)) {
+            g.Op(later.Origin, -1, "conflict", later.Place.Path, pending.Origin);
+            return false;
+        }
+        i += 1;
+    }
+    g.Op(pending.Origin, pending.Place.Def, "activate", pending.Place.Path, pending.Origin);
+    g.Stack.Set(slot, pending with { Kind = "borrow_mut" });
+    return true;
+}
+
+void FlowWritable(mut World w, FlowGraph g, FlowPlace place, Site at, bool receiver, bool assign) {
+    let mode = FlowCaptureMode(w, g, place.Def);
+    if (mode == "invalid") { return; }
+    if (mode == "read") {
+        let binding = w.Location(place.Def);
+        w.Error(place.Root, "E0202", "readonly_access", binding);
+        return;
+    }
+    if (place.Def < 0 || !place.Stable || (place.ThroughShared && !assign)) {
+        w.Error(at, "E0206", "writable_place_required", place.ReadOnly);
+        return;
+    }
+    let def = place.Def;
+    let origin = w.Location(def);
+    if (place.ReadOnly.File >= 0) {
+        var code = "E0201";
+        if (receiver) { code = "E0202"; }
+        w.Error(at, code, "readonly_access", place.ReadOnly);
+    } else if (assign && place.Fields.Count == 0 && (w.Kind(def) == "parameter" || def == g.Function)) {
+        w.Error(at, "E0201", "replace_borrowed_binding", origin);
+    }
+}
+
+bool FlowOwns(World w, FlowGraph g, FlowPlace place) {
+    if (place.Fields.Count != 0 || !place.Stable || place.Def == g.Function) { return false; }
+    if (let local = w.Locals.TryGet(place.Def)) {
+        if (g.Function < 0 && w.Location(place.Def).Start < w.Bodies[g.Body].At.Start) { return false; }
+        return local.Owned && Unique(w, local.Type);
+    }
+    return false;
+}
+
+bool FlowMove(mut World w, mut FlowGraph g, ast.Node source) {
+    let at = At(g.File, source);
+    let place = FlowPath(w, g, source);
+    if (FlowOwns(w, g, place)) {
+        return FlowAccess(mut g, place, at, "move");
+    }
+    let origin = w.Location(place.Def);
+    // Even a writable capture is a loan. Keep the attempted move as
+    // evidence but never empty the slot or hand it to a callee.
+    let mode = FlowCaptureMode(w, g, place.Def);
+    if (mode != "") {
+        if (mode != "invalid") { w.Error(place.Root, "E0203", "invalid_move", origin); }
+        g.Op(at, place.Def, "denied_move", place.Path, origin);
+        return false;
+    }
+    var reason = "move_requires_owned_binding";
+    if (source.Kind == "Member") { reason = "partial_move"; }
+    if (place.Def >= 0 || Known(w.TypeOf(at))) { w.Error(at, "E0203", reason, origin); }
+    FlowExpr(mut w, mut g, source);
+    return false;
+}
+
+void FlowCopyCheck(mut World w, FlowGraph g, ast.Node value) {
+    let at = At(g.File, value);
+    let ty = w.TypeOf(at);
+    let info = w.Types.Get(ty);
+    if (value.Kind != "Name" && value.Kind != "Member") { return; }
+    let place = FlowPath(w, g, value);
+    if (FlowCaptureMode(w, g, place.Def) == "invalid") { return; }
+    let origin = w.Location(place.Def);
+    if (Unique(w, ty)) {
+        w.Error(at, "E0203", "implicit_unique_copy", origin);
+    } else if (info.Name == "fn" && info.Mode != "plain") {
+        w.Error(at, "E1703", "borrowed_callback_escape", origin);
+    } else if (info.Def >= 0 && w.Get(info.Def).Borrowed) {
+        w.Error(at, "E1503", "borrowed_parameter_escape", origin);
+    }
+}
+
+// Sources are numbered by lexical stack depth. Every ordinary local has
+// a marker, even when it does not need a destructor. Aliases retain the
+// depth of the owner, so a block can yield a view of an outer let.
+FlowView FlowSource(mut World w, FlowGraph g, ast.Node base, FlowView derived, Site at) {
+    let ty = w.TypeOf(At(g.File, base));
+    if (FlowIsView(w, ty)) { return derived; }
+    if (base.Kind == "String") { return FlowView(0, At(g.File, base)); }
+    let place = FlowPath(w, g, base);
+    let origin = w.Location(place.Def);
+    if (base.Kind == "Name" && place.Def >= 0) {
+        if (let local = w.Locals.TryGet(place.Def)) {
+            if (!local.Writable && !local.Owned && w.Kind(place.Def) == "parameter") {
+                return FlowView(0, origin);
+            }
+            if (!local.Writable && w.Kind(place.Def) == "local") {
+                if (let view = g.Sources.TryGet(place.Def)) { return view; }
+                if (g.Function < 0 && origin.Start < w.Bodies[g.Body].At.Start) {
+                    return FlowView(0, origin);
+                }
+            }
+        }
+    }
+    if (Known(ty)) {
+        var cause = origin;
+        if (cause.File < 0) { cause = At(g.File, base); }
+        w.Error(at, "E0901", "unstable_view_source", cause);
+    }
+    return FlowNoView();
+}
+
+bool FlowResource(World w, Ty t) {
+    let info = w.Types.Get(t);
+    let name = info.Name;
+    if (info.Def >= 0) { return !w.Get(info.Def).Borrowed; }
+    return name == "string" || name == "Shared" || name == "Shared?" ||
+           name == "List" || name == "Dictionary" || name == "Set" ||
+           name == "Option" || name == "InsertResult" || name == "KeyValuePair" || Unique(w, t);
+}
+
+void FlowLocal(World w, mut FlowGraph g, ast.Node name, bool owned, FlowView source) {
+    if (name.Kind != "Name" || name.Data == "_") { return; }
+    let at = At(g.File, name);
+    let def = w.Lookup(at);
+    if (def < 0) { return; }
+    let place = FlowPath(w, g, name);
+    var kind = "local";
+    if (let local = w.Locals.TryGet(def)) {
+        if (owned && FlowResource(w, local.Type)) { kind = "owner"; }
+        if (Unique(w, local.Type)) { g.Op(at, def, "init", place.Path, Absent()); }
+    }
+    g.Stack.Add(FlowDuty(kind, at, place));
+    if (source.Depth >= 0) { g.Sources.Upsert(def, source); }
+    else { g.Sources.Upsert(def, FlowView(g.Stack.Count, at)); }
+}
+
+// Project the edge without popping lexical state. A sibling branch may
+// continue preparing the very same call after an argument's failure edge.
+void FlowUnwind(mut FlowGraph g, int depth, Site at, string exit) {
+    var i = g.Stack.Count;
+    while (i > depth) {
+        i -= 1;
+        let duty = g.Stack[i];
+        let place = duty.Place;
+        if (FlowLoan(duty.Kind)) {
+            if (duty.Kind == "reserve") {
+                g.Op(duty.Origin, place.Def, "cancel", place.Path, at);
+            } else {
+                g.Op(at, place.Def, "release", place.Path, duty.Origin);
+            }
+            g.Clean(at, -1, duty.Origin, exit, "release");
+        } else if (duty.Kind == "owner") {
+            g.Clean(at, place.Def, duty.Origin, exit, "drop");
+            g.Op(at, place.Def, "forget", "", duty.Origin);
+        } else if (duty.Kind == "temp" || duty.Kind == "pending") {
+            g.Clean(at, -1, duty.Origin, exit, "drop");
+        }
+    }
+}
+
+void FlowPop(mut FlowGraph g, int depth) {
+    while (g.Stack.Count > depth) { g.Stack.RemoveLast(); }
+}
+
+void FlowFinish(mut FlowGraph g, int depth, Site at) {
+    FlowUnwind(mut g, depth, at, "scope");
+    FlowPop(mut g, depth);
+}

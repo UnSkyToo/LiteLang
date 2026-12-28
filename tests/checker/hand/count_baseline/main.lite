@@ -1,0 +1,13 @@
+int Count(ListView<int> items, int limit) {
+    var count = 0;
+    foreach (let item in items) {
+        if (item >= limit) { count += 1; }
+    }
+    return count;
+}
+
+int Main() {
+    let values = [10, 20, 22];
+    let limit = 20;
+    return Count(values[..], limit);
+}

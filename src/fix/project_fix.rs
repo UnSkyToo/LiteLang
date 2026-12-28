@@ -42,6 +42,19 @@ fn coverage(a: &Analysis) -> Result<(), String> {
     {
         return Err("源码编码或模块依赖不完整，拒绝自动修复".into());
     }
+    for target in &a.snapshot.selected {
+        // An independent, fully reported source error can remain. A missing
+        // check or an unexplained partial target can never authorize a write.
+        if !a.target_diagnostics.get(target).is_some_and(|errors| {
+            if errors.is_empty() {
+                a.checked.contains_key(target) && !a.partial.contains_key(target)
+            } else {
+                a.partial.contains_key(target) && !a.checked.contains_key(target)
+            }
+        }) {
+            return Err(format!("无法核对目标 {target} 的完整检查结果"));
+        }
+    }
     Ok(())
 }
 

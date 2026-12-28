@@ -1,0 +1,270 @@
+import syntax.ast;
+
+// Evaluate the callee first. A signature describes the selected operation,
+// even when a bad argument makes the invocation ineligible for execution.
+type CallArg { ast.Node Value; string Mode; Site At; }
+type CallContext {
+    int Body;
+    Site At;
+    Site Target;
+    List<CallArg> Values;
+    int Before;
+    bool Optional;
+}
+type CallSignature {
+    int Def;
+    string Builtin;
+    Ty Receiver;
+    string Mode;
+    List<Ty> OwnerArgs;
+    List<Ty> Args;
+    List<ParamInfo> Inputs;
+    Ty Result;
+    Ty Throws;
+    List<int> Contracts;
+    bool Permitted;
+}
+
+ValueInfo CallValue(Ty t) { return ValueInfo(t, -1, false, true); }
+
+CallSignature CallEmpty(int def) {
+    return CallSignature(def, "", Unknown(), "read", List<Ty>(), List<Ty>(),
+                         List<ParamInfo>(), Unknown(), Unknown(), List<int>(), false);
+}
+
+// A Name can include parentheses, comments and type arguments. Lookup and
+// binding keys use only the original token, like the name phase.
+Site CallWord(World w, int file, ast.Node node) {
+    let at = At(file, node);
+    if (at.End - at.Start == node.Data.ByteLength && node.Kind == "Name") { return at; }
+    let text = w.Project.Files[file].Text;
+    var i = at.Start;
+    var result = at;
+    while (i < at.End && i < text.ByteLength) {
+        let b = text.ByteAt(i);
+        if (b == b'<') { break; }
+        if (b == b'/' && i + 1 < at.End && text.ByteAt(i + 1) == b'/') {
+            while (i < at.End && text.ByteAt(i) != b'\r' && text.ByteAt(i) != b'\n') { i += 1; }
+        } else if (CallLetter(b)) {
+            let start = i;
+            i += 1;
+            while (i < at.End) {
+                let ch = text.ByteAt(i);
+                if (!CallLetter(ch) && (ch < b'0' || ch > b'9')) { break; }
+                i += 1;
+            }
+            result = Site(file, start, i);
+            if (node.Kind == "Name") { break; }
+        } else { i += 1; }
+    }
+    return result;
+}
+
+bool CallLetter(byte b) {
+    return b == b'_' || (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z');
+}
+
+ast.Node CallLeaf(ast.Tree tree, ast.Node node) {
+    if (node.Kind == "Member" || node.Kind == "OptionalMember") { return Part(tree, node, "name"); }
+    return node;
+}
+
+void CallBind(mut World w, Site at, int def, string builtin, List<int> contracts, string reason) {
+    if (!w.Probing) { w.Bindings.Upsert(at, Binding(def, builtin, contracts, reason)); }
+}
+
+void CallBlocked(mut World w, Site at, string reason) {
+    CallBind(mut w, at, -1, "", List<int>(), reason);
+}
+
+void CallRejectTypes(mut World w, Site at, ast.Node name) {
+    if (name.Children.Count != 0) { w.Error(at, "E1001", "unexpected_type_arguments", Absent()); }
+}
+
+ValueInfo CheckCall(mut World w, int body, ast.Node expr, Ty expected) {
+    if (body < 0 || body >= w.Bodies.Count) { return CallValue(Unknown()); }
+    let file = w.Bodies[body].At.File;
+    if (!w.Project.Files.IsValidIndex(file)) { return CallValue(Unknown()); }
+    let tree = w.Project.Files[file].Tree;
+    if (expr.Kind == "List" || expr.Kind == "Collection") {
+        return CallCollection(mut w, body, expr, expected);
+    }
+    if (expr.Kind == "Index" || expr.Kind == "Slice") {
+        return CallIndex(mut w, body, expr);
+    }
+    if (expr.Kind == "With") { return CallWith(mut w, body, expr); }
+    if (expr.Kind == "Member" || expr.Kind == "OptionalMember") {
+        return CallProperty(mut w, body, expr);
+    }
+    let at = At(file, expr);
+    if (expr.Kind != "Call" && expr.Kind != "Shared") {
+        w.Error(at, "E0108", "invalid_call_expression", Absent());
+        return CallValue(Unknown());
+    }
+    var target = Part(tree, expr, "target");
+    if (expr.Kind == "Shared") { target = Part(tree, expr, "type"); }
+    let leaf = CallLeaf(tree, target);
+    var token = At(file, leaf);
+    if (leaf.Kind == "Name" || leaf.Kind == "Type") { token = CallWord(w, file, leaf); }
+    var args = ListBuilder<CallArg>();
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "arg") { continue; }
+        let arg = Child(tree, edge.Child);
+        args.Add(CallArg(Part(tree, arg, "value"), arg.Data, At(file, arg)));
+    }
+    let ctx = CallContext(body, at, token, List<CallArg>.From(move args), w.Errors.Count,
+                          target.Kind == "OptionalMember");
+    let signature = CallSelect(mut w, ctx, target, leaf, expected);
+    return CallApply(mut w, ctx, signature);
+}
+
+CallSignature CallSelect(mut World w, CallContext ctx, ast.Node target, ast.Node leaf, Ty expected) {
+    let file = ctx.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let def = w.Lookup(ctx.Target);
+    let kind = w.Kind(def);
+    if (target.Kind == "Type") {
+        return CallConstruct(mut w, ctx, leaf, def, true);
+    }
+    if (target.Kind == "Member" || ctx.Optional) {
+        let base = Part(tree, target, "target");
+        let prefix = CallLeaf(tree, base);
+        let owner = CallStatic(w, file, base, prefix);
+        if (owner == "enum" || owner == "builtin") {
+            return CallStaticMethod(mut w, ctx, prefix, leaf);
+        }
+        if (owner != "alias") {
+            let receiver = Eval(mut w, ctx.Body, base, Unknown(), "receiver");
+            let sig = CallMethod(mut w, ctx, receiver, leaf);
+            if (!w.Probing && sig.Builtin != "") {
+                CallMethodBounds(mut w, ctx, base, sig.Receiver, leaf.Data);
+            }
+            return sig;
+        }
+        CallRejectTypes(mut w, At(file, prefix), prefix);
+        if (ctx.Optional) { w.Error(ctx.Target, "E1101", "optional_qualifier", Absent()); }
+    } else if (target.Kind != "Name") {
+        return CallIndirect(mut w, ctx, target);
+    }
+    if (kind == "function") {
+        let signature = CallDeclared(mut w, def, Unknown(), List<Ty>(), List<int>());
+        return CallGeneric(mut w, ctx, leaf, signature);
+    }
+    if (kind == "type") { return CallConstruct(mut w, ctx, leaf, def, false); }
+    if (kind == "parameter" || kind == "local") {
+        CallRejectTypes(mut w, ctx.Target, leaf);
+        return CallIndirect(mut w, ctx, target);
+    }
+    if (def < 0 && target.Kind == "Name") {
+        return CallPredefined(mut w, ctx, leaf, expected);
+    }
+    if (def >= 0) {
+        let link = w.Location(def);
+        w.Error(ctx.Target, "E0108", "not_callable", link);
+    }
+    return CallEmpty(def);
+}
+
+CallSignature CallIndirect(mut World w, CallContext ctx, ast.Node target) {
+    let value = Eval(mut w, ctx.Body, target, Unknown(), "receiver");
+    let fn = w.Types.Get(value.Type);
+    if (fn.Name != "fn" || fn.Args.Count != fn.Modes.Count + 2) {
+        if (Known(value.Type)) {
+            let link = w.Location(value.Def);
+            w.Error(ctx.Target, "E0108", "not_callable", link);
+        }
+        return CallEmpty(value.Def);
+    }
+    var inputs = ListBuilder<ParamInfo>();
+    var i = 0;
+    foreach (let mode in fn.Modes) {
+        inputs.Add(ParamInfo(-1, fn.Args[i], mode));
+        i += 1;
+    }
+    return CallSignature(value.Def, "", Unknown(), "read", List<Ty>(), List<Ty>(),
+                         List<ParamInfo>.From(move inputs), fn.Args[i], fn.Args[i + 1], List<int>(), true);
+}
+
+ValueInfo CallApply(mut World w, CallContext ctx, CallSignature sig) {
+    let failedConstructor = !sig.Permitted && sig.Builtin != "" && !Known(sig.Receiver);
+    // A probe needs only the signature. Recursive probing of already inferred
+    // arguments here would visit nested generic calls exponentially often.
+    if (w.Probing) {
+        if (failedConstructor) { return CallValue(Unknown()); }
+        if (ctx.Optional) { return CallValue(CallLift(mut w, ctx.At, sig.Result)); }
+        return CallValue(sig.Result);
+    }
+    var valid = Known(sig.Result);
+    if ((valid || sig.Permitted || sig.Inputs.Count > 0) && sig.Inputs.Count != ctx.Values.Count) {
+        let link = w.Location(sig.Def);
+        w.Error(ctx.At, "E0109", "argument_count", link);
+        valid = false;
+    }
+    var modes = ListBuilder<string>();
+    foreach (let input in sig.Inputs) { modes.Add(input.Mode); }
+    var i = 0;
+    foreach (let arg in ctx.Values) {
+        var param = ParamInfo(-1, Unknown(), "read");
+        if (i < sig.Inputs.Count) { param = sig.Inputs[i]; }
+        let value = Eval(mut w, ctx.Body, arg.Value, param.Type, "argument");
+        let at = At(ctx.At.File, arg.Value);
+        let related = w.Location(param.Def);
+        if (!Known(value.Type) || !Known(param.Type)) { valid = false; }
+        if (i < sig.Inputs.Count) {
+            // An owned temporary may initialize an exclusive field directly.
+            let fresh = w.Kind(sig.Def) == "type" && param.Mode == "move" &&
+                        arg.Mode == "read" && value.Owned && arg.Value.Kind != "Name" &&
+                        arg.Value.Kind != "Member";
+            if (param.Mode != arg.Mode && !fresh) {
+                w.Error(arg.At, "E0206", "argument_mode", related);
+                valid = false;
+            }
+            if (param.Mode != "read" && Known(value.Type) && Known(param.Type) && value.Type != param.Type) {
+                // Eval has already classified incompatible signatures and
+                // escaping callbacks. Only reject an otherwise legal coercion.
+                if (CanAssign(w, value.Type, param.Type)) {
+                    w.Error(at, "E0104", "exact_argument_type", related);
+                }
+                if (let item = w.Expressions.TryGet(at)) {
+                    w.Expressions.Upsert(at, item with { Conversion = "no_implicit_conversion", Status = "error" });
+                }
+                valid = false;
+            }
+            if (param.Mode == "mut" && !value.Writable) { valid = false; }
+            if (w.Kind(param.Def) == "field" && w.Get(param.Def).Mutable &&
+                !value.Writable && arg.Value.Kind != "Null" && Known(value.Type)) {
+                let field = w.Types.Get(param.Type);
+                if (field.Name == "Shared" || field.Name == "Shared?") {
+                    w.Error(at, "E0201", "shared_permission", related);
+                }
+            }
+            if (param.Mode == "read" && !CanAssign(w, value.Type, param.Type)) { valid = false; }
+        }
+        i += 1;
+    }
+    var result = sig.Result;
+    if (ctx.Optional && Known(result)) {
+        if (sig.Mode != "read" || Known(sig.Throws)) {
+            w.Error(ctx.At, "E1101", "optional_method_effect", ctx.Target);
+            valid = false;
+        }
+        result = CallLift(mut w, ctx.At, result);
+    }
+    let ok = valid && sig.Permitted && w.Errors.Count == ctx.Before && Known(result) && !w.Truncated;
+    w.Calls.Upsert(ctx.At, Invocation(ctx.Body, ctx.At, ctx.Target, sig.Def, sig.Builtin,
+                   sig.Receiver, sig.Mode, sig.OwnerArgs, sig.Args, List<string>.From(move modes),
+                   result, sig.Throws, ok, sig.Contracts));
+    if (failedConstructor) { return CallValue(Unknown()); }
+    if (w.Types.Get(result).Name == "Shared") { return ValueInfo(result, -1, true, true); }
+    return CallValue(result);
+}
+
+Ty CallLift(mut World w, Site at, Ty result) {
+    if (!Known(result)) { return Unknown(); }
+    if (!Storable(w, result)) {
+        w.Error(at, "E1101", "invalid_optional_result", Absent());
+        return Unknown();
+    }
+    if (w.Types.Get(result).Name == "Option") { return result; }
+    return w.Types.Make("Option", -1, [result]);
+}

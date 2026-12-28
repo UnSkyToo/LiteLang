@@ -1,0 +1,2 @@
+void Touch(mut int n) {}
+int Main() { var n = b'*'; Touch(mut n); return n; }

@@ -1,0 +1,7 @@
+// A process-local sequence for independent owners in a single-threaded program.
+// Never persisted. Exhaustion terminates rather than reusing an identity.
+int RawNext();
+
+pub int Next() {
+    return RawNext();
+}

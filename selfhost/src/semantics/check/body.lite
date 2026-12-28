@@ -1,0 +1,212 @@
+import syntax.ast;
+
+// Expressions keep their intrinsic type. A conversion is attached only at
+// the use site, never interned into the type of the source binding.
+ValueInfo BodyValue(Ty t) { return ValueInfo(t, -1, false, true); }
+
+void CheckBodies(mut World w) {
+    // A lambda is appended and checked at its expression, with its parent's
+    // bindings in scope. Do not revisit it as a top-level function.
+    let count = w.Bodies.Count;
+    var index = 0;
+    while (index < count) {
+        let item = w.Bodies[index];
+        if (item.Def >= 0 && w.Project.Files.IsValidIndex(item.At.File)) {
+            let tree = w.Project.Files[item.At.File].Tree;
+            let decl = w.Get(item.Def);
+            foreach (let param in decl.Inputs) {
+                BodyLocal(mut w, param.Def, param.Type, param.Mode == "mut", param.Mode == "move");
+            }
+            let block = Part(tree, item.Node, "body");
+            if (block.Kind == "Block") {
+                BodyStatements(mut w, index, block);
+            }
+        }
+        index += 1;
+    }
+}
+
+// Probed bindings live only in Probes, keyed by the declaration's own
+// identifier. Those sites are disjoint from value expression sites.
+void BodyLocal(mut World w, int def, Ty t, bool writable, bool owned) {
+    if (def < 0) { return; }
+    if (w.Probing) {
+        let key = w.Location(def);
+        w.Probes.Upsert(key, t);
+    } else {
+        w.Locals.Upsert(def, ValueInfo(t, def, writable, owned));
+    }
+}
+
+Ty Probe(mut World w, int body, ast.Node expr) {
+    if (body < 0 || body >= w.Bodies.Count || expr.Kind == "Invalid") { return Unknown(); }
+    let frame = w.Bodies[body];
+    let at = At(frame.At.File, expr);
+    if (!w.Project.Files.IsValidIndex(at.File) || at.Start < frame.At.Start || at.End > frame.At.End) {
+        return Unknown();
+    }
+    if (let cached = w.Probes.TryGet(at)) { return cached; }
+    let prior = w.Probing;
+    w.Probing = true;
+    let result = BodyRaw(mut w, body, expr, Unknown(), "value");
+    w.Probing = prior;
+    // A failed trial may depend on a not-yet-bound pattern payload. It
+    // must be retried when the enclosing match has its invocation facts.
+    if (Known(result.Type)) { w.Probes.Upsert(at, result.Type); }
+    return result.Type;
+}
+
+string BodyConversion(World w, ast.Node expr, Ty actual, Ty expected) {
+    if (!Known(expected) || !Known(actual)) { return ""; }
+    if (actual == expected) {
+        // These expressions have no standalone source type. Lambda
+        // completion also needs the capture and flow checks to succeed.
+        if (BodyNone(expr) || ((expr.Kind == "List" || expr.Kind == "Collection") &&
+            expr.Children.Count == 0)) { return "contextual"; }
+        return "identity";
+    }
+    if (!CanAssign(w, actual, expected)) { return "no_implicit_conversion"; }
+    let kind = w.Types.Get(actual).Name;
+    if (kind == "byte") { return "numeric_widening"; }
+    if (kind == "fn") { return "borrow"; }
+    return "nullable_shared";
+}
+
+ValueInfo Eval(mut World w, int body, ast.Node expr, Ty expected, string role) {
+    return BodyEval(mut w, body, expr, expected, role, false);
+}
+
+// Only a direct match subject or the operand of ? handles a failing call.
+ValueInfo BodyEval(mut World w, int body, ast.Node expr, Ty expected, string role, bool handles) {
+    // An inserted gap is a parser recovery point, not a value expression.
+    // The enclosing expression still carries its blocked type and role.
+    if (body < 0 || body >= w.Bodies.Count || expr.Kind == "Invalid" ||
+        (expr.Kind == "ErrorExpr" && expr.Location.Start == expr.Location.End)) {
+        return BodyValue(Unknown());
+    }
+    let frame = w.Bodies[body];
+    let at = At(frame.At.File, expr);
+    if (!w.Project.Files.IsValidIndex(at.File) || at.Start < frame.At.Start || at.End > frame.At.End) {
+        w.Error(frame.At, "E0104", "invalid_expression_source", Absent());
+        return BodyValue(Unknown());
+    }
+    let before = w.Errors.Count;
+    let value = BodyRaw(mut w, body, expr, expected, role);
+    if (w.Probing) { return value; }
+    let conversion = BodyConversion(w, expr, value.Type, expected);
+    var state = "known";
+    if (!Known(value.Type)) { state = "blocked"; }
+    if (let invocation = w.Calls.TryGet(at)) {
+        if (!invocation.Valid) { state = "error"; }
+        if (!handles && Known(invocation.Throws)) {
+            let origin = w.Location(invocation.Def);
+            w.Error(at, "E0801", "unhandled_error", origin);
+        }
+    }
+    var recordedRole = role;
+    if (role == "throw") {
+        recordedRole = "value";
+        if (!Known(expected) || (Known(value.Type) && value.Type != expected)) {
+            w.Error(at, "E0802", "throw_type_mismatch", frame.At);
+        }
+    } else if (conversion == "no_implicit_conversion") {
+        state = "error";
+        var reason = "type_mismatch";
+        if (role == "argument") { reason = "argument_type_mismatch"; }
+        if (role == "return") { reason = "return_type_mismatch"; }
+        let source = w.Types.Get(value.Type);
+        let target = w.Types.Get(expected);
+        if (source.Mode != "" && target.Mode != "") {
+            if (source.Mode != "plain" && target.Mode == "plain") {
+                let origin = w.Location(value.Def);
+                w.Error(at, "E1703", "borrowed_callback_escape", origin);
+            } else {
+                w.Error(at, "E1701", "function_signature", Absent());
+            }
+        } else {
+            w.Error(at, "E0104", reason, Absent());
+        }
+    }
+    // Distinguish a failure here from a diagnostic in a nested operand
+    // or lambda body. Keep independently determined types, e.g. bool for
+    // a logical operator even when one side has no comparison type yet.
+    if (w.Errors.Count != before) {
+        if (state != "error") { state = "blocked"; }
+        var i = before;
+        while (i < w.Errors.Count) {
+            let failure = w.Errors[i].At;
+            if (failure == at || (expr.Kind == "Name" && failure.File == at.File &&
+                failure.Start >= at.Start && failure.End <= at.End)) { state = "error"; break; }
+            i += 1;
+        }
+    }
+    w.Expressions.Upsert(at, ExprInfo(body, at, recordedRole, value.Type, expected, conversion, state));
+    return value;
+}
+
+ValueInfo BodyRaw(mut World w, int body, ast.Node expr, Ty expected, string role) {
+    let kind = expr.Kind;
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let at = At(file, expr);
+    if (kind == "Name") { return BodyName(mut w, body, expr, expected); }
+    if (kind == "Integer") {
+        if (!w.Probing && !BodyKnownInteger(expr.Data)) {
+            w.Error(at, "E0007", "integer_range", Absent());
+        }
+        return BodyValue(w.Types.Basic("int"));
+    }
+    if (kind == "Boolean") { return BodyValue(w.Types.Basic("bool")); }
+    if (kind == "String") { return BodyValue(w.Types.Basic("string")); }
+    if (kind == "Byte") { return BodyValue(w.Types.Basic("byte")); }
+    if (kind == "Char") { return BodyValue(w.Types.Basic("char")); }
+    if (kind == "Null") {
+        if (w.Types.Get(expected).Name == "Shared?") { return BodyValue(expected); }
+        w.Error(at, "E0104", "nullable_shared_required", Absent());
+        return BodyValue(Unknown());
+    }
+    if (kind == "Unary") { return BodyUnary(mut w, body, expr); }
+    if (kind == "Binary") { return BodyBinary(mut w, body, expr); }
+    if (kind == "Interpolate") {
+        let tree = w.Project.Files[file].Tree;
+        foreach (let edge in expr.Children) {
+            let part = Child(tree, edge.Child);
+            let value = Eval(mut w, body, part, Unknown(), "value");
+            let name = w.Types.Get(value.Type).Name;
+            if (Known(value.Type) && name != "int" && name != "byte" && name != "char" &&
+                name != "bool" && name != "string") {
+                w.Error(At(file, part), "E0104", "invalid_interpolation", Absent());
+            }
+        }
+        return BodyValue(w.Types.Basic("string"));
+    }
+    if (kind == "Propagate") { return BodyPropagate(mut w, body, expr); }
+    if (kind == "BlockExpr" || kind == "MatchExpr") {
+        return BodyResult(mut w, body, expr, expected);
+    }
+    if (kind == "Lambda") { return BodyLambda(mut w, body, expr, expected, role); }
+    if (kind == "FromEnd") {
+        let tree = w.Project.Files[file].Tree;
+        let offset = Part(tree, expr, "value");
+        let index = w.Types.Basic("int");
+        Eval(mut w, body, offset, index, "value");
+        return BodyValue(index);
+    }
+    if (kind == "Member") {
+        let tree = w.Project.Files[file].Tree;
+        let segment = Part(tree, expr, "name");
+        let site = BodyIdentifier(tree, file, segment);
+        let def = w.Lookup(site);
+        if (w.Kind(def) == "function") {
+            return BodyAddress(mut w, file, segment, def);
+        }
+    }
+    if (kind == "Call" || kind == "Member" || kind == "OptionalMember" || kind == "Shared" ||
+        kind == "With" || kind == "Index" || kind == "Slice" || kind == "List" || kind == "Collection") {
+        return CheckCall(mut w, body, expr, expected);
+    }
+    if (kind != "ErrorExpr" && kind != "Invalid") {
+        w.Error(at, "E0104", "invalid_expression", Absent());
+    }
+    return BodyValue(Unknown());
+}

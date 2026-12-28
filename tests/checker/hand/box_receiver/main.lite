@@ -1,0 +1,13 @@
+type Box<T> {
+    T Value;
+    T Get() { return this.Value; }
+}
+int Other() { return 4200; }
+int Main() {
+    let box = Alt<byte>(b'*');
+    return box.Get();
+}
+type Alt<T> {
+    T Value;
+    int Get() { return 17; }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use probe::generic_suffix;
 
 impl Parser<'_> {
     pub(super) fn expression(&mut self, depth: usize) -> Result<Expr> {
@@ -53,10 +54,7 @@ impl Parser<'_> {
         let mut propagated = false;
         loop {
             let token = self.current;
-            if path
-                && token.text == "<"
-                && matches!(generic_suffix(self.lexer.clone()), Some("(" | "."))
-            {
+            if path && token.text == "<" && self.generic_application() {
                 let args = self.type_args(depth)?;
                 left = Expr {
                     kind: ExprKind::Generic(Box::new(left), args),
@@ -68,7 +66,9 @@ impl Parser<'_> {
             if propagated && matches!(token.text, "." | "?.") {
                 self.unparenthesized()?;
             }
-            path &= token.text == ".";
+            // A method may have type arguments even when its receiver is
+            // a call, a subscript, or a constructed generic value.
+            path = token.text == ".";
             propagated = false;
             let mut next_height = *height + 1;
             let kind = match token.text {
@@ -124,6 +124,14 @@ impl Parser<'_> {
         Ok(left)
     }
 
+    fn generic_application(&self) -> bool {
+        match generic_suffix(self.lexer.clone()) {
+            Some("(" | "." | ";" | "," | "}" | ":" | "") => true,
+            Some(")" | "]") => self.delimiters > 0,
+            _ => false,
+        }
+    }
+
     fn unparenthesized(&mut self) -> Result<()> {
         let mut d = Diagnostic::new(
             "E1102",
@@ -158,6 +166,11 @@ impl Parser<'_> {
 
     fn prefix(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let token = self.current;
+        if (is_identifier(token) || matches!(token.text, "(" | "["))
+            && probe::lambda(token, &self.lexer)
+        {
+            return self.lambda(depth, height);
+        }
         match token.text {
             "[" => self.items(depth, height, false, "]").map(ExprKind::List),
             "Dictionary" | "DictionaryBuilder" | "Set" | "SetBuilder"
@@ -184,6 +197,60 @@ impl Parser<'_> {
             "shared" => self.shared(depth, height),
             _ => self.atom(),
         }
+    }
+
+    fn lambda_binding(&mut self) -> Result<LambdaBinding> {
+        let start = self.current.span.start;
+        let mode = self.mode()?;
+        let name = self.name()?;
+        Ok(LambdaBinding {
+            mode,
+            name,
+            span: self.since(start),
+        })
+    }
+
+    fn lambda_bindings(&mut self, close: &str) -> Result<Vec<LambdaBinding>> {
+        let mut bindings = Vec::new();
+        if !self.eat(close)? {
+            loop {
+                bindings.push(self.lambda_binding()?);
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect(close)?;
+        }
+        Ok(bindings)
+    }
+
+    fn lambda(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        let captures = if self.eat("[")? {
+            self.lambda_bindings("]")?
+        } else {
+            Vec::new()
+        };
+        let params = if self.eat("(")? {
+            self.lambda_bindings(")")?
+        } else {
+            vec![self.lambda_binding()?]
+        };
+        self.expect("=>")?;
+        let body = if self.current.text == "{" {
+            let start = self.current.span.start;
+            let outer = std::mem::replace(&mut self.deepest, depth);
+            let block = self.block(depth)?;
+            *height = self.deepest - depth;
+            self.deepest = outer;
+            LambdaBody::Block(block, self.since(start))
+        } else {
+            LambdaBody::Expr(self.pratt(depth + 1, 0, height)?)
+        };
+        Ok(ExprKind::Lambda(Box::new(Lambda {
+            captures,
+            params,
+            body,
+        })))
     }
 
     fn group(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
@@ -219,7 +286,24 @@ impl Parser<'_> {
 
     fn match_expression(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let subject = self.match_subject(depth, height)?;
-        let arms = self.arms(depth, true, |p| p.pratt(depth + 1, 0, height))?;
+        let arms = self.arms(depth, true, |p| {
+            if p.eat("=>")? {
+                return p.pratt(depth + 1, 0, height);
+            }
+            // The pattern was complete. Keep it and give the damaged
+            // result its own error node, including a half-written arrow.
+            let start = p.current.span.start;
+            let span = if matches!(p.current.text, "" | "," | "}" | ")" | "]" | ";") {
+                p.gap("=>")?
+            } else {
+                p.synchronize(p.expected("=>"), start, Boundary::Arm, depth)?
+            };
+            *height = (*height).max(1);
+            Ok(Expr {
+                kind: ExprKind::Error,
+                span,
+            })
+        })?;
         Ok(ExprKind::Match(Box::new(subject), arms))
     }
 
@@ -467,11 +551,12 @@ impl Parser<'_> {
             let outer = self.hole.replace(delimiter.span);
             let start = self.current.span.start;
             let delimiters = self.delimiters;
+            let checkpoint = self.diagnostics.len();
             self.delimiters += 1;
             let expr = match self.pratt(depth + 1, 0, height) {
                 Ok(expr) => expr,
                 Err(error) => {
-                    let span = self.synchronize(error, start, Boundary::Hole, depth + 1)?;
+                    let span = self.discard(error, start, Boundary::Hole, depth + 1, checkpoint)?;
                     Expr {
                         kind: ExprKind::Error,
                         span,
@@ -492,52 +577,6 @@ impl Parser<'_> {
                 )
                 .related(delimiter.span, "interpolation_start")
                 .into());
-            }
-        }
-    }
-}
-
-// Probe a private lexer copy only. At most 64 unclosed angle lists
-// are visited from any '<', even on a long chain of comparisons.
-fn generic_suffix(mut probe: Lexer<'_>) -> Option<&str> {
-    let mut levels = 1;
-    let mut token = probe.next_token();
-    loop {
-        if !token.is_ok_and(is_identifier) {
-            return None;
-        }
-        token = probe.next_token();
-        while token.as_ref().is_ok_and(|t| t.text == ".") {
-            if !probe.next_token().is_ok_and(is_identifier) {
-                return None;
-            }
-            token = probe.next_token();
-        }
-        if token.as_ref().is_ok_and(|t| t.text == "<") {
-            if levels == 64 {
-                return None;
-            }
-            levels += 1;
-            token = probe.next_token();
-            continue;
-        }
-        loop {
-            if token.as_ref().is_ok_and(|t| t.text == "?") {
-                token = probe.next_token();
-            }
-            match token {
-                Ok(t) if t.text == ">" => {
-                    levels -= 1;
-                    if levels == 0 {
-                        return probe.next_token().ok().map(|t| t.text);
-                    }
-                    token = probe.next_token();
-                }
-                Ok(t) if t.text == "," => {
-                    token = probe.next_token();
-                    break;
-                }
-                _ => return None,
             }
         }
     }

@@ -1,0 +1,3 @@
+{"event":"Diagnostic","file":"main.lite","start":39,"end":42,"$within":true,"code":"E0501"}
+{"event":"Effects","declaration":{"file":"main.lite","start":8,"end":14,"kind":"function"},"status":"blocked"}
+{"event":"Summary","version":1,"phase":"check","status":"error","blocked":0,"truncated":false}

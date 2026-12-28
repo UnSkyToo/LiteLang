@@ -1,0 +1,25 @@
+v3   Delta from nodes-v2.txt. All v2 source order and byte rules remain in effect.
+Summary.version is 3 even on fatal input. No new properties on old syntax.
+Interface {flags} name:Name type_param:Name* constraint:Constraint* member:(Function|ErrorDecl)*
+MatchExpr subject arm:(Arm|ErrorExpr)*
+MatchStmt subject arm:(Arm|ErrorStmt)*
+Bind {op=let|var} name:Name annotation:Type? value
+FunctionType {mode=plain|borrow|borrow_mut} param:FunctionArg* return:Type throws:Type?
+FunctionArg {mode=read|mut|move} type:Type
+Lambda capture:Capture* param:LambdaParam* body:(Block|expression)
+Capture {mode=read|mut} name:Name
+LambdaParam {mode=read|mut|move} name:Name
+
+Type roles accept FunctionType. The extent includes borrow and throws when present.
+FunctionArg, Capture and LambdaParam include their mode and exclude separators.
+Lambda extends from the first capture bracket or parameter header through the body.
+The body of a block Lambda includes both braces. No empty capture list.
+The v2 Name in implements, bound and Member.name may own arg:Type* in source order.
+Its span includes the angle arguments. Its text is only the path or member name.
+In the name phase a Lambda owns a function scope covering its entire span.
+Capture names refer to outer bindings with role read or write. A Lambda parameter
+is a parameter declaration. Its block follows the same scope rules as a function.
+An independent type parameter on an interface method remains in the tree for
+the E1001 declaration diagnostic. A rejected member or arm without a usable
+signature or pattern has exactly one error node covering its skipped span.
+Sibling declarations and valid arms retain their original source positions.

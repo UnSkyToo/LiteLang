@@ -16,7 +16,8 @@ scanner.Span NextWord(string text, int start, int limit) {
             }
         } else {
             if (b == b'<') { depth += 1; }
-            if (b == b'>' && depth > 0) { depth -= 1; }
+            // A function type inside a generic path contains an arrow.
+            if (b == b'>' && depth > 0 && text.ByteAt(i - 1) != b'-') { depth -= 1; }
             if (depth == 0 && Letter(b)) {
                 let begin = i;
                 i += 1;

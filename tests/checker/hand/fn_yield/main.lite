@@ -1,0 +1,2 @@
+void Call(borrow fn() -> void f) { f(); }
+int Main() { return { Call(() => { yield 1; }); yield 42; }; }

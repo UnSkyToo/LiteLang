@@ -1,0 +1,2 @@
+fn(int) -> int Make(int n) { return [n] x => x + n; }
+int Main() { return 0; }

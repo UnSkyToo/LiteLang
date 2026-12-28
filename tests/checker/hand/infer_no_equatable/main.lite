@@ -1,0 +1,1 @@
+int Main() { let x = Some([42]); let b = None == x; return 0; }

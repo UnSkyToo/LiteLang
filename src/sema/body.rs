@@ -82,6 +82,7 @@ impl<'a, 'out> Checker<'a, 'out> {
         }
         let start = c.errors.len();
         c.statements(&f.body);
+        c.cleanup_exit(f.span, "fallthrough", 0, 0);
         if matches!(f.ret.ty, Ty::View | Ty::ListView(_))
             && !c.errors[start..].iter().any(|d| d.code == "E0902")
         {
@@ -108,7 +109,15 @@ impl<'a, 'out> Checker<'a, 'out> {
         }
     }
 
-    fn push(&mut self, name: &Name, mut value: Value, writable: bool, rebind: bool, owned: bool) {
+    pub(super) fn push(
+        &mut self,
+        name: &Name,
+        mut value: Value,
+        writable: bool,
+        rebind: bool,
+        owned: bool,
+    ) {
+        self.facts.locals.insert(name.span, value.ty.clone());
         if !matches!(value.ty, Ty::Shared(..)) {
             // An ordinary value is a copy even when read through a shared path.
             value.readonly = None;
@@ -197,6 +206,12 @@ impl<'a, 'out> Checker<'a, 'out> {
             self.bind(name, value, false);
         }
         self.statements(block);
+        if self.locals.len() > self.scope {
+            let at = block
+                .last()
+                .map_or(self.locals[self.scope].name.span, |s| s.span);
+            self.cleanup_exit(at, "scope", self.scope, self.loans.len());
+        }
         self.locals.truncate(self.scope);
         self.scope = old;
     }
@@ -220,48 +235,21 @@ impl<'a, 'out> Checker<'a, 'out> {
                 StmtKind::Throw(e) => self.throw(stmt.span, e),
                 StmtKind::Block(b) => self.block(b, None),
                 StmtKind::Bind {
+                    annotation,
                     mutable,
                     name,
                     init,
-                } => {
-                    let value = self.expr(init);
-                    self.symbols
-                        .reject_capture(&value.ty, init.span, self.errors);
-                    match value.ty {
-                        Ty::Void => self.error("E0104", init.span, "void 表达式不能初始化变量"),
-                        Ty::Null => {
-                            self.error("E0401", init.span, "不能仅从 null 推导共享目标类型")
-                        }
-                        Ty::View | Ty::ListView(_) if *mutable => self.error(
-                            "E0901",
-                            name.span,
-                            format!("{} 只能使用 let 只读绑定", value.ty),
-                        ),
-                        _ if self.symbols.unique(&value.ty) => self.check_builder_source(init),
-                        _ => {}
-                    }
-                    self.bind(name, value, *mutable);
-                }
+                } => self.local_binding(name, *mutable, annotation.as_ref(), init),
                 StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
                 StmtKind::Expr(e) => {
                     if self.expr(e).ty == Ty::Null {
                         self.error("E0401", e.span, "null 需要可空共享句柄作为上下文");
                     }
+                    self.cleanup_temporary(e, stmt.span, "statement");
                 }
                 StmtKind::Return(e) => {
                     if let Some(e) = e {
-                        let v = self.expr_expected(e, Some(&self.function.ret.ty));
-                        self.symbols.reject_capture(&v.ty, e.span, self.errors);
-                        if matches!(v.ty, Ty::View | Ty::ListView(_)) {
-                            self.view_escape(e.span, &v);
-                        } else if self.function.ret.ty == Ty::Void {
-                            self.error("E0107", e.span, "void 函数只能使用空 return");
-                        } else {
-                            self.expect(e.span, &self.function.ret.ty, &v);
-                            if self.symbols.unique(&v.ty) {
-                                self.check_builder_source(e);
-                            }
-                        }
+                        self.return_value(e);
                     } else if self.function.ret.ty != Ty::Void {
                         self.error(
                             "E0107",
@@ -269,6 +257,7 @@ impl<'a, 'out> Checker<'a, 'out> {
                             format!("需要返回 {} 值", self.function.ret.ty),
                         );
                     }
+                    self.cleanup_exit(stmt.span, "return", 0, 0);
                     self.flow.returned();
                 }
                 StmtKind::If {
@@ -323,6 +312,151 @@ impl<'a, 'out> Checker<'a, 'out> {
                 }
             }
         }
+    }
+
+    fn return_value(&mut self, expr: &Expr) {
+        let target = &self.function.ret.ty;
+        let value = self.expr_expected(expr, Some(target));
+        if self.reject_escape(expr, &value.ty) {
+            return;
+        }
+        if matches!(value.ty, Ty::View | Ty::ListView(_)) {
+            self.view_escape(expr.span, &value);
+        } else if *target == Ty::Void {
+            self.error("E0107", expr.span, "void 函数只能使用空 return");
+        } else {
+            self.expect_stored(expr.span, target, &value);
+            if self.symbols.unique(&value.ty) {
+                self.check_builder_source(expr);
+            }
+        }
+    }
+
+    pub(super) fn reject_escape(&mut self, expr: &Expr, ty: &Ty) -> bool {
+        if matches!(ty, Ty::Function(sig) if sig.mode != FnMode::Plain) {
+            let mut d = Diagnostic::new(
+                "E1703",
+                expr.span,
+                "借用回调只能同步调用或转借，不能保存或返回",
+            );
+            if let ExprKind::Name(name) = &expr.kind
+                && let Some(id) = self.index(name)
+            {
+                d = d.related(self.locals[id].name.span, "borrow_parameter");
+            } else if let ExprKind::Lambda(lambda) = &expr.kind
+                && let Some(first) = lambda.captures.first()
+            {
+                d = d.related(first.name.span, "capture");
+            }
+            self.errors.push(d);
+            return true;
+        }
+        self.symbols.reject_capture(ty, expr.span, self.errors)
+    }
+
+    fn expect_stored(&mut self, at: Span, target: &Ty, value: &Value) {
+        if let (Ty::Function(expected), Ty::Function(actual)) = (target, &value.ty)
+            && !expected.accepts(actual)
+        {
+            self.errors.push(mismatch("E1701", at, target, &value.ty));
+        } else {
+            self.expect(at, target, value);
+        }
+    }
+
+    fn local_annotation(&mut self, annotation: &TypeRef) {
+        let at = annotation.span;
+        match &annotation.ty {
+            Ty::Shared(target, _) => {
+                // Shared handles are allowed here, unlike in function signatures.
+                for arg in &target.args {
+                    self.symbols.constraint(arg, at, self.errors);
+                }
+                if self
+                    .symbols
+                    .types
+                    .get(target.name.as_str())
+                    .is_some_and(|decl| {
+                        decl.mutable && !decl.unique && decl.type_params.len() == target.args.len()
+                    })
+                {
+                    self.symbols
+                        .applied_bounds(&target.record(), at, self.errors);
+                } else {
+                    self.error(
+                        "E0402",
+                        at,
+                        format!(
+                            "{} 需要非独占的 mutable type 和匹配的类型实参",
+                            annotation.ty
+                        ),
+                    );
+                }
+            }
+            Ty::Function(sig) if sig.mode != FnMode::Plain => {
+                self.symbols.value_type(annotation, self.errors);
+                self.error("E1703", at, "借用回调类型只能用于形参");
+            }
+            ty => {
+                self.symbols.value_type(annotation, self.errors);
+                self.symbols.reject_capture(ty, at, self.errors);
+            }
+        }
+    }
+
+    fn local_binding(
+        &mut self,
+        name: &Name,
+        mutable: bool,
+        annotation: Option<&TypeRef>,
+        init: &Expr,
+    ) {
+        let before = self.errors.len();
+        if let Some(r) = annotation {
+            self.local_annotation(r);
+        }
+        let mut value = self.expr_expected(init, annotation.map(|r| &r.ty));
+        let escape = self.reject_escape(init, &value.ty);
+        if self.symbols.unique(&value.ty) {
+            self.check_builder_source(init);
+        }
+        if let Some(r) = annotation {
+            if !escape {
+                let conversion = self.errors.len();
+                if matches!(&r.ty, Ty::Option(t) if t.as_ref() == &value.ty) {
+                    self.errors.push(
+                        mismatch("E0104", init.span, &r.ty, &value.ty)
+                            .suggest("explicit_some", "使用 Some 显式构造可选值"),
+                    );
+                } else {
+                    self.expect_stored(init.span, &r.ty, &value);
+                }
+                for d in &mut self.errors[conversion..] {
+                    d.related.push((r.span, "local_annotation".into()));
+                }
+            }
+            // A broken initializer cannot supply a constant or a view origin.
+            if self.errors.len() != before || value.ty == Ty::Error {
+                value = Value::new(r.ty.clone());
+            } else {
+                value.ty = r.ty.clone();
+                value.shared_path = matches!(r.ty, Ty::Shared(..));
+            }
+        } else {
+            match value.ty {
+                Ty::Void => self.error("E0104", init.span, "void 表达式不能初始化变量"),
+                Ty::Null => self.error("E0401", init.span, "不能仅从 null 推导共享目标类型"),
+                _ => {}
+            }
+        }
+        if mutable && matches!(value.ty, Ty::View | Ty::ListView(_)) {
+            self.error(
+                "E0901",
+                name.span,
+                format!("{} 只能使用 let 只读绑定", value.ty),
+            );
+        }
+        self.bind(name, value, mutable);
     }
 
     // Branches and yields check their own inputs. Successful throwing calls
@@ -380,6 +514,7 @@ impl<'a, 'out> Checker<'a, 'out> {
             return;
         }
         self.symbols.applied_bounds(&ty.ty, ty.span, self.errors);
+        self.cleanup_fields(decl, args, fields, expr);
         let external = !self.same_module(decl.name.span.file, self.function.name.span.file);
         let mut seen = HashMap::new();
         let mut targets = HashMap::new();
@@ -449,6 +584,7 @@ impl<'a, 'out> Checker<'a, 'out> {
     }
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr) {
+        let before = self.errors.len();
         if matches!(target.kind, ExprKind::Index(..) | ExprKind::Slice(..)) {
             self.list_assign(target, op, value);
             return;
@@ -518,15 +654,20 @@ impl<'a, 'out> Checker<'a, 'out> {
             }
             self.expect(value.span, &Ty::Int, &source);
         } else {
-            self.expect(value.span, &dest.ty, &source);
+            if !self.reject_escape(value, &source.ty) {
+                self.expect_stored(value.span, &dest.ty, &source);
+            }
             if self.symbols.unique(&source.ty) {
                 self.check_builder_source(value);
             }
             if matches!(dest.ty, Ty::Shared(..)) && dest.readonly.is_none() {
                 self.require_handle_write(value, &source);
             }
-            if let Some(slot) = reinit {
-                self.flow.record(Op::Write(slot));
+            if let Some(slot) = reinit
+                && self.errors.len() == before
+                && source.ty != Ty::Error
+            {
+                self.reinitialize(slot, target, &dest.ty);
                 self.flow.set_count(slot, source.constant);
             }
         }

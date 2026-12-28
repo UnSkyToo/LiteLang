@@ -1,0 +1,111 @@
+// Sort a projection only. The forward and reverse binding tables keep their
+// original rows. Row is a payload and never participates in comparison.
+type Order {
+    string Module;
+    string File;
+    int Start;
+    int End;
+    string Label;
+    string Name;
+    int Row;
+}
+
+Order Position(Index index, Site at, string label, string name, int row) {
+    let file = index.Project.Files[index.Pool.FileIndex(at.File)];
+    return Order(file.Module, file.Path, at.Start, at.End, label, name, row);
+}
+
+bool Earlier(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+bool Before(Order a, Order b) {
+    if (a.Module != b.Module) { return Earlier(a.Module, b.Module); }
+    if (a.File != b.File) { return Earlier(a.File, b.File); }
+    if (a.Start != b.Start) { return a.Start < b.Start; }
+    if (a.End != b.End) { return a.End < b.End; }
+    if (a.Label != b.Label) { return Earlier(a.Label, b.Label); }
+    return Earlier(a.Name, b.Name);
+}
+
+void Sort(mut ListBuilder<Order> rows, mut ListBuilder<Order> left, int first, int limit) {
+    if (limit - first < 2) { return; }
+    let middle = first + (limit - first) / 2;
+    Sort(mut rows, mut left, first, middle);
+    Sort(mut rows, mut left, middle, limit);
+    if (!Before(rows[middle], rows[middle - 1])) { return; }
+    left.Clear();
+    var i = first;
+    while (i < middle) {
+        left.Add(rows[i]);
+        i += 1;
+    }
+    var a = 0;
+    var b = middle;
+    var at = first;
+    while (a < left.Count) {
+        if (b < limit && Before(rows[b], left[a])) {
+            let next = rows[b];
+            rows[at] = next;
+            b += 1;
+        } else {
+            rows[at] = left[a];
+            a += 1;
+        }
+        at += 1;
+    }
+}
+
+List<Order> Ordered(move ListBuilder<Order> items) {
+    var rows = move items;
+    var left = ListBuilder<Order>();
+    let count = rows.Count;
+    Sort(mut rows, mut left, 0, count);
+    return List<Order>.From(move rows);
+}
+
+List<Order> ScopeOrder(Index index) {
+    var items = ListBuilder<Order>();
+    foreach (let scope in index.Blocks) {
+        let frame = index.Region(scope);
+        items.Add(Position(index, frame.At, frame.Kind, "", index.Pool.ScopeIndex(scope)));
+    }
+    return Ordered(move items);
+}
+
+List<Order> DeclarationOrder(Index index) {
+    var items = ListBuilder<Order>();
+    var i = 0;
+    foreach (let symbol in index.Declarations) {
+        let text = index.Pool.Text(symbol.Name) ?? "";
+        items.Add(Position(index, symbol.At, symbol.Kind, text, i));
+        i += 1;
+    }
+    return Ordered(move items);
+}
+
+List<Order> UseOrder(Index index) {
+    var items = ListBuilder<Order>();
+    var i = 0;
+    foreach (let item in index.Uses) {
+        let text = index.Pool.Text(item.Name) ?? "";
+        items.Add(Position(index, item.At, item.Role, text, i));
+        i += 1;
+    }
+    return Ordered(move items);
+}
+
+List<Order> ProblemOrder(Index index) {
+    var items = ListBuilder<Order>();
+    var i = 0;
+    foreach (let issue in index.Problems) {
+        items.Add(Position(index, issue.At, issue.Code, "", i));
+        i += 1;
+    }
+    return Ordered(move items);
+}

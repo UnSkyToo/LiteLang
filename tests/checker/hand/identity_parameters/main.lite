@@ -1,0 +1,11 @@
+P One<P>(P p) { return p; }
+P Two<P>(P p) { return p; }
+P Three<P>(P p) { return p; }
+P Four<P>(P p) { return p; }
+P Five<P>(P p) { return p; }
+P Six<P>(P p) { return p; }
+P Seven<P>(P p) { return p; }
+P Eight<P>(P p) { return p; }
+int Main() {
+    return One(Two(Three(Four(Five(Six(Seven(Eight(42))))))));
+}

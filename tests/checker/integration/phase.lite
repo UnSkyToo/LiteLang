@@ -1,0 +1,7 @@
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(37);
+    b.Add(b.Count + 2);
+    b.Add(b.Count);
+    return b[0] + b[1] + b[2];
+}

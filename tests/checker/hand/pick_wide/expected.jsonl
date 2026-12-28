@@ -1,0 +1,3 @@
+{"event":"Call","file":"main.lite","start":94,"end":113,"declaration":{"file":"main.lite","start":2,"end":6,"kind":"function"},"result_type":"int","valid":true,"type_arguments":["int"]}
+{"event":"Conversion","file":"main.lite","start":104,"end":108,"role":"argument","from":"byte","to":"int","kind":"numeric_widening"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

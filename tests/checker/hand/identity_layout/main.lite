@@ -1,0 +1,2 @@
+type Cycle { Cycle Next; }
+int Main() { return 0; }

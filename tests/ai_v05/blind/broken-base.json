@@ -1,0 +1,246 @@
+{
+  "name": "broken-base",
+  "files": {
+    "current": {
+      "main.lite": "type Box<T> {\n    T Value;\n    T Get() { return this.Value; }\n}\nint Other() { return true; }\nint Main() {\n    let box = Box<byte>(b'*');\n    return box.Get();\n}\n"
+    },
+    "related": {
+      "main.lite": "type Box<T> {\n    T Value;\n    T Get() { return this.Value; }\n}\nint Other() { return true; }\nint Main() {\n    let box = Box<byte>(b'*');\n    return box.Get(1);\n}\n"
+    }
+  },
+  "packets": {
+    "api": "{\"command\":\"api\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"E0104\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0104\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:d6cec7e7b260125bcf5557a715816ac4914012aac4e0eb115b27268fe6b02d5d\",\"expected_type\":\"int\",\"fixes\":[],\"id\":1,\"message\":\"需要 int，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"return_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":161,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6be13739ae73e8339e5db45deb4be1670c0fc14be83c8cd25a27050870da5b7f\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:8d3a851a87681d910088c342f04c091f7d3a95dfebaf17e675ea43a64114c6b7\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "read-related": "type Box<T> {\n    T Value;\n    T Get() { return this.Value; }\n}\nint Other() { return true; }\nint Main() {\n    let box = Box<byte>(b'*');\n    return box.Get(1);\n}\n",
+    "related": "{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"E0104\",\"targets\":[\"main.lite\"]},{\"location\":{\"end\":158,\"file\":\"main.lite\",\"start\":148},\"reason\":\"E0109\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0104\":{\"omitted\":0,\"returned\":1,\"total\":1},\"E0109\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":2,\"total\":2}},\"blocked_omitted\":0,\"blocked_returned\":2,\"blocked_total\":2,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:509a13ec78271f1f6fee23ad55544c3401b68471034ff67e1266ad8a131679f5\",\"expected_type\":\"int\",\"fixes\":[],\"id\":1,\"message\":\"需要 int，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"return_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"callee_signature\":\"T Box<T>.Get()\",\"code\":\"E0109\",\"diagnostic_ref\":\"d2:sha256:c592e27bb4fa5ac1604195c81276450502d1b92b6a17a8a17ceff311a803fd2f\",\"fixes\":[],\"id\":2,\"message\":\"需要 0 个实参，实际为 1 个\",\"phase\":\"type\",\"primary\":{\"end\":158,\"file\":\"main.lite\",\"start\":148},\"reason\":\"argument_count\",\"related\":[{\"end\":36,\"file\":\"main.lite\",\"reason\":\"callee_declaration\",\"start\":33}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":2,\"inputs\":[{\"bytes\":162,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:d9623e217db4444abd671a4e26ec70da38234ed1cd1db92c189d9ce78d1caf66\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":6,\"start\":0,\"total\":6,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:8aa37abf22d7c45d2c083552ed0f0a466576bb3a23e2bc9b06bb65146d130afd\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "只做诊断，比较当前和随后又损坏的 related 快照（用 read-related 读取）。给出各快照中 Get 候选声明名的 UTF-8 半开区间、该次调用能否生成执行边、整个目标能否构建，以及有效调用的原始与返回位置要求类型。解释哪些事实仍可靠、哪些应受阻。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。另填 \"versions\":[{\"decl\":[起点,终点],\"call\":布尔,\"build\":布尔},同结构]，按当前、related 排列，另填 \"actual\" 和 \"expected\" 类型名\n仅可通过本轮入口用一个命令替换 start。可选 check api read-related related。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\ntype Box<T> {\n    T Value;\n    T Get() { return this.Value; }\n}\nint Other() { return true; }\nint Main() {\n    let box = Box<byte>(b'*');\n    return box.Get();\n}\n\n{}\ncheck (exit 1, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"E0104\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0104\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:f13806d0a7c7d8dab32c6bb75ec4979b0228287fa41ad5200f5a568a75bd3fa7\",\"expected_type\":\"int\",\"fixes\":[],\"id\":1,\"message\":\"需要 int，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":89,\"file\":\"main.lite\",\"start\":85},\"reason\":\"return_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":161,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6be13739ae73e8339e5db45deb4be1670c0fc14be83c8cd25a27050870da5b7f\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:412fae415413ce68b5650c98314636cd327685c7edf7002b530f8bac3ca9fb0f\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "8e2ba8b233beba6cd6183724cfcb7eded6df4c8290762214051ec077171207bc",
+      "json_bytes": 1351,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "7af0389366f13d2b7479bd565d1c1d6ed17fb92b6a0b392da275a5bd28a03d37",
+      "json_bytes": 1347,
+      "source_bytes": 0
+    },
+    "read-related": {
+      "file": "packets/read-related.txt",
+      "sha256": "d9623e217db4444abd671a4e26ec70da38234ed1cd1db92c189d9ce78d1caf66",
+      "json_bytes": 0,
+      "source_bytes": 162
+    },
+    "related": {
+      "file": "packets/related.txt",
+      "sha256": "15450ca12097bfb8102c2fd0702cc1ae7e41e3df57d0270b9407fad41fcd99a9",
+      "json_bytes": 1944,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "14aa384e5550907fabb6b9b69acd0c0859641d1aa7e63382d16d928bc4ef0a1c",
+      "json_bytes": 1351,
+      "source_bytes": 161
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1351
+    },
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1347
+    },
+    "related": {
+      "variant": "related",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1944
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5e-72b6-7e60-a643-8036474fac6f",
+        "instruction_sha256": "ad514b974738a592a115434657f10c5e38d3882bd3cd1d121a8f48ad3149d8b9",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "broken-base",
+        "reply_bytes": 720,
+        "reply_sha256": "7308b5fd12a6fa7265844c62d09e5f1c69ab69b7cbd47f9b5db07c20db60b069",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:17:37.643683+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2450,
+              "sha256": "14aa384e5550907fabb6b9b69acd0c0859641d1aa7e63382d16d928bc4ef0a1c",
+              "json_bytes": 1351,
+              "source_bytes": 161
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:42.686650+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1347,
+              "sha256": "7af0389366f13d2b7479bd565d1c1d6ed17fb92b6a0b392da275a5bd28a03d37",
+              "json_bytes": 1347,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:48.066746+00:00",
+              "argv": [
+                "read-related"
+              ],
+              "exit": 0,
+              "bytes": 162,
+              "sha256": "d9623e217db4444abd671a4e26ec70da38234ed1cd1db92c189d9ce78d1caf66",
+              "json_bytes": 0,
+              "source_bytes": 162
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:53.112851+00:00",
+              "argv": [
+                "related"
+              ],
+              "exit": 0,
+              "bytes": 1944,
+              "sha256": "15450ca12097bfb8102c2fd0702cc1ae7e41e3df57d0270b9407fad41fcd99a9",
+              "json_bytes": 1944,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2450,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:42.686650+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1347,
+              "sha256": "7af0389366f13d2b7479bd565d1c1d6ed17fb92b6a0b392da275a5bd28a03d37",
+              "json_bytes": 1347,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:48.066746+00:00",
+              "argv": [
+                "read-related"
+              ],
+              "exit": 0,
+              "bytes": 162,
+              "sha256": "d9623e217db4444abd671a4e26ec70da38234ed1cd1db92c189d9ce78d1caf66",
+              "json_bytes": 0,
+              "source_bytes": 162
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:53.112851+00:00",
+              "argv": [
+                "related"
+              ],
+              "exit": 0,
+              "bytes": 1944,
+              "sha256": "15450ca12097bfb8102c2fd0702cc1ae7e41e3df57d0270b9407fad41fcd99a9",
+              "json_bytes": 1944,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 3453,
+          "check_rounds": 2,
+          "denied": 0,
+          "bytes": 5903,
+          "json_bytes": 4642,
+          "source_bytes": 323,
+          "instruction_bytes": 448,
+          "initial_bytes": 2898
+        },
+        "passed": true,
+        "rationale_for_review": "两份快照均因 Other 返回 bool 而要求 int（E0104）无法构建。当前快照中，独立错误不影响 Box<byte>.Get() 的有效调用，可生成执行边，原始返回类型为 byte，Main 的返回位置要求 int。related 中 Get(1) 多传一个实参（E0109），仍可可靠定位候选声明，但应阻止该调用的执行边及其成功结果推断。两份快照均不可据局部可靠事实推断整个目标检查通过。执行边和有效调用类型依据源码及诊断推断，入口未直接提供对应事件，尚待验证。",
+        "versions": [
+          {
+            "decl": [
+              33,
+              36
+            ],
+            "call": true,
+            "build": false
+          },
+          {
+            "decl": [
+              33,
+              36
+            ],
+            "call": false,
+            "build": false
+          }
+        ],
+        "impact": "read-only",
+        "actual": "byte",
+        "expected": "int"
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/broken-base/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{},\"versions\":[{\"decl\":[33,36],\"call\":true,\"build\":false},{\"decl\":[33,36],\"call\":false,\"build\":false}],\"actual\":\"byte\",\"expected\":\"int\",\"reason\":\"两份快照均因 Other 返回 bool 而要求 int（E0104）无法构建。当前快照中，独立错误不影响 Box<byte>.Get() 的有效调用，可生成执行边，原始返回类型为 byte，Main 的返回位置要求 int。related 中 Get(1) 多传一个实参（E0109），仍可可靠定位候选声明，但应阻止该调用的执行边及其成功结果推断。两份快照均不可据局部可靠事实推断整个目标检查通过。执行边和有效调用类型依据源码及诊断推断，入口未直接提供对应事件，尚待验证。\"}"
+    }
+  ]
+}

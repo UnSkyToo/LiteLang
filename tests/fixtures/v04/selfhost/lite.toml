@@ -1,0 +1,8 @@
+[project]
+name = "compiler"
+source = "src"
+
+[targets]
+lexer = "cmd.lexer"
+parser = "cmd.parser"
+resolver = "cmd.resolver"

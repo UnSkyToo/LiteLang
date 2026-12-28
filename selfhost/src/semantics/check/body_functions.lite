@@ -1,0 +1,231 @@
+import syntax.ast;
+
+// Names in parentheses and names with type arguments have wider syntax
+// spans than the identifier stored by resolve. Ignore comments in the gap.
+Site BodyIdentifier(ast.Tree tree, int file, ast.Node node) {
+    let at = At(file, node);
+    if (at.End - at.Start == node.Data.ByteLength) { return at; }
+    var i = at.Start;
+    let src = tree.Source;
+    while (i < at.End) {
+        let c = src.ByteAt(i);
+        if (c == b'/' && i + 1 < at.End && src.ByteAt(i + 1) == b'/') {
+            while (i < at.End && src.ByteAt(i) != b'\r' && src.ByteAt(i) != b'\n') { i += 1; }
+        } else if (c == b'_' || (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')) {
+            return Site(file, i, i + node.Data.ByteLength);
+        } else {
+            i += 1;
+        }
+    }
+    return at;
+}
+
+ValueInfo BodyName(mut World w, int body, ast.Node expr, Ty expected) {
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let site = BodyIdentifier(tree, file, expr);
+    let def = w.Lookup(site);
+    if (w.Kind(def) == "function") { return BodyAddress(mut w, file, expr, def); }
+    if (expr.Children.Count > 0) { w.Error(At(file, expr), "E1001", "unexpected_type_arguments", Absent()); }
+    if (def >= 0) {
+        if (let local = w.Locals.TryGet(def)) {
+            if (frame.Parent >= 0 && w.Location(def).Start < frame.At.Start) {
+                let mode = BodyCaptureMode(w, body, def);
+                return ValueInfo(local.Type, def, mode == "mut" && local.Writable, false);
+            }
+            return local;
+        }
+        if (w.Probing) {
+            if (let hint = w.Probes.TryGet(w.Location(def))) { return ValueInfo(hint, def, false, false); }
+        }
+        let origin = w.Location(def);
+        w.Error(site, "E0104", "value_required", origin);
+        return BodyValue(Unknown());
+    }
+    if (expr.Data == "this") {
+        if (w.Kind(frame.Def) == "method") {
+            let method = w.Get(frame.Def);
+            return ValueInfo(w.Get(method.Owner).Type, frame.Def, method.Mode == "mut", false);
+        }
+        if (frame.Parent < 0) { w.Error(site, "E0103", "missing_receiver", Absent()); }
+    } else if (expr.Data == "None") {
+        if (w.Types.Get(expected).Name == "Option") { return BodyValue(expected); }
+        w.Error(site, "E1101", "option_context_required", Absent());
+    } else if (!w.Seen.Contains(IssueKey(site, "E0103"))) {
+        w.Error(site, "E0104", "value_required", Absent());
+    }
+    // Missing user symbols have an E0103 at their exact name from resolve.
+    return BodyValue(Unknown());
+}
+
+ValueInfo BodyAddress(mut World w, int file, ast.Node expr, int def) {
+    let decl = w.Get(def);
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, expr);
+    let origin = w.Location(def);
+    var types = ListBuilder<Ty>();
+    foreach (let edge in expr.Children) {
+        if (edge.Role == "arg") {
+            let node = Child(tree, edge.Child);
+            let t = ParseType(mut w, file, node);
+            let pos = types.Count;
+            if (pos < decl.Params.Count && Known(t)) {
+                let parameter = w.Get(decl.Params[pos]);
+                let actual = w.Types.Get(t);
+                if ((!parameter.Borrowed && !Storable(w, t)) ||
+                    (parameter.Borrowed && (actual.Name == "void" || actual.Name == "fn" ||
+                     actual.Name == "Shared" || actual.Name == "Shared?"))) {
+                    w.Error(At(file, node), "E1001", "invalid_type_argument", origin);
+                }
+            }
+            types.Add(t);
+        }
+    }
+    let args = List<Ty>.From(move types);
+    if (args.Count != decl.Params.Count) {
+        w.Error(at, "E1002", "function_type_arguments_required", origin);
+        return ValueInfo(Unknown(), def, false, false);
+    }
+    foreach (let req in decl.Bounds) {
+        var i = 0;
+        while (i < args.Count) {
+            if (decl.Params[i] == req.Param) {
+                let bound = w.Types.Sub(req.Bound, decl.Params, args);
+                if (Known(bound) && Known(args[i]) && !Satisfies(mut w, args[i], bound)) {
+                    var code = "E1502";
+                    if (w.Types.Get(bound).Def < 0) { code = "E1501"; }
+                    w.Error(at, code, "function_constraint", req.At);
+                }
+            }
+            i += 1;
+        }
+    }
+    var parameters = ListBuilder<Ty>();
+    var modes = ListBuilder<string>();
+    foreach (let input in decl.Inputs) {
+        let t = w.Types.Sub(input.Type, decl.Params, args);
+        parameters.Add(t);
+        modes.Add(input.Mode);
+    }
+    let result = w.Types.Sub(decl.Type, decl.Params, args);
+    let error = w.Types.Sub(decl.Throws, decl.Params, args);
+    let signature = w.Types.Function("plain", List<string>.From(move modes),
+                                     List<Ty>.From(move parameters), result, error);
+    return ValueInfo(signature, def, false, true);
+}
+
+string BodyCaptureMode(World w, int body, int def) {
+    var i = w.Captures.Count;
+    while (i > 0) {
+        i -= 1;
+        let item = w.Captures[i];
+        if (item.Body < body) { break; }
+        if (item.Body == body && item.Def == def) { return item.Mode; }
+    }
+    return "";
+}
+
+void BodyCapture(mut World w, int body, ast.Node node, string mode) {
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let name = Part(tree, node, "name");
+    let at = At(file, name);
+    let def = w.Lookup(at);
+    let origin = w.Location(def);
+    if (w.Bodies[frame.Parent].Parent >= 0) {
+        w.Error(at, "E1702", "nested_capture", origin);
+    }
+    if (def < 0 || (w.Kind(def) != "parameter" && w.Kind(def) != "local") ||
+        !w.Locals.ContainsKey(def) || origin.File != file || origin.Start >= frame.At.Start) {
+        w.Error(at, "E1702", "invalid_capture", origin);
+        return;
+    }
+    if (BodyCaptureMode(w, body, def) != "") {
+        w.Error(at, "E1702", "duplicate_capture", origin);
+        return;
+    }
+    let local = w.Locals[def];
+    if (node.Data == "mut" && (!local.Writable || mode == "borrow")) {
+        w.Error(at, "E1702", "capture_not_writable", origin);
+    }
+    let info = w.Types.Get(local.Type);
+    if (info.Name == "Shared" || info.Name == "Shared?" ||
+        (info.Name == "fn" && info.Mode != "plain")) {
+        w.Error(at, "E1702", "invalid_capture_type", origin);
+    }
+    w.Captures.Add(Capture(body, at, def, node.Data));
+}
+
+// A reference must have an explicit capture, even when used as a callee.
+// The flow pass checks writes and moves on the actual path. A nested
+// lambda owns a separate capture list.
+void BodyCaptureUses(mut World w, int body, ast.Node node) {
+    if (node.Kind == "Lambda") { return; }
+    let frame = w.Bodies[body];
+    let file = frame.At.File;
+    let tree = w.Project.Files[file].Tree;
+    if (node.Kind == "Name") {
+        let at = BodyIdentifier(tree, file, node);
+        let def = w.Lookup(at);
+        if (node.Data == "this") { w.Error(at, "E1702", "receiver_capture", frame.At); }
+        if (def < 0 || (w.Kind(def) != "local" && w.Kind(def) != "parameter")) { return; }
+        let origin = w.Location(def);
+        if (origin.File != file || origin.Start >= frame.At.Start) { return; }
+        if (BodyCaptureMode(w, body, def) == "") { w.Error(at, "E1702", "missing_capture", origin); }
+        return;
+    }
+    foreach (let edge in node.Children) {
+        BodyCaptureUses(mut w, body, Child(tree, edge.Child));
+    }
+}
+
+ValueInfo BodyLambda(mut World w, int parent, ast.Node expr, Ty expected, string role) {
+    if (w.Probing) { return BodyValue(Unknown()); }
+    let file = w.Bodies[parent].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, expr);
+    let signature = w.Types.Get(expected);
+    let count = signature.Modes.Count;
+    let valid = signature.Name == "fn" && signature.Args.Count == count + 2;
+    var result = Unknown();
+    var failure = Unknown();
+    if (valid) {
+        result = signature.Args[count];
+        failure = signature.Args[count + 1];
+    } else {
+        w.Error(at, "E1701", "lambda_signature_required", Absent());
+    }
+    let body = w.Bodies.Count;
+    w.Bodies.Add(Body(-1, at, expr, result, failure, parent));
+    var pos = 0;
+    foreach (let edge in expr.Children) {
+        let part = Child(tree, edge.Child);
+        if (edge.Role == "capture") {
+            if (role != "argument" || (signature.Mode != "borrow" && signature.Mode != "borrow_mut")) {
+                w.Error(at, "E1703", "capturing_lambda_escape", At(file, part));
+            }
+            BodyCapture(mut w, body, part, signature.Mode);
+        }
+        if (edge.Role == "param") {
+            let def = w.Lookup(At(file, Part(tree, part, "name")));
+            var t = Unknown();
+            if (valid && pos < count) {
+                t = signature.Args[pos];
+                if (signature.Modes[pos] != part.Data) {
+                    w.Error(At(file, part), "E1701", "lambda_parameter_mode", at);
+                }
+            }
+            BodyLocal(mut w, def, t, part.Data == "mut", part.Data == "move");
+            pos += 1;
+        }
+    }
+    if (valid && pos != count) { w.Error(at, "E1701", "lambda_parameter_count", Absent()); }
+    let code = Part(tree, expr, "body");
+    BodyCaptureUses(mut w, body, code);
+    if (code.Kind == "Block") { BodyStatements(mut w, body, code); }
+    else { Eval(mut w, body, code, result, "return"); }
+    if (!valid) { return BodyValue(Unknown()); }
+    return BodyValue(expected);
+}

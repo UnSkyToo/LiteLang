@@ -1,0 +1,4 @@
+{"event":"Effects","declaration":{"file":"main.lite","start":302,"end":306,"kind":"function"},"requires_gc":true}
+{"event":"CallEdge","file":"main.lite","start":238,"end":248,"declaration":{"file":"main.lite","start":50,"end":54,"kind":"function"}}
+{"event":"Declaration","file":"main.lite","start":38,"end":42,"kind":"field","type":"Shared<Node>?"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

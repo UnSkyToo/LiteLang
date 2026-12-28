@@ -1,0 +1,17 @@
+enum Fault { Stop }
+int Sequence(borrow mut fn(int) -> int throws Fault action) throws Fault {
+    let first = action(8)?;
+    let second = action(5)?;
+    return first + second;
+}
+int Main() {
+    var total = 29;
+    match (Sequence([mut total] x => {
+        total += x;
+        if (x == 8) { throw Fault.Stop; }
+        return total;
+    })) {
+        Ok(n) => { return n; }
+        Err(e) => { return total; }
+    }
+}

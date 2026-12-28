@@ -114,7 +114,9 @@ impl Edits {
     pub(super) fn diagnostics(&self, before: &Value, after: &Value) -> Value {
         let normalize = |d: &Value| {
             let mut row = d.clone();
-            row.as_object_mut().unwrap().remove("id");
+            let fields = row.as_object_mut().unwrap();
+            fields.remove("id");
+            fields.remove("diagnostic_ref");
             row
         };
         let mut added = BTreeSet::new();
@@ -147,7 +149,10 @@ fn key(item: &Value) -> (String, String, u64, u64, String, String) {
         site["start"].as_u64().unwrap_or_default(),
         site["end"].as_u64().unwrap_or_default(),
         text(&item["target"]),
-        text(&item["instance"]),
+        match item.get("order").and_then(Value::as_u64) {
+            Some(index) => format!("{}-{index:020}", text(&item["kind"])),
+            None => text(&item["instance"]),
+        },
     )
 }
 

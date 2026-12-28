@@ -148,8 +148,80 @@ ast.NodeId Collection(mut Parser p, int depth) {
     return p.Make(ast.NodeKind.CollectionNode, start, List<ast.Edge>.From(move items), text, "");
 }
 
+// A list followed by a call is still a list unless the entire head matches.
+// Match arms consume their pattern and arrow before parsing the arm value.
+bool LambdaHead(Parser p) {
+    if (p.HasName()) { return Spells(p.Source, Peek(p), "=>"); }
+    if (!p.At("[") && !p.At("(")) { return false; }
+    var probe = Probe(p.Source, p.Cursor, p.Current);
+    if (probe.Eat("[")) {
+        while (true) {
+            probe.Eat("mut");
+            if (!probe.Name()) { return false; }
+            if (!probe.Eat(",")) { break; }
+        }
+        if (!probe.Eat("]")) { return false; }
+    }
+    if (probe.Eat("(")) {
+        if (!probe.Eat(")")) {
+            while (true) {
+                if (!probe.Eat("mut")) { probe.Eat("move"); }
+                if (!probe.Name()) { return false; }
+                if (!probe.Eat(",")) { break; }
+            }
+            if (!probe.Eat(")")) { return false; }
+        }
+    } else if (!probe.Name()) {
+        return false;
+    }
+    return probe.At("=>");
+}
+
+void LambdaName(mut Parser p, int depth, mut ListBuilder<ast.Edge> edges, bool capture) {
+    let start = p.Start();
+    let mode = Mode(mut p);
+    let name = Name(mut p, false, depth);
+    let child = [ast.Edge("name", name)];
+    if (capture) {
+        Add(mut edges, "capture", p.Make(ast.NodeKind.CaptureNode, start, child, mode, ""));
+    } else {
+        Add(mut edges, "param", p.Make(ast.NodeKind.LambdaParamNode, start, child, mode, ""));
+    }
+}
+
+ast.NodeId Lambda(mut Parser p, int depth) {
+    let start = p.Start();
+    var edges = ListBuilder<ast.Edge>();
+    if (p.Eat("[")) {
+        while (true) {
+            LambdaName(mut p, depth, mut edges, true);
+            if (!p.Eat(",")) { break; }
+        }
+        p.Need("]");
+    }
+    if (p.Eat("(")) {
+        if (!p.At(")")) {
+            while (true) {
+                LambdaName(mut p, depth, mut edges, false);
+                if (!p.Eat(",")) { break; }
+            }
+        }
+        p.Need(")");
+    } else {
+        LambdaName(mut p, depth, mut edges, false);
+    }
+    p.Need("=>");
+    if (p.At("{")) {
+        Add(mut edges, "body", Block(mut p, depth, ast.NodeKind.BlockNode));
+    } else {
+        Add(mut edges, "body", Expression(mut p, depth + 1, 1));
+    }
+    return p.ThroughLast(ast.NodeKind.LambdaNode, start, List<ast.Edge>.From(move edges), "");
+}
+
 ast.NodeId Prefix(mut Parser p, int depth) {
     let start = p.Start();
+    if (LambdaHead(p)) { return Lambda(mut p, depth); }
     if (p.At("match")) { return MatchNode(mut p, depth, true); }
     if (p.At("{")) { return Block(mut p, depth, ast.NodeKind.BlockExprNode); }
     if (p.At("[") || Initializer(p)) { return Collection(mut p, depth); }
@@ -237,13 +309,15 @@ void Fields(mut Parser p, int depth, bool binding, mut ListBuilder<ast.Edge> edg
     p.Need("}");
 }
 
-ast.NodeId Postfix(mut Parser p, ast.NodeId left, int start, int depth, bool path) {
+ast.NodeId Postfix(mut Parser p, ast.NodeId left, int start, int depth) {
     if (p.At("[")) { return Subscript(mut p, left, start, depth); }
     let target = ast.Edge("target", left);
     if (p.At(".") || p.At("?.")) {
         let optional = p.At("?.");
         p.Advance();
-        let name = Name(mut p, path, depth);
+        // Explicit method arguments belong to Member.name. OptionalMember
+        // keeps its v2 comparison grammar after the member name.
+        let name = Name(mut p, !optional, depth);
         let pair = [target, ast.Edge("name", name)];
         if (optional) { return p.Make(ast.NodeKind.OptionalMemberNode, start, pair, "", ""); }
         return p.Make(ast.NodeKind.MemberNode, start, pair, "", "");
@@ -289,13 +363,9 @@ ast.NodeId Expression(mut Parser p, int depth, int minimum) {
     if (!p.Check(depth, at)) { return p.Leaf(ast.NodeKind.ErrorExprNode, at, "E0006"); }
     if (!StartsValue(p)) { return p.Gap(ast.NodeKind.ErrorExprNode, "expression"); }
     p.Deepest = depth;
-    var path = p.HasName();
     var left = Prefix(mut p, depth);
     while (!p.Done()) {
         let op = p.Current.At;
-        // A type application closes the qualified path. A further member
-        // cannot introduce a second list of type arguments on the same path.
-        path = path && p.At(".") && p.Previous > 0 && p.Source.ByteAt(p.Previous - 1) != b'>';
         let power = Power(p);
         let height = p.Deepest + 1;
         if (power >= minimum) {
@@ -309,7 +379,7 @@ ast.NodeId Expression(mut Parser p, int depth, int minimum) {
         } else {
             if (!p.At("(") && !p.At("[") && !p.At(".") && !p.At("?.") &&
                 !p.At("with") && !(p.At("?") && p.Tree.Get(left).Kind == "Call")) { break; }
-            left = Postfix(mut p, left, at.Start, depth, path);
+            left = Postfix(mut p, left, at.Start, depth);
         }
         if (!p.Check(height, op)) { break; }
     }
@@ -349,11 +419,23 @@ ast.NodeId Arm(mut Parser p, int depth, bool expression) {
         Add(mut edges, "binding", Name(mut p, false, depth));
         p.Need(")");
     }
-    p.Need("=>");
-    if (expression) {
-        Add(mut edges, "body", Expression(mut p, depth + 1, 1));
+    if (expression && p.Fault == "" && !p.At("=>")) {
+        // A complete pattern still identifies the arm. Keep the comma or
+        // closing delimiter for the match and recover only the missing body.
+        if (p.Done() || p.At(",") || Close(p) || p.At(";")) {
+            Add(mut edges, "body", p.Gap(ast.NodeKind.ErrorExprNode, "=>"));
+        } else {
+            let body = p.Start();
+            let skipped = Synchronize(mut p, "arm", "=>", body, depth);
+            Add(mut edges, "body", p.Leaf(ast.NodeKind.ErrorExprNode, skipped, "E0005"));
+        }
     } else {
-        Add(mut edges, "body", Block(mut p, depth, ast.NodeKind.BlockNode));
+        p.Need("=>");
+        if (expression) {
+            Add(mut edges, "body", Expression(mut p, depth + 1, 1));
+        } else {
+            Add(mut edges, "body", Block(mut p, depth, ast.NodeKind.BlockNode));
+        }
     }
     return p.ThroughLast(ast.NodeKind.ArmNode, start, List<ast.Edge>.From(move edges), "");
 }
@@ -366,26 +448,35 @@ ast.NodeId MatchNode(mut Parser p, int depth, bool expression) {
     Add(mut edges, "subject", Expression(mut p, depth + 1, 1));
     p.Need(")");
     p.Need("{");
+    let checkpoint = p.Tree.ErrorCount();
+    let firstArm = p.Current.At;
+    var hasArm = false;
+    let errorKind = {
+        if (expression) { yield ast.NodeKind.ErrorExprNode; }
+        yield ast.NodeKind.ErrorStmtNode;
+    };
     if (p.At("}")) { p.Missing("arm", "error_node"); }
     while (!p.Done() && !Close(p) && !p.At(";")) {
         let before = p.Start();
-        if (!p.HasName()) {
-            Synchronize(mut p, "arm", "identifier", before, depth);
-        } else {
+        let errors = p.Tree.ErrorCount();
+        if (p.HasName()) {
             let arm = Arm(mut p, depth, expression);
             if (p.Fault == "") {
                 Add(mut edges, "arm", arm);
+                hasArm = true;
                 if (expression && p.Eat(",")) { continue; }
                 if (expression && !p.HasName()) { break; }
                 if (expression) { p.Need(","); }
                 continue;
             }
-            Synchronize(mut p, "arm", "", before, depth);
         }
+        if (p.Fault == "") { p.Fail("E0005", "identifier"); }
+        let rejected = Discard(mut p, "arm", errorKind, before, depth, errors);
+        Add(mut edges, "arm", rejected);
         if (p.Eat(",")) { continue; }
         if (before == p.Start()) { break; }
     }
-    p.Need("}");
+    p.FinishItems(!hasArm, checkpoint, firstArm, "arm");
     let kind = {
         if (expression) { yield ast.NodeKind.MatchExprNode; }
         yield ast.NodeKind.MatchStmtNode;

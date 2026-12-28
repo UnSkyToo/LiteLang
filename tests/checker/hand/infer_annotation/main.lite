@@ -1,0 +1,6 @@
+int Main() {
+    let xs: List<int> = [b'*'];
+    var result: int? = None;
+    result = Some(xs[0]);
+    return result ?? 0;
+}

@@ -1,0 +1,2 @@
+bool Same<T>(T a, T b) where T : Key { return a == b; }
+int Main() { if (Same(2, 2)) { return 42; } return 0; }

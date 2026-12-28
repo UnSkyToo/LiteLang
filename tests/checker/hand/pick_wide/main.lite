@@ -1,0 +1,8 @@
+T Pick<T>(T a, T b) { return a; }
+
+int Other() { return 4200; }
+
+int Main() {
+    let value = Pick<int>(b'A', 66);
+    return value;
+}

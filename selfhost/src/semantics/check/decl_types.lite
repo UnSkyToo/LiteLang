@@ -1,0 +1,211 @@
+import syntax.ast;
+
+int DeclArity(string name) {
+    if (name == "byte" || name == "bool" || name == "char" || name == "int" ||
+        name == "string" || name == "void" || name == "StringBuilder" || name == "StringView" ||
+        name == "ByteError" || name == "ScalarError" || name == "Equatable" || name == "Key") { return 0; }
+    if (name == "List" || name == "ListView" || name == "ListBuilder" || name == "Option" ||
+        name == "Set" || name == "SetBuilder" || name == "Shared" || name == "InsertResult") { return 1; }
+    if (name == "Dictionary" || name == "DictionaryBuilder" || name == "KeyValuePair") { return 2; }
+    return -1;
+}
+
+bool DeclBuiltinValue(string name) {
+    return name == "Some" || name == "None" || name == "print" || name == "this";
+}
+
+// Use the last identifier before '<', never an argument's name. A qualified
+// path may contain spaces and line comments on either side of its dot.
+Site DeclToken(int file, ast.Tree tree, ast.Node node) {
+    let span = node.Location;
+    let text = tree.Source;
+    if (span.End - span.Start == node.Data.ByteLength && span.End <= text.ByteLength) {
+        var last = node.Data.ByteLength;
+        while (last > 0 && node.Data.ByteAt(last - 1) != b'.') { last -= 1; }
+        return Site(file, span.Start + last, span.End);
+    }
+    var i = span.Start;
+    var at = Absent();
+    while (i < span.End && i < text.ByteLength) {
+        let b = text.ByteAt(i);
+        if (b == b'<') { break; }
+        if (b == b'/') {
+            while (i < span.End && text.ByteAt(i) != b'\n' && text.ByteAt(i) != b'\r') { i += 1; }
+        } else if (b == b'_' || (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')) {
+            let start = i;
+            i += 1;
+            while (i < span.End) {
+                let c = text.ByteAt(i);
+                if (c != b'_' && (c < b'a' || c > b'z') && (c < b'A' || c > b'Z') &&
+                    (c < b'0' || c > b'9')) { break; }
+                i += 1;
+            }
+            at = Site(file, start, i);
+        } else { i += 1; }
+    }
+    return at;
+}
+
+// A path through a value or record is deferred by name resolution. In
+// type position only an import can qualify a definition. Do not repeat
+// missing-name or dependency errors already owned by the resolver.
+bool DeclBadQualifier(World w, int file, ast.Node node) {
+    let path = node.Data;
+    var i = 0;
+    while (i < path.ByteLength && path.ByteAt(i) != b'.') { i += 1; }
+    if (i == path.ByteLength) { return false; }
+    let first = node.Location.Start;
+    let def = w.Lookup(Site(file, first, first + i));
+    if (def >= 0) {
+        if (w.Kind(def) == "enum") { return false; }
+        if (w.Kind(def) != "alias") { return true; }
+        i += 1;
+        while (i < path.ByteLength && path.ByteAt(i) != b'.') { i += 1; }
+        return i < path.ByteLength;
+    }
+    let prefix = path.SliceBytes(0, i);
+    return DeclArity(prefix) >= 0 || DeclBuiltinValue(prefix);
+}
+
+Ty DeclFunctionType(mut World w, int file, ast.Node node) {
+    let tree = w.Project.Files[file].Tree;
+    var modes = ListBuilder<string>();
+    var inputs = ListBuilder<Ty>();
+    var result = Unknown();
+    var failure = Unknown();
+    var valid = true;
+    foreach (let edge in node.Children) {
+        let part = Child(tree, edge.Child);
+        if (edge.Role == "param") {
+            let ty = DeclRead(mut w, file, Part(tree, part, "type"), false);
+            modes.Add(part.Data);
+            inputs.Add(ty);
+            if (!Known(ty)) { valid = false; }
+        } else if (edge.Role == "return") {
+            result = DeclRead(mut w, file, part, false);
+        } else if (edge.Role == "throws") {
+            failure = DeclRead(mut w, file, part, false);
+            if (!Known(failure)) { valid = false; }
+        }
+    }
+    if (!valid || !Known(result)) { return Unknown(); }
+    let ty = w.Types.Function(node.Data, List<string>.From(move modes), List<Ty>.From(move inputs), result, failure);
+    if (!Known(ty)) { w.Error(At(file, node), "E1003", "type_limit", Absent()); }
+    return ty;
+}
+
+Ty DeclRead(mut World w, int file, ast.Node node, bool bound) {
+    let tree = w.Project.Files[file].Tree;
+    if (node.Kind == "FunctionType") { return DeclFunctionType(mut w, file, node); }
+    if (node.Kind == "OptionalType") {
+        let inner = DeclRead(mut w, file, Part(tree, node, "inner"), false);
+        if (!Known(inner)) { return Unknown(); }
+        let info = w.Types.Get(inner);
+        if (info.Def < 0 && info.Name == "Shared") { return w.Types.Make("Shared?", -1, info.Args); }
+        let optional = w.Types.Make("Option", -1, [inner]);
+        if (!Known(optional)) { w.Error(At(file, node), "E1003", "type_limit", Absent()); }
+        return optional;
+    }
+    if (node.Kind != "Type" && node.Kind != "Name") { return Unknown(); }
+    let at = DeclToken(file, tree, node);
+    let def = w.Lookup(at);
+    let kind = w.Kind(def);
+    var valid = true;
+    var args = ListBuilder<Ty>();
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arg") { continue; }
+        let arg = DeclRead(mut w, file, Child(tree, edge.Child), false);
+        if (!Known(arg)) { valid = false; }
+        args.Add(arg);
+    }
+    var name = node.Data;
+    var arity = DeclArity(name);
+    let related = w.Location(def);
+    if (def >= 0) {
+        name = w.Name(def);
+        arity = w.Get(def).Params.Count;
+        if (kind != "type" && kind != "type_parameter" && kind != "enum" && kind != "interface") {
+            w.Error(at, "E0104", "expected_type", related);
+            return Unknown();
+        }
+    } else if (arity < 0) {
+        // Missing names and failed imports are already diagnosed by the index.
+        if (DeclBuiltinValue(name) || DeclBadQualifier(w, file, node)) {
+            w.Error(at, "E0104", "expected_type", Absent());
+        }
+        return Unknown();
+    }
+    let capability = kind == "interface" || (def < 0 && (name == "Key" || name == "Equatable"));
+    if (bound != capability) {
+        if (bound) { w.Error(at, "E1502", "expected_interface", related); }
+        else { w.Error(at, "E1502", "interface_as_value", related); }
+        return Unknown();
+    }
+    if (args.Count != arity) {
+        w.Error(At(file, node), "E1001", "type_arity", related);
+        return Unknown();
+    }
+    if (!valid) { return Unknown(); }
+    let ty = w.Types.Make(name, def, List<Ty>.From(move args));
+    if (!Known(ty)) { w.Error(At(file, node), "E1003", "type_limit", related); }
+    return ty;
+}
+
+Ty ParseType(mut World w, int file, ast.Node node) {
+    if (!w.Project.Files.IsValidIndex(file)) { return Unknown(); }
+    let bound = node.Kind == "Name" && (node.Data == "Key" || node.Data == "Equatable" ||
+        w.Kind(w.Lookup(DeclToken(file, w.Project.Files[file].Tree, node))) == "interface");
+    let ty = DeclRead(mut w, file, node, bound);
+    DeclCheckType(mut w, file, node, ty, false);
+    return ty;
+}
+
+bool Unique(World w, Ty t) {
+    let info = w.Types.Get(t);
+    if (info.Def >= 0) { return w.Get(info.Def).Unique; }
+    return info.Name == "StringBuilder" || info.Name == "ListBuilder" ||
+           info.Name == "DictionaryBuilder" || info.Name == "SetBuilder";
+}
+
+bool Storable(World w, Ty t) {
+    let info = w.Types.Get(t);
+    if (info.Def >= 0) {
+        let d = w.Get(info.Def);
+        let kind = w.Kind(info.Def);
+        if (kind == "type_parameter") { return !d.Borrowed; }
+        if ((kind != "type" && kind != "enum") || d.Mutable || d.Unique ||
+            d.Params.Count != info.Args.Count) { return false; }
+    } else {
+        let name = info.Name;
+        if (DeclArity(name) != info.Args.Count || name == "void" || name == "Key" ||
+            name == "Equatable" || name == "Shared" || name == "StringView" ||
+            name == "ListView" || Unique(w, t)) { return false; }
+    }
+    foreach (let arg in info.Args) {
+        if (!Storable(w, arg)) { return false; }
+    }
+    return true;
+}
+
+bool CanAssign(World w, Ty actual, Ty expected) {
+    let from = w.Types.Get(actual);
+    let to = w.Types.Get(expected);
+    if (from.Name == "" || to.Name == "") { return false; }
+    if (actual == expected) { return true; }
+    if (from.Def >= 0 || to.Def >= 0) { return false; }
+    if (from.Name == "byte" && to.Name == "int") { return true; }
+    if (to.Name == "Shared?") {
+        return from.Name == "null" || (from.Name == "Shared" && from.Args.Count == 1 && to.Args.Count == 1 &&
+                                      from.Args[0] == to.Args[0]);
+    }
+    if (from.Name != "fn" || to.Name != "fn" || to.Mode == "plain" ||
+        (from.Mode != "plain" && !(from.Mode == "borrow" && to.Mode == "borrow_mut"))) { return false; }
+    if (from.Args.Count != to.Args.Count || from.Modes.Count != to.Modes.Count) { return false; }
+    var i = 0;
+    while (i < from.Args.Count) {
+        if (from.Args[i] != to.Args[i]) { return false; }
+        if (i < from.Modes.Count && from.Modes[i] != to.Modes[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}

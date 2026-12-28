@@ -1,0 +1,353 @@
+import syntax.ast;
+
+// A negative slot means this expression does not carry a function. Locals
+// with ordinary types never get a slot or enter the callback solver.
+type InstScope {
+    int Frame;
+    int Body;
+    int File;
+    ast.Tree Tree;
+    InstMap Map;
+    int Yield;
+    Dictionary<int, int> Loop;
+}
+
+void InstScan(mut World w, mut InstGraph g, int frame) {
+    let context = g.Queue[frame];
+    let instance = w.Instances[context.Instance];
+    let body = w.Bodies[instance.Body];
+    if (body.Node.Kind == "External") {
+        let op = InstPlatform(w, body.Def);
+        if (op == "unknown") { g.Block(frame); }
+        else { g.Operation(frame, op); }
+        return;
+    }
+    let sig = g.Signatures[context.Instance - g.First];
+    let tree = w.Project.Files[body.At.File].Tree;
+    let root = Part(tree, body.Node, "body");
+    let scope = InstScope(frame, instance.Body, body.At.File, tree, sig.Map, -1, Dictionary<int, int>());
+    var env = DictionaryBuilder<int, int>();
+    foreach (let input in context.Inputs) { env.Upsert(input.Def, input.Slot); }
+    foreach (let param in sig.Inputs) {
+        if (w.Types.Get(param.Type).Name == "fn" && !env.ContainsKey(param.Def)) {
+            let slot = InstSlot(mut g);
+            if (context.LinkOnly) { InstOffer(mut g, slot, InstTarget.Unbound); }
+            else { InstOffer(mut g, slot, InstTarget.External); }
+            env.Add(param.Def, slot);
+        }
+    }
+    let value = InstWalk(mut w, mut g, scope, mut env, root);
+    if (root.Kind != "Block") { InstForward(mut g, value, context.Result); }
+}
+
+// A typed local keeps its declared signature after a bad initializer.
+// Propagate that failure separately from an unknown external callback.
+int InstBadBinding(mut InstGraph g) {
+    let slot = InstSlot(mut g);
+    InstOffer(mut g, slot, InstTarget.Invalid);
+    return slot;
+}
+
+bool InstIncompatible(World w, Site at) {
+    if (let info = w.Expressions.TryGet(at)) {
+        return info.Conversion == "no_implicit_conversion" && w.Types.Get(info.Expected).Name == "fn";
+    }
+    return false;
+}
+
+int InstName(mut World w, mut InstGraph g, InstScope scope, DictionaryBuilder<int, int> env, ast.Node expr) {
+    let at = At(scope.File, expr);
+    let ty = w.TypeOf(at);
+    if (InstIncompatible(w, at)) { return InstBadBinding(mut g); }
+    if (w.Types.Get(ty).Name != "fn") { return -1; }
+    let name = CallLeaf(scope.Tree, expr);
+    let def = w.Lookup(BodyIdentifier(scope.Tree, scope.File, name));
+    if (let slot = env.TryGet(def)) { return slot; }
+    let body = InstCallable(mut w, def);
+    if (body >= 0) {
+        let open = CallTypeArgs(mut w, scope.File, name);
+        if (InstGrowing(mut w, mut g, scope, def, List<Ty>(), open, at)) { return -1; }
+        let args = InstSubstitute(mut w, scope.Map, open, at, def);
+        let row = InstRegister(mut w, mut g, body, List<Ty>(), args, at);
+        return InstTake(mut w, mut g, scope.Frame, at, InstValue(row, List<InstPort>()));
+    }
+    return -1;
+}
+
+int InstLambda(mut World w, mut InstGraph g, InstScope scope, mut DictionaryBuilder<int, int> env, ast.Node expr) {
+    let at = At(scope.File, expr);
+    let outer = w.Instances[g.Queue[scope.Frame].Instance];
+    let body = g.Lambdas.TryGet(at) ?? -1;
+    if (body < 0 || w.Bodies[body].Parent != scope.Body) { g.Block(scope.Frame); return -1; }
+    let row = InstRegister(mut w, mut g, body, outer.OwnerArgs, outer.Args, at);
+    var ports = ListBuilder<InstPort>();
+    foreach (let edge in expr.Children) {
+        if (edge.Role == "capture") {
+            let capture = Child(scope.Tree, edge.Child);
+            let name = Part(scope.Tree, capture, "name");
+            let def = w.Lookup(At(scope.File, name));
+            if (let slot = env.TryGet(def)) {
+                var source = slot;
+                if (capture.Data == "mut") {
+                    // A borrowed closure can execute zero or more times.
+                    // Earlier reads must not observe a later write-back.
+                    source = InstSlot(mut g);
+                    InstForward(mut g, slot, source);
+                    env[def] = source;
+                }
+                ports.Add(InstPort(def, source));
+            }
+        }
+    }
+    let value = InstValue(row, List<InstPort>.From(move ports));
+    return InstTake(mut w, mut g, scope.Frame, at, value);
+}
+
+List<Ty> InstSubstitute(mut World w, InstMap map, List<Ty> open, Site at, int def) {
+    let before = w.Types.LimitErrors();
+    let args = InstTypes(mut w, map, open);
+    if (w.Types.LimitErrors() != before) {
+        let origin = w.Location(def);
+        w.Error(at, "E1003", "instance_growth", origin);
+    }
+    return args;
+}
+
+// Only the explicitly implemented contracts on the substituted receiver
+// authorize a dispatch. Same-named methods on unrelated records are inert.
+int InstDispatch(mut World w, InstScope scope, Invocation call, Ty receiver) {
+    let actual = w.Types.Get(receiver);
+    let param = w.Types.Get(call.Receiver).Def;
+    if (w.Kind(actual.Def) != "type" || w.Kind(param) != "type_parameter") { return -1; }
+    let declaration = w.Get(w.Get(param).Owner);
+    let name = w.Name(call.Def);
+    foreach (let contract in call.Contracts) {
+        let owner = w.Get(contract).Owner;
+        var matched = false;
+        foreach (let req in declaration.Bounds) {
+            if (req.Param == param && w.Types.Get(req.Bound).Def == owner) {
+                let bound = InstSub(mut w, scope.Map, req.Bound);
+                if (Satisfies(mut w, receiver, bound)) { matched = true; }
+            }
+        }
+        if (!matched || w.Name(contract) != name) { return -1; }
+    }
+    let def = w.Member(actual.Def, name);
+    if (w.Kind(def) != "method" || !w.Index.SymbolAt(def).Public) { return -1; }
+    return def;
+}
+
+void InstDirect(mut World w, mut InstGraph g, InstScope scope, Invocation call, InstCall site) {
+    var def = call.Def;
+    let at = call.At;
+    var kind = "direct";
+    if (call.Contracts.Count == 0 &&
+        InstGrowing(mut w, mut g, scope, def, call.OwnerArgs, call.Args, at)) { return; }
+    var ownerArgs = InstSubstitute(mut w, scope.Map, call.OwnerArgs, at, def);
+    if (call.Contracts.Count > 0) {
+        kind = "dispatch";
+        let receiver = InstSub(mut w, scope.Map, call.Receiver);
+        if (w.Library && w.Kind(w.Types.Get(receiver).Def) == "type_parameter") {
+            // A public open contract does not choose a concrete provider.
+            g.Unresolved(scope.Frame, at);
+            return;
+        }
+        def = InstDispatch(mut w, scope, call, receiver);
+        ownerArgs = w.Types.Get(receiver).Args;
+    }
+    let args = InstSubstitute(mut w, scope.Map, call.Args, at, def);
+    let body = InstCallable(mut w, def);
+    let row = InstRegister(mut w, mut g, body, ownerArgs, args, at);
+    InstInvoke(mut w, mut g, site, InstValue(row, List<InstPort>()), kind);
+}
+
+int InstInvocation(mut World w, mut InstGraph g, InstScope scope, mut DictionaryBuilder<int, int> env,
+                   ast.Node expr) {
+    let at = At(scope.File, expr);
+    let tree = scope.Tree;
+    let target = Part(tree, expr, "target");
+    var slot = -1;
+    if (target.Kind == "Member" || target.Kind == "OptionalMember") {
+        let receiver = Part(tree, target, "target");
+        InstWalk(mut w, mut g, scope, mut env, receiver);
+    } else if (target.Kind != "Invalid") {
+        // A direct target has no value expression. A local, returned
+        // function or lambda in this position must be evaluated exactly once.
+        slot = InstWalk(mut w, mut g, scope, mut env, target);
+    }
+    var args = ListBuilder<InstPort>();
+    var index = 0;
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "arg") { continue; }
+        let value = Part(tree, Child(tree, edge.Child), "value");
+        let input = InstWalk(mut w, mut g, scope, mut env, value);
+        if (input >= 0) { args.Add(InstPort(index, input)); }
+        index += 1;
+    }
+    if (let call = w.Calls.TryGet(at)) {
+        if (call.Body != scope.Body || !InstCallValid(w, call)) {
+            g.Block(scope.Frame);
+            if (w.Types.Get(call.Result).Name == "fn") { return InstBadBinding(mut g); }
+            return -1;
+        }
+        if (expr.Kind == "Shared") {
+            let effect = g.Effects[scope.Frame];
+            if (!effect.Gc) { g.Effects[scope.Frame] = effect with { Gc = true, Path = [at] }; }
+            return -1;
+        }
+        if (call.Builtin != "") {
+            if (call.Builtin == "print") { g.Operation(scope.Frame, "stdout"); }
+            return -1;
+        }
+        let kind = w.Kind(call.Def);
+        if (kind == "type" || kind == "variant" || kind == "enum") { return -1; }
+        var result = -1;
+        if (w.Types.Get(call.Result).Name == "fn") { result = InstSlot(mut g); }
+        var signature = Unknown();
+        if (slot >= 0) {
+            let original = w.TypeOf(At(scope.File, target));
+            signature = InstSub(mut w, scope.Map, original);
+        }
+        let site = InstCall(slot, scope.Frame, at, List<InstPort>.From(move args), result, signature);
+        if (slot >= 0) {
+            g.Calls.Add(site);
+        } else if (kind == "function" || kind == "method" || call.Contracts.Count > 0) {
+            InstDirect(mut w, mut g, scope, call, site);
+        } else {
+            InstInvoke(mut w, mut g, site, InstValue(-1, List<InstPort>()), "indirect");
+        }
+        if (InstIncompatible(w, at)) { return InstBadBinding(mut g); }
+        return result;
+    }
+    g.Block(scope.Frame);
+    return -1;
+}
+
+void InstRestore(mut DictionaryBuilder<int, int> env, Dictionary<int, int> initial) {
+    env.Clear();
+    foreach (let item in initial) { env.Add(item.Key, item.Value); }
+}
+
+int InstBranches(mut World w, mut InstGraph g, InstScope scope,
+                 mut DictionaryBuilder<int, int> env, ast.Node expr) {
+    let tree = scope.Tree;
+    var test = Part(tree, expr, "condition");
+    if (expr.Kind != "If") { test = Part(tree, expr, "subject"); }
+    let subject = InstWalk(mut w, mut g, scope, mut env, test);
+    let initial = env.ToDictionary();
+    var joined = DictionaryBuilder<int, int>();
+    var result = -1;
+    var hasElse = false;
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "then" && edge.Role != "else" && edge.Role != "arm") { continue; }
+        if (edge.Role == "else") { hasElse = true; }
+        InstRestore(mut env, initial);
+        var child = Child(tree, edge.Child);
+        if (edge.Role == "arm") {
+            if (subject >= 0 && Part(tree, child, "pattern").Data == "Ok") {
+                let binding = Part(tree, child, "binding");
+                let def = w.Lookup(At(scope.File, binding));
+                if (def >= 0) { env.Upsert(def, subject); }
+            }
+            child = Part(tree, child, "body");
+        }
+        let value = InstWalk(mut w, mut g, scope, mut env, child);
+        result = InstJoin(mut g, result, value);
+        foreach (let item in initial) {
+            let prior = joined.TryGet(item.Key) ?? -1;
+            let next = InstJoin(mut g, prior, env[item.Key]);
+            joined.Upsert(item.Key, next);
+        }
+    }
+    InstRestore(mut env, initial);
+    foreach (let item in joined) {
+        var slot = item.Value;
+        if (expr.Kind == "If" && !hasElse) { slot = InstJoin(mut g, slot, initial[item.Key]); }
+        env[item.Key] = slot;
+    }
+    return result;
+}
+
+int InstWalk(mut World w, mut InstGraph g, InstScope scope,
+             mut DictionaryBuilder<int, int> env, ast.Node expr) {
+    let kind = expr.Kind;
+    let tree = scope.Tree;
+    if (kind == "Call" || kind == "Shared") {
+        return InstInvocation(mut w, mut g, scope, mut env, expr);
+    }
+    if (kind == "Lambda") { return InstLambda(mut w, mut g, scope, mut env, expr); }
+    if (kind == "Name") { return InstName(mut w, mut g, scope, env, expr); }
+    if (kind == "Member" || kind == "OptionalMember") {
+        let base = Part(tree, expr, "target");
+        InstWalk(mut w, mut g, scope, mut env, base);
+        return InstName(mut w, mut g, scope, env, expr);
+    }
+    if (kind == "Bind" || kind == "Assign") {
+        var left = Part(tree, expr, "name");
+        if (kind == "Assign") {
+            left = Part(tree, expr, "target");
+            if (left.Kind != "Name") { InstWalk(mut w, mut g, scope, mut env, left); }
+        }
+        let right = Part(tree, expr, "value");
+        var value = InstWalk(mut w, mut g, scope, mut env, right);
+        if (left.Kind == "Name") {
+            let def = w.Lookup(BodyIdentifier(tree, scope.File, left));
+            if (let local = w.Locals.TryGet(def)) {
+                if (w.Types.Get(local.Type).Name == "fn" && value < 0) { value = InstBadBinding(mut g); }
+            }
+            if (value < 0) { return -1; }
+            if (def >= 0) { env.Upsert(def, value); }
+            let outputs = g.Queue[scope.Frame].Outputs;
+            foreach (let port in outputs) {
+                if (port.Def == def) { InstForward(mut g, value, port.Slot); }
+            }
+        }
+        return -1;
+    }
+    if (kind == "Return" || kind == "Yield") {
+        let value = InstWalk(mut w, mut g, scope, mut env, Part(tree, expr, "value"));
+        var destination = scope.Yield;
+        if (kind == "Return") { destination = g.Queue[scope.Frame].Result; }
+        InstForward(mut g, value, destination);
+        return -1;
+    }
+    if (kind == "Propagate" || kind == "Unary") {
+        var role = "target";
+        if (kind == "Unary") { role = "operand"; }
+        return InstWalk(mut w, mut g, scope, mut env, Part(tree, expr, role));
+    }
+    if (kind == "MatchExpr" || kind == "MatchStmt" || kind == "If") {
+        return InstBranches(mut w, mut g, scope, mut env, expr);
+    }
+    if (kind == "Break" || kind == "Continue") {
+        foreach (let item in scope.Loop) { InstForward(mut g, env[item.Key], item.Value); }
+        return -1;
+    }
+    if ((kind == "While" || kind == "Foreach") && env.Count > 0) {
+        let initial = env.ToDictionary();
+        foreach (let item in initial) {
+            let slot = InstSlot(mut g);
+            InstForward(mut g, item.Value, slot);
+            env[item.Key] = slot;
+        }
+        let header = env.ToDictionary();
+        foreach (let edge in expr.Children) {
+            InstWalk(mut w, mut g, scope with { Loop = header }, mut env, Child(tree, edge.Child));
+        }
+        foreach (let item in header) { InstForward(mut g, env[item.Key], item.Value); }
+        InstRestore(mut env, header);
+        return -1;
+    }
+    var nested = scope;
+    var result = -1;
+    if (kind == "BlockExpr") {
+        if (w.Types.Get(w.TypeOf(At(scope.File, expr))).Name == "fn") { result = InstSlot(mut g); }
+        nested = scope with { Yield = result };
+    }
+    foreach (let edge in expr.Children) {
+        if (edge.Role == "type" || edge.Role == "annotation" || edge.Role == "binding" ||
+            edge.Role == "name" || edge.Role == "type_arg") { continue; }
+        InstWalk(mut w, mut g, nested, mut env, Child(tree, edge.Child));
+    }
+    return result;
+}

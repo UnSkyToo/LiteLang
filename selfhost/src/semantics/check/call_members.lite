@@ -1,0 +1,256 @@
+import syntax.ast;
+
+string CallStatic(World w, int file, ast.Node base, ast.Node prefix) {
+    if (prefix.Kind != "Name") { return ""; }
+    let def = w.Lookup(CallWord(w, file, prefix));
+    if (def >= 0) { return w.Kind(def); }
+    if (base.Kind != "Name") { return ""; }
+    let n = prefix.Data;
+    if (n == "Option" || n == "InsertResult" || n == "List" || n == "Set" ||
+        n == "Dictionary" || n == "string" || n == "byte" || n == "char") { return "builtin"; }
+    return "";
+}
+
+bool CallExternal(World w, int file, int def) {
+    if (def < 0) { return false; }
+    return w.Project.Files[file].Module != w.Project.Files[w.Location(def).File].Module;
+}
+
+void CallAccess(mut World w, Site at, int def) {
+    if (CallExternal(w, at.File, def) && !w.Index.SymbolAt(def).Public) {
+        let related = w.Location(def);
+        w.Error(at, "E0604", "private_member", related);
+    }
+}
+
+void CallConstructorAccess(mut World w, Site at, int def) {
+    if (!CallExternal(w, at.File, def)) { return; }
+    let related = w.Location(def);
+    let tree = w.Project.Files[related.File].Tree;
+    if (w.Index.SymbolAt(def).Public) {
+        foreach (let edge in w.Get(def).Node.Children) {
+            if (edge.Role == "member" && Child(tree, edge.Child).Kind == "Constructor") { return; }
+        }
+    }
+    w.Error(at, "E0604", "private_constructor", related);
+}
+
+CallSignature CallConstruct(mut World w, CallContext ctx, ast.Node name, int def, bool sharing) {
+    let t = ParseType(mut w, ctx.At.File, name);
+    let decl = w.Get(def);
+    let related = w.Location(def);
+    if (w.Kind(def) != "type" || !Known(t)) {
+        if (Known(t)) { w.Error(ctx.Target, "E0108", "record_required", related); }
+        return CallEmpty(def);
+    }
+    CallConstructorAccess(mut w, ctx.Target, def);
+    let args = w.Types.Get(t).Args;
+    var fields = ListBuilder<ParamInfo>();
+    foreach (let member in decl.Members) {
+        if (w.Kind(member) != "field") { continue; }
+        let field = w.Get(member);
+        let ty = w.Types.Sub(field.Type, decl.Params, args);
+        let info = w.Types.Get(ty);
+        if (!sharing && (info.Name == "Shared" || info.Name == "Shared?")) {
+            let link = w.Location(member);
+            w.Error(ctx.Target, "E0108", "requires_shared_constructor", link);
+        }
+        var mode = "read";
+        if (Unique(w, ty)) { mode = "move"; }
+        fields.Add(ParamInfo(member, ty, mode));
+    }
+    var result = t;
+    if (sharing) {
+        if (!decl.Mutable || decl.Unique) { w.Error(ctx.Target, "E0108", "invalid_shared_type", related); }
+        result = w.Types.Make("Shared", -1, [t]);
+    }
+    return CallSignature(def, "", Unknown(), "read", args, List<Ty>(), List<ParamInfo>.From(move fields),
+                         result, Unknown(), List<int>(), true);
+}
+
+Ty CallUnderlying(mut World w, Site at, Ty receiver, bool optional) {
+    if (!optional || !Known(receiver)) { return receiver; }
+    let info = w.Types.Get(receiver);
+    if (info.Name == "Option" && info.Args.Count == 1) { return info.Args[0]; }
+    w.Error(at, "E1101", "optional_receiver_required", Absent());
+    return Unknown();
+}
+
+bool CallEquivalent(CallSignature a, CallSignature b) {
+    if (a.Mode != b.Mode || a.Result != b.Result || a.Throws != b.Throws ||
+        a.Inputs.Count != b.Inputs.Count) { return false; }
+    var i = 0;
+    foreach (let param in a.Inputs) {
+        if (param.Mode != b.Inputs[i].Mode || param.Type != b.Inputs[i].Type) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The canonical representative is used for substitution only. Keep each
+// source in declaration order, independent of the spelling of the where list.
+CallSignature CallConstrained(mut World w, CallContext ctx, Ty receiver, int param, string name) {
+    let decl = w.Get(w.Get(param).Owner);
+    var sources = ListBuilder<int>();
+    var first = CallEmpty(-1);
+    var conflict = false;
+    foreach (let req in decl.Bounds) {
+        if (req.Param != param) { continue; }
+        let bound = w.Types.Get(req.Bound);
+        let member = w.Member(bound.Def, name);
+        if (w.Kind(member) != "method") { continue; }
+        let next = CallDeclared(mut w, member, receiver, bound.Args, List<int>());
+        // The declaration pass owns conflicting and duplicate bounds.
+        // Retain every source here, without selecting an executable target.
+        if (CallAmbiguous(w, receiver, bound.Def) ||
+            (first.Def >= 0 && !CallEquivalent(first, next))) {
+            conflict = true;
+        }
+        if (first.Def < 0 || member < first.Def) { first = next; }
+        var pos = sources.Count;
+        while (pos > 0 && sources[pos - 1] > member) { pos -= 1; }
+        if (pos > 0 && sources[pos - 1] == member) { continue; }
+        sources.Add(member);
+        var j = sources.Count - 1;
+        while (j > pos) {
+            let prior = sources[j - 1];
+            sources.Set(j, prior);
+            j -= 1;
+        }
+        sources.Set(pos, member);
+    }
+    let contracts = List<int>.From(move sources);
+    if (first.Def < 0 || conflict) {
+        if (first.Def < 0) {
+            let related = w.Location(param);
+            w.Error(ctx.Target, "E1502", "missing_method_constraint", related);
+        }
+        CallBind(mut w, ctx.Target, -1, "", contracts, "constraint");
+        return CallEmpty(-1) with { Contracts = contracts, Receiver = receiver };
+    }
+    CallBind(mut w, ctx.Target, first.Def, "", contracts, "");
+    return first with { Contracts = contracts };
+}
+
+CallSignature CallMethod(mut World w, CallContext ctx, ValueInfo value, ast.Node name) {
+    let receiver = CallUnderlying(mut w, ctx.Target, value.Type, ctx.Optional);
+    if (!Known(receiver)) {
+        CallBlocked(mut w, ctx.Target, "receiver_type");
+        return CallEmpty(-1);
+    }
+    let info = w.Types.Get(receiver);
+    var sig = CallEmpty(-1);
+    if (w.Kind(info.Def) == "type_parameter") {
+        CallRejectTypes(mut w, ctx.Target, name);
+        sig = CallConstrained(mut w, ctx, receiver, info.Def, name.Data);
+    } else if (info.Def >= 0) {
+        let member = w.Member(info.Def, name.Data);
+        if (w.Kind(member) != "method") {
+            let related = w.Location(member);
+            w.Error(ctx.Target, "E0108", "method_required", related);
+            if (member < 0) { CallBlocked(mut w, ctx.Target, "missing_member"); }
+            else { CallBind(mut w, ctx.Target, member, "", List<int>(), ""); }
+            return CallEmpty(member) with { Receiver = receiver };
+        }
+        CallAccess(mut w, ctx.Target, member);
+        CallBind(mut w, ctx.Target, member, "", List<int>(), "");
+        let declared = CallDeclared(mut w, member, receiver, info.Args, List<int>());
+        sig = CallGeneric(mut w, ctx, name, declared);
+    } else {
+        CallRejectTypes(mut w, ctx.Target, name);
+        sig = CallBuiltinMethod(mut w, ctx, receiver, name.Data);
+    }
+    if (sig.Mode == "mut" && !value.Writable && !ctx.Optional) {
+        // Flow diagnoses the exact permission loss on the receiver path,
+        // including read-only captures. Keep the candidate out of the graph.
+        return sig with { Permitted = false };
+    }
+    return sig;
+}
+
+ValueInfo CallField(mut World w, Site at, ValueInfo value, string name) {
+    if (!Known(value.Type)) {
+        CallBlocked(mut w, at, "receiver_type");
+        return CallValue(Unknown());
+    }
+    var info = w.Types.Get(value.Type);
+    if (info.Name == "Shared" && info.Args.Count == 1) { info = w.Types.Get(info.Args[0]); }
+    if (info.Def < 0) { return CallBuiltinField(mut w, at, value.Type, name); }
+    let member = w.Member(info.Def, name);
+    if (member < 0) {
+        let related = w.Location(info.Def);
+        w.Error(at, "E0108", "missing_field", related);
+        CallBlocked(mut w, at, "missing_member");
+        return CallValue(Unknown());
+    }
+    CallBind(mut w, at, member, "", List<int>(), "");
+    CallAccess(mut w, at, member);
+    let field = w.Get(member);
+    if (w.Kind(member) != "field") {
+        let related = w.Location(member);
+        w.Error(at, "E0108", "field_required", related);
+        return CallValue(Unknown());
+    }
+    let params = w.Get(info.Def).Params;
+    let t = w.Types.Sub(field.Type, params, info.Args);
+    return ValueInfo(t, member, value.Writable && field.Mutable, false);
+}
+
+ValueInfo CallProperty(mut World w, int body, ast.Node expr) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let base = Part(tree, expr, "target");
+    let name = Part(tree, expr, "name");
+    let at = CallWord(w, file, name);
+    let prefix = CallLeaf(tree, base);
+    let owner = CallStatic(w, file, base, prefix);
+    let optional = expr.Kind == "OptionalMember";
+    CallRejectTypes(mut w, at, name);
+    if (owner == "enum" || owner == "builtin") {
+        if (optional) { w.Error(at, "E1101", "optional_qualifier", Absent()); }
+        let ty = ParseType(mut w, file, prefix);
+        let sig = CallVariant(mut w, at, ty, name.Data, false);
+        return CallValue(sig.Result);
+    }
+    if (owner == "alias") {
+        CallRejectTypes(mut w, At(file, prefix), prefix);
+        let def = w.Lookup(at);
+        if (def >= 0) {
+            let related = w.Location(def);
+            w.Error(at, "E0108", "value_required", related);
+        }
+        return CallValue(Unknown());
+    }
+    let value = Eval(mut w, body, base, Unknown(), "receiver");
+    let t = CallUnderlying(mut w, at, value.Type, optional);
+    let result = CallField(mut w, at, value with { Type = t }, name.Data);
+    if (!optional) { return result; }
+    return CallValue(CallLift(mut w, at, result.Type));
+}
+
+ValueInfo CallWith(mut World w, int body, ast.Node expr) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let base = Part(tree, expr, "target");
+    let value = Eval(mut w, body, base, Unknown(), "receiver");
+    let info = w.Types.Get(value.Type);
+    if (Known(value.Type)) {
+        if (w.Kind(info.Def) != "type" || !Storable(w, value.Type)) {
+            let related = w.Location(info.Def);
+            w.Error(At(file, base), "E0104", "immutable_record_required", related);
+        } else { CallConstructorAccess(mut w, At(file, expr), info.Def); }
+    }
+    var seen = DictionaryBuilder<string, Site>();
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "field") { continue; }
+        let update = Child(tree, edge.Child);
+        let name = Part(tree, update, "name");
+        let at = CallWord(w, file, name);
+        if (let prior = seen.TryGet(name.Data)) {
+            w.Error(at, "E0101", "duplicate_field_update", prior);
+        } else { seen.Add(name.Data, at); }
+        let field = CallField(mut w, at, value, name.Data);
+        Eval(mut w, body, Part(tree, update, "value"), field.Type, "assignment");
+    }
+    return CallValue(value.Type);
+}

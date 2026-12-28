@@ -1,0 +1,10 @@
+enum Fault { Bad }
+int Take(move ListBuilder<int> items) throws Fault { throw Fault.Bad; }
+int Main() {
+    var b = ListBuilder<int>();
+    match (Take(move b)) {
+        Ok(_) => { return 1; }
+        Err(_) => { b.Add(0); }
+    }
+    return 0;
+}

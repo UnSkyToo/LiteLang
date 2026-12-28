@@ -1,0 +1,6 @@
+Option<int?> Wrap(Option<int> n) { return Some(n); }
+int Main() {
+    let nested = Wrap(None);
+    if (let n = nested) { return n ?? 42; }
+    return 0;
+}

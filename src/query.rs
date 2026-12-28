@@ -13,6 +13,8 @@ mod context;
 mod page;
 mod relations;
 mod syntax;
+mod typed;
+pub use typed::typed;
 #[cfg(test)]
 mod tests;
 

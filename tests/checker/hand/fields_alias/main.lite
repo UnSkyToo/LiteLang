@@ -1,0 +1,6 @@
+mutable type Pair { mut int A; mut int B; }
+int Add(mut int a, mut int b) { return a + b; }
+int Main() {
+    var p = Pair(20, 22);
+    return Add(mut p.A, mut p.A);
+}

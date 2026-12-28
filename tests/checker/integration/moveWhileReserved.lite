@@ -1,0 +1,6 @@
+int Main() {
+    var b = StringBuilder();
+    b.Append("hi");
+    b.Append(string.From(move b));
+    return 19;
+}

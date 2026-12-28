@@ -1,0 +1,4 @@
+interface Source { int Read(); }
+int Read<T>(T item) where T : Source { return item.Read(); }
+int Unused<T>(T item) { return Read(item); }
+int Main() { return 0; }

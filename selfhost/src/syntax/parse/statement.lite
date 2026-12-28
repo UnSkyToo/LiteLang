@@ -33,11 +33,18 @@ ast.NodeId Bind(mut Parser p, int depth) {
         let skipped = Synchronize(mut p, "statement", "identifier", start, depth);
         return p.Leaf(ast.NodeKind.ErrorStmtNode, skipped, "E0005");
     }
-    let name = Name(mut p, false, depth);
+    let name = ast.Edge("name", Name(mut p, false, depth));
+    let annotation = {
+        if (p.Eat(":")) { yield Some(TypeItem(mut p, depth)); }
+        yield Option<ast.NodeId>.None;
+    };
     p.Need("=");
-    let value = Transfer(mut p, depth);
+    let value = ast.Edge("value", Transfer(mut p, depth));
     EndStatement(mut p);
-    return p.Make(ast.NodeKind.BindNode, start, [ast.Edge("name", name), ast.Edge("value", value)], op, "");
+    if (let ty = annotation) {
+        return p.Make(ast.NodeKind.BindNode, start, [name, ast.Edge("annotation", ty), value], op, "");
+    }
+    return p.Make(ast.NodeKind.BindNode, start, [name, value], op, "");
 }
 
 ast.NodeId Exit(mut Parser p, int depth) {
@@ -136,9 +143,10 @@ ast.NodeId Block(mut Parser p, int depth, ast.NodeKind kind) {
     while (!p.Done() && !p.At("}") && !p.At("else")) {
         if (DeclarationStart(p)) { break; }
         let before = p.Start();
+        let checkpoint = p.Tree.ErrorCount();
         let item = Statement(mut p, depth + 1);
         if (p.Fault != "") {
-            Add(mut statements, "stmt", Discard(mut p, "statement", ast.NodeKind.ErrorStmtNode, before, depth + 1));
+            Add(mut statements, "stmt", Discard(mut p, "statement", ast.NodeKind.ErrorStmtNode, before, depth + 1, checkpoint));
         } else {
             Add(mut statements, "stmt", item);
         }

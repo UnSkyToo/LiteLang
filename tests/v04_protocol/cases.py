@@ -1,6 +1,7 @@
 """Names v1 inputs. Coordinates come from literals, never from a compiler."""
 from dataclasses import dataclass
 from pathlib import Path
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ("--project", "lite.toml")
@@ -388,7 +389,175 @@ def sources():
                      dict(event="Summary", declarations=size + 1, uses=size + 1, deferred=0))
 
 
-def cases(project):
+def lambdas():
+    # The list and the two references inside the block have the same external
+    # declarations. The block shares its Lambda scope with the parameter.
+    expr = "[limit, mut total] (item) => { total += item + limit; }"
+    body = "{ var total: int = 0; Each(" + expr + "); return total; }"
+    for project in (False, True):
+        file = ENTRY if project else MAIN
+        files = {file: ("\ufeff// 💡\r\nint Run(int limit, borrow mut fn(int) -> void Each) " + body).encode()}
+        if project:
+            files["lite.toml"] = ONE
+        m = Manual(files)
+        if project:
+            m.module("cmd.app", [file], "app")
+        else:
+            m.module("main", [file])
+
+        def at(token, number=1):
+            return mark(files, file, token, number)
+
+        outer, inner = at(body), at(expr)
+        m.scope(outer)
+        m.add(dict(event="Scope", **inner, kind="function", parent=outer))
+        m.declare(at("Run"), "function", "Run")
+        limit = m.declare(at("limit"), "parameter", "limit", outer)
+        each = m.declare(at("Each"), "parameter", "Each", outer)
+        total = m.declare(at("total"), "local", "total", outer)
+        item = m.declare(at("item"), "parameter", "item", inner)
+        for number in range(1, 5):
+            m.add(use(at("int", number), "type", "int"))
+        m.add(use(at("void"), "type", "void"))
+        m.add(use(at("Each", 2), "call", each))
+        for number in (2, 3):
+            m.add(use(at("limit", number), "read", limit))
+            m.add(use(at("total", number), "write", total))
+        m.add(use(at("item", 2), "read", item))
+        m.add(use(at("total", 4), "read", total))
+        yield m.finish("v05-capture-" + ("project" if project else "file"),
+                       (1, 1, 2, 5, 12, 0, 0), ALL if project else (MAIN,))
+
+    # Omission is a checker error. Names v1 must still expose the outer binding.
+    for label, head in (("explicit", "[limit] x"), ("omitted", "x"), ("shadow", "limit")):
+        shadow = label == "shadow"
+        expr = head + (" => limit" if shadow else " => x + limit")
+        body = "{ let fn: fn(int) -> int = " + expr + "; return fn(limit); }"
+        files = {MAIN: ("int Run(int limit) " + body).encode()}
+
+        def at(token, number=1):
+            return mark(files, MAIN, token, number)
+
+        m = Manual(files)
+        m.module("main", [MAIN])
+        inner, outer = at(expr), at(body)
+        m.scope(outer)
+        m.add(dict(event="Scope", **inner, kind="function", parent=outer))
+        m.declare(at("Run"), "function", "Run")
+        limit = m.declare(at("limit"), "parameter", "limit", outer)
+        fn = m.declare(at("fn"), "local", "fn", outer)
+        for number in range(1, 5):
+            m.add(use(at("int", number), "type", "int"))
+        if shadow:
+            m.declare(at("limit", 2), "parameter", "limit", inner)
+            m.add(diagnostic(at("limit", 2), "E1401", at("limit")))
+        else:
+            x = m.declare(at("x"), "parameter", "x", inner)
+            m.add(use(at("x", 2), "read", x))
+        for number in {"explicit": (2, 3, 4), "omitted": (2, 3), "shadow": (3, 4)}[label]:
+            m.add(use(at("limit", number), "read", limit))
+        m.add(use(at("fn", 3), "call", fn))
+        uses = {"explicit": 9, "omitted": 8, "shadow": 7}[label]
+        yield m.finish("v05-" + label, (1, 1, 2, 4, uses, 0, int(shadow)))
+
+    files = {MAIN: b"void Run() { let f = [missing] (x) => x; return x; }"}
+    yield Case("v05-no-leak", files, exit=1, required=(
+        diagnostic(mark(files, MAIN, "missing"), "E0103"),
+        diagnostic(mark(files, MAIN, "x", 3), "E0103"),
+        use(mark(files, MAIN, "x", 2), "read", definition(mark(files, MAIN, "x"), "parameter")),
+        dict(event="Summary", errors=2)))
+
+
+def generic_names():
+    contract = "interface Sink<T> where T : Key { void Emit(T value); }"
+    body = "{ return dst.Map<U>(arg); }"
+    method = "U Pick<U, borrow S>(S dst, U arg) where S : Sink<V> " + body
+    owner = "type Box<V> : Sink<V> { " + method + " }"
+    files = {MAIN: (contract + "\n" + owner).encode()}
+
+    def at(token, number=1):
+        return mark(files, MAIN, token, number)
+
+    m = Manual(files)
+    m.module("main", [MAIN])
+    m.scope(at(body))
+    sink = m.declare(at("Sink"), "interface", "Sink")
+    t = m.declare(at("T"), "type_parameter", "T", at(contract))
+    m.declare(at("Emit"), "method", "Emit", at(contract), public=True)
+    m.declare(at("value"), "parameter", "value", at("void Emit(T value);"))
+    m.declare(at("Box"), "type", "Box")
+    v = m.declare(at("V"), "type_parameter", "V", at(owner))
+    m.declare(at("Pick"), "method", "Pick", at(owner))
+    u = m.declare(at("U", 2), "type_parameter", "U", at(method))
+    # Two preceding Sink tokens start with S.
+    s = m.declare(at("S", 3), "type_parameter", "S", at(method))
+    dst = m.declare(at("dst"), "parameter", "dst", at(body))
+    arg = m.declare(at("arg"), "parameter", "arg", at(body))
+    for spelling, target, occurrences in (("T", t, (2, 3)), ("Key", "Key", (1,)), ("void", "void", (1,)),
+                                          ("Sink", sink, (2, 3)), ("V", v, (2, 3)), ("U", u, (1, 3, 4)),
+                                          ("S", s, (4, 5))):
+        for n in occurrences:
+            m.add(use(at(spelling, n), "type", target))
+    m.add(use(at("dst", 2), "read", dst))
+    m.add(use(at("Map"), "call", reason="receiver_type"))
+    m.add(use(at("arg", 2), "read", arg))
+    yield m.finish("v05-method", (1, 1, 1, 11, 16, 1, 0))
+
+    # Equal-length alias switches must change the referenced definition, even
+    # when its name and its byte coordinates within the defining file agree.
+    for module in ("left", "east", "hide"):
+        files = {"lite.toml": ONE, ENTRY: (
+            f"import {module} as api;\nvoid Run(borrow fn(api.Tag) -> int throws api.Fail cb) "
+            "{ let id: fn(api.Tag) -> api.Tag = x => x; }").encode()}
+        for path in ("left", "east", "hide"):
+            files[f"src/{path}/defs.lite"] = ((b"    " if path == "hide" else b"pub ") +
+                                              b"type Tag {} pub type Fail {}")
+        file = f"src/{module}/defs.lite"
+        private = module == "hide"
+        checks = [dict(event="Module", module=module, files=[file], targets=["app"]),
+                  use(mark(files, ENTRY, "Fail"), "type", definition(mark(files, file, "Fail"), "type")),
+                  dict(event="Summary", modules=2, files=2, errors=3 if private else 0)]
+        for n in (1, 2, 3, 4):
+            checks.append(use(mark(files, ENTRY, "api", n + 1), "qualifier",
+                              definition(mark(files, ENTRY, "api"), "alias")))
+        tag = mark(files, file, "Tag")
+        for n in (1, 2, 3):
+            ref = mark(files, ENTRY, "Tag", n)
+            checks.append(use(ref, "type", definition(tag, "type"), "private" if private else None))
+            if private:
+                checks.append(diagnostic(ref, "E0604", tag))
+        yield Case("v05-alias-" + module, files, ALL, int(private), required=tuple(checks))
+
+
+V04 = ROOT / "tests/fixtures/v04"
+OLD_TARGETS = ("lexer", "parser", "resolver")
+TARGETS = ("checker", *OLD_TARGETS)
+
+
+def selfhost(project, *, frozen=False, prefix=""):
+    files = {"lite.toml": project.read_bytes()}
+    files.update({p.relative_to(project.parent).as_posix(): p.read_bytes()
+                  for p in sorted((project.parent / "src").rglob("*.lite"))})
+    entries = tomllib.loads(files["lite.toml"].decode("utf-8-sig"))["targets"]
+    targets = sorted(entries)
+    expected = OLD_TARGETS if frozen else TARGETS
+    if entries != {name: "cmd." + name for name in expected}:
+        raise ValueError(f"{project} expected targets {expected}, got {entries}")
+    for target in [*targets, "all"]:
+        selected = targets if target == "all" else [target]
+        args = ALL if target == "all" else PROJECT + ("--target", target)
+        checks = [dict(event="Declaration", module=entries[name], file=f"src/cmd/{name}/main.lite",
+                       name="Main", kind="function", targets=[name]) for name in selected]
+        checks.extend((dict(event="Declaration", module="syntax.scanner", kind="function", name="Next",
+                           targets=selected), dict(event="Module", module="std.io", targets=selected)))
+        if frozen and target == "all":
+            # Published v0.4.0 figures. Never apply these to the moving source tree.
+            checks.append(dict(event="Summary", files=31, modules=17, scopes=1389,
+                               declarations=2242, uses=12131, deferred=2407))
+        yield Case(prefix + "selfhost-" + target, files, args, required=tuple(checks))
+
+
+def cases(project, *, v04=False):
     yield from local_cases()
     yield from homonyms()
     yield from aliases()
@@ -403,15 +572,15 @@ def cases(project):
         yield Case("legacy-" + entry, old, (entry + ".lite",), required=(
             dict(event="Declaration", module=entry, kind="function", name="Main"),
             dict(event="Declaration", module="scanner", kind="function", name="Next")))
-    files = {"lite.toml": project.read_bytes()}
-    files.update({p.relative_to(project.parent).as_posix(): p.read_bytes()
-                  for p in sorted((project.parent / "src").rglob("*.lite"))})
-    targets = ["lexer", "parser", "resolver"]
-    for target in [*targets, "all"]:
-        selected = targets if target == "all" else [target]
-        args = ALL if target == "all" else PROJECT + ("--target", target)
-        yield Case("selfhost-" + target, files, args, required=(
-            *(dict(event="Declaration", module="cmd." + name, file=f"src/cmd/{name}/main.lite",
-                   name="Main", kind="function", targets=[name]) for name in selected),
-            dict(event="Declaration", module="syntax.scanner", kind="function", name="Next", targets=selected),
-            dict(event="Module", module="std.io", targets=selected)))
+    yield from selfhost(V04 / "selfhost/lite.toml", frozen=True, prefix="" if v04 else "v04-")
+    if not v04:
+        yield from lambdas()
+        yield from generic_names()
+        files = {MAIN: (V04 / "controls/sample.lite").read_bytes()}
+        limit = definition(mark(files, MAIN, "limit"), "local")
+        yield Case("v05-batch", files, required=(
+            use(mark(files, MAIN, "limit", 2), "read", limit),
+            use(mark(files, MAIN, "limit", 3), "read", limit),
+            use(mark(files, MAIN, "ReportTo", 2), "call", reason="receiver_type"),
+            use(mark(files, MAIN, "Report", 4), "call", reason="receiver_type")))
+        yield from selfhost(project)

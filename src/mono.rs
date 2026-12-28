@@ -4,7 +4,11 @@
 use crate::{ast::*, diag::Diagnostic, facts::Facts, project::Sources};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
+mod callbacks;
 mod lower;
+
+#[cfg(test)]
+mod tests;
 
 const MAX_INSTANCES: usize = 4096;
 const MAX_TYPE_DEPTH: usize = 64;
@@ -12,29 +16,65 @@ const MAX_TYPE_NODES: usize = 16384;
 
 type Result<T> = std::result::Result<T, Box<Diagnostic>>;
 
+/// Index in one plan. The declaration and semantic arguments, never this
+/// number or a generated symbol, identify an instance across analyses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InstanceId(pub usize);
+
 #[derive(Debug)]
 pub struct Instance {
+    pub id: InstanceId,
     pub declaration: String,
     pub symbol: String,
+    pub owner_arity: usize,
     pub arguments: Vec<Ty>,
     pub site: Span,
+}
+
+impl Instance {
+    pub fn owner_arguments(&self) -> &[Ty] {
+        &self.arguments[..self.owner_arity]
+    }
+
+    pub fn function_arguments(&self) -> &[Ty] {
+        &self.arguments[self.owner_arity..]
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Plan {
     pub program: Program,
     pub facts: Facts,
+    /// Symbols needed by the backend, including bodies used only as values.
     pub reachable: BTreeSet<String>,
     pub instances: Vec<Instance>,
+    /// The execution graph does not include address-taking edges.
+    pub addresses: std::collections::BTreeMap<String, Vec<(String, Span)>>,
+    pub(crate) summaries: Option<crate::graph::Dependencies>,
 }
 
 impl Plan {
+    pub fn link_io(&self) -> bool {
+        self.facts.io.values().any(|streams| !streams.is_empty())
+    }
+
     pub fn manifest(&self, sources: &Sources) -> serde_json::Value {
         use serde_json::json;
-        let deps = crate::graph::Dependencies::analyze(&self.facts);
+        let fallback;
+        let deps = match &self.summaries {
+            Some(deps) => deps,
+            None => {
+                fallback = crate::graph::Dependencies::analyze(&self.facts);
+                &fallback
+            }
+        };
         serde_json::Value::Array(self.instances.iter().map(|i| json!({
             "symbol":i.symbol, "declaration":display_name(&i.declaration),
             "type_arguments":i.arguments.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "owner_type_arguments":i.owner_arguments().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "function_type_arguments":i.function_arguments().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "called":deps.reachable.contains(&i.symbol),
+            "conditional_effects":deps.conditional(&i.symbol),
             "io":deps.io(&i.symbol),"effects":deps.effects(&i.symbol),"requires_gc":deps.requires_gc(&i.symbol),
             "site":{"file":sources.files[i.site.file].path,"start":i.site.start,"end":i.site.end}
         })).collect())
@@ -47,11 +87,21 @@ struct Definition<'a> {
     function: &'a Function,
 }
 
-impl<'a> Definition<'a> {
-    fn params(&self) -> &'a [Name] {
-        self.owner
-            .map_or(&self.function.type_params, |t| &t.type_params)
+impl Definition<'_> {
+    fn owner_params(&self) -> &[Name] {
+        self.owner.map_or(&[], |t| &t.type_params)
     }
+
+    fn params(&self) -> impl Iterator<Item = &Name> {
+        self.owner_params().iter().chain(&self.function.type_params)
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct InstanceKey {
+    declaration: String,
+    owner_arity: usize,
+    arguments: Vec<Ty>,
 }
 
 struct Planner<'a> {
@@ -62,7 +112,7 @@ struct Planner<'a> {
     option: EnumDecl,
     layouts: HashMap<Ty, String>,
     pending: VecDeque<(Ty, Span)>,
-    names: HashMap<(String, Vec<Ty>), String>,
+    names: HashMap<InstanceKey, InstanceId>,
     methods: HashMap<String, Vec<Function>>,
     plan: Plan,
 }
@@ -71,14 +121,25 @@ fn invalid(site: Span, message: impl Into<String>) -> Box<Diagnostic> {
     Box::new(Diagnostic::new("E1003", site, message))
 }
 
-fn children(ty: &Ty) -> &[Ty] {
-    match ty {
+fn children(ty: &Ty) -> impl Iterator<Item = &Ty> {
+    let fields: &[Ty] = match ty {
         Ty::Generic(_, args) | Ty::Shared(SharedTarget { args, .. }, _) => args,
         Ty::Option(t) | Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
             std::slice::from_ref(t.as_ref())
         }
         _ => &[],
-    }
+    };
+    let signature = match ty {
+        Ty::Function(sig) => Some(sig),
+        _ => None,
+    };
+    fields.iter().chain(signature.into_iter().flat_map(|sig| {
+        sig.params
+            .iter()
+            .map(|(_, t)| t)
+            .chain(std::iter::once(&sig.ret))
+            .chain(&sig.throws)
+    }))
 }
 
 fn budget(ty: &Ty, at: Span) -> Result<()> {
@@ -89,23 +150,60 @@ fn budget(ty: &Ty, at: Span) -> Result<()> {
         if depth > MAX_TYPE_DEPTH || count > MAX_TYPE_NODES {
             return Err(invalid(at, "具体类型嵌套过深或展开后过大"));
         }
-        stack.extend(children(t).iter().map(|item| (item, depth + 1)));
+        stack.extend(children(t).map(|item| (item, depth + 1)));
     }
     Ok(())
 }
 
 impl<'a> Planner<'a> {
+    // A reference such as Grow<List<T>> also instantiates its target when it
+    // occurs in a value position, even if nobody ends up calling that value.
+    // Use the innermost containing body, excluding the lambda declared at
+    // the reference itself.
+    fn address_edges(&self) -> std::collections::BTreeMap<&String, Vec<(String, Span)>> {
+        let mut edges = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (&site, target) in &self.facts.function_values {
+            if !self.facts.type_args.contains_key(&site) {
+                continue;
+            }
+            let owner = self
+                .functions
+                .iter()
+                .filter(|(_, d)| {
+                    let span = d.function.span;
+                    span.file == site.file
+                        && span.start <= site.start
+                        && site.end <= span.end
+                        && span != site
+                })
+                .min_by_key(|(_, d)| d.function.span.end - d.function.span.start);
+            if let Some((name, _)) = owner {
+                edges.entry(name).or_default().push((target.clone(), site));
+            }
+        }
+        for calls in edges.values_mut() {
+            calls.sort_by_key(|(_, span)| *span);
+        }
+        edges
+    }
+
     // A type parameter can pass through a recursion unchanged or be replaced
     // by a constant. Only cycles containing a wrapping edge force growth.
     fn validate_cycles(&self) -> Result<()> {
         type Vertex<'a> = (&'a str, usize);
         let mut edges = HashMap::<Vertex, Vec<(Vertex, Span)>>::new();
         let mut wraps = vec![];
-        for (caller, calls) in &self.facts.calls {
+        let addresses = self.address_edges();
+        for (caller, calls) in self
+            .facts
+            .calls
+            .iter()
+            .chain(addresses.iter().map(|(&k, v)| (k, v)))
+        {
             let Some(def) = self.functions.get(caller) else {
                 continue;
             };
-            if def.params().is_empty() {
+            if def.params().next().is_none() {
                 continue;
             }
             for (callee, site) in calls {
@@ -114,8 +212,7 @@ impl<'a> Planner<'a> {
                         let mut stack = vec![(ty, false)];
                         while let Some((arg, wrapped)) = stack.pop() {
                             if let Ty::Param(name) = arg
-                                && let Some(from) =
-                                    def.params().iter().position(|p| &p.text == name)
+                                && let Some(from) = def.params().position(|p| &p.text == name)
                             {
                                 let src = (caller.as_str(), from);
                                 let dst = (callee.as_str(), to);
@@ -124,7 +221,7 @@ impl<'a> Planner<'a> {
                                     wraps.push((src, dst, *site, ty));
                                 }
                             }
-                            stack.extend(children(arg).iter().map(|t| (t, true)));
+                            stack.extend(children(arg).map(|t| (t, true)));
                         }
                     }
                 }
@@ -190,6 +287,20 @@ impl<'a> Planner<'a> {
     // else uses exactly the same native representation as a non-generic type.
     fn lower_ty(&mut self, ty: &Ty, site: Span) -> Result<Ty> {
         Ok(match ty {
+            Ty::Function(sig) => Ty::Function(Box::new(FnType {
+                mode: sig.mode,
+                params: sig
+                    .params
+                    .iter()
+                    .map(|(mode, t)| Ok((*mode, self.lower_ty(t, site)?)))
+                    .collect::<Result<_>>()?,
+                ret: self.lower_ty(&sig.ret, site)?,
+                throws: sig
+                    .throws
+                    .as_ref()
+                    .map(|t| self.lower_ty(t, site))
+                    .transpose()?,
+            })),
             Ty::Generic(name, args) if ty.table().is_some() => {
                 let types = args
                     .iter()
@@ -277,60 +388,77 @@ impl<'a> Planner<'a> {
     }
 
     fn request(&mut self, name: &str, args: Vec<Ty>, site: Span) -> Result<String> {
-        let key = (name.to_owned(), args);
-        if let Some(sym) = self.names.get(&key) {
-            return Ok(sym.clone());
-        }
         let Some(&def) = self.functions.get(name) else {
             return Err(invalid(
                 site,
                 format!("未找到调用目标 {}", display_name(name)),
             ));
         };
-        if def.params().len() != key.1.len() {
+        let owner_arity = def.owner_params().len();
+        let arity = owner_arity + def.function.type_params.len();
+        if arity != args.len() {
             return Err(invalid(
                 site,
                 format!(
                     "{} 实例需要 {} 个类型实参，实际 {} 个",
                     display_name(name),
-                    def.params().len(),
-                    key.1.len()
+                    arity,
+                    args.len()
                 ),
             ));
+        }
+        for arg in &args {
+            budget(arg, site)?;
+        }
+        // The checker has already resolved aliases and canonicalized Option,
+        // lists and nominal declarations. Never key on rendered type text.
+        let key = InstanceKey {
+            declaration: name.to_owned(),
+            owner_arity,
+            arguments: args,
+        };
+        if let Some(id) = self.names.get(&key) {
+            return Ok(self.plan.instances[id.0].symbol.clone());
         }
         if self.names.len() >= MAX_INSTANCES {
             return Err(invalid(site, "可达函数实例超过 4096 个"));
         }
-        for arg in &key.1 {
-            budget(arg, site)?
-        }
-        let symbol = if let Some(owner) = def.owner {
-            let ty = if key.1.is_empty() {
+        let id = InstanceId(self.plan.instances.len());
+        let mut symbol = if let Some(owner) = def.owner {
+            let ty = if owner_arity == 0 {
                 Ty::Named(owner.name.text.clone())
             } else {
-                Ty::Generic(owner.name.text.clone(), key.1.clone())
+                Ty::Generic(
+                    owner.name.text.clone(),
+                    key.arguments[..owner_arity].to_vec(),
+                )
             };
             format!("{}.{}", self.layout(&ty, site)?, def.function.name.text)
-        } else if key.1.is_empty() {
-            name.to_string()
         } else {
-            format!("{name}$F{}", self.names.len())
+            name.to_string()
         };
+        if !def.function.type_params.is_empty() {
+            symbol.push_str(&format!("$F{}", id.0));
+        }
         self.plan.reachable.insert(symbol.clone());
         self.plan.instances.push(Instance {
+            id,
             declaration: name.to_owned(),
             symbol: symbol.clone(),
-            arguments: key.1.clone(),
+            owner_arity,
+            arguments: key.arguments.clone(),
             site,
         });
-        self.names.insert(key, symbol.clone());
+        self.names.insert(key, id);
         Ok(symbol)
     }
 }
 
-pub fn prepare(program: &Program, facts: &Facts) -> Result<Plan> {
+/// Index open definitions only. This phase does not request an instance,
+/// lower a body or assign a concrete layout.
+fn declarations<'a>(program: &'a Program, facts: &'a Facts) -> Planner<'a> {
     let mut functions = HashMap::new();
-    for f in &program.functions {
+    for f in program.functions.iter().chain(facts.lambdas.values()) {
         functions.insert(
             f.name.text.clone(),
             Definition {
@@ -355,7 +483,7 @@ pub fn prepare(program: &Program, facts: &Facts) -> Result<Plan> {
         .enums
         .remove(0);
     option.variants[0].payload.as_mut().unwrap().ty = Ty::Param(option.type_params[0].text.clone());
-    let mut planner = Planner {
+    Planner {
         facts,
         functions,
         option,
@@ -374,20 +502,42 @@ pub fn prepare(program: &Program, facts: &Facts) -> Result<Plan> {
         names: HashMap::new(),
         methods: HashMap::new(),
         plan: Plan::default(),
-    };
+    }
+}
+
+pub(crate) fn check_growth(program: &Program, facts: &Facts) -> Result<()> {
+    declarations(program, facts).validate_cycles()
+}
+
+pub fn prepare(program: &Program, facts: &Facts) -> Result<Plan> {
+    let mut planner = declarations(program, facts);
     planner.validate_cycles()?;
-    if !program.allow_library {
+    if program.allow_library {
+        // Public wrappers with a closed signature have concrete callees even
+        // in file-only API mode. Keep open declarations as contracts.
+        if !facts.dispatch.is_empty()
+            || !facts.indirect.is_empty()
+            || !facts.function_values.is_empty()
+        {
+            for (name, site) in crate::graph::entry_points(program) {
+                if planner.functions[&name].params().next().is_none() {
+                    planner.request(&name, vec![], site)?;
+                }
+            }
+        }
+    } else {
         let entry = planner
             .functions
             .get("Main")
             .ok_or_else(|| invalid(Span::default(), "缺少 Main"))?;
         planner.request("Main", vec![], entry.function.name.span)?;
-        let mut index = 0;
-        while index < planner.plan.instances.len() {
-            planner.generate(index)?;
-            index += 1;
-        }
-        planner.finish_layouts()?;
     }
+    let mut index = 0;
+    while index < planner.plan.instances.len() {
+        planner.generate(index)?;
+        index += 1;
+    }
+    planner.finish_layouts()?;
+    callbacks::resolve(program, facts, &mut planner.plan);
     Ok(planner.plan)
 }

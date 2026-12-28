@@ -1,0 +1,3 @@
+interface Hidden { int Read(); }
+pub int Get<T>(T item) where T : Hidden { return item.Read(); }
+int Main() { return 0; }

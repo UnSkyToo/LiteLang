@@ -117,7 +117,7 @@ impl Checker<'_, '_> {
                 return Value::new(Ty::Error);
             }
         };
-        self.borrow(base, false);
+        self.borrow_receiver(base, false, span);
         self.arity(span, count, args.len());
         let mut result = Value::new(ty);
         if result.ty == Ty::View {

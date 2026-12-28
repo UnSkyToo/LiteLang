@@ -1,0 +1,6 @@
+{"event":"Access","file":"main.lite","start":401,"end":402,"mode":"move"}
+{"event":"Call","file":"main.lite","start":391,"end":422,"declaration":{"file":"main.lite","start":152,"end":156,"kind":"function"},"result_type":"int","valid":true,"throws":"Fault"}
+{"event":"Cleanup","file":"main.lite","start":404,"end":415,"owner":"caller","path":"b","exit":"propagate"}
+{"event":"Cleanup","file":"main.lite","start":254,"end":273,"owner":"callee","path":"b","exit":"throw"}
+{"event":"Cleanup","file":"main.lite","start":280,"end":296,"owner":"callee","path":"b","exit":"return"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

@@ -29,9 +29,30 @@ fn untyped_literal(expr: &Expr) -> bool {
             refs.is_empty() && items.iter().all(untyped_literal)
         }
         ExprKind::Pair(k, v) => untyped_literal(k) && untyped_literal(v),
+        ExprKind::Spread(value) => untyped_literal(value),
         ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Name(n) if n.text == "Some") =>
         {
             matches!(args.as_slice(), [arg] if arg.mode == Mode::Read && untyped_literal(&arg.expr))
+        }
+        _ => false,
+    }
+}
+
+// A block or nested collection can need a target while also moving a value.
+// Probe in isolation only when such an operand needs a peer. The ordinary
+// check below remains strictly left-to-right, including failed expressions.
+fn may_need_hint(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block(_) | ExprKind::Match(..) => true,
+        ExprKind::List(items) | ExprKind::Collection(_, _, items) => items
+            .iter()
+            .any(|item| generic::needs_context(item) || may_need_hint(item)),
+        ExprKind::Spread(source) => generic::needs_context(source) || may_need_hint(source),
+        ExprKind::Pair(k, v) => {
+            generic::needs_context(expr) || may_need_hint(k) || may_need_hint(v)
+        }
+        ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Name(n) if n.text == "Some") => {
+            args.iter().any(|arg| may_need_hint(&arg.expr))
         }
         _ => false,
     }
@@ -43,6 +64,8 @@ pub(super) struct Element<'a> {
     target: Option<&'a Ty>,
     inferred: Option<Ty>,
     deferred: Vec<&'a Expr>,
+    uses: Vec<Span>,
+    hint: Option<Ty>,
 }
 
 impl<'a> Element<'a> {
@@ -51,15 +74,22 @@ impl<'a> Element<'a> {
             target,
             inferred: target.cloned(),
             deferred: vec![],
+            uses: vec![],
+            hint: None,
         }
     }
 
     pub(super) fn item(&mut self, checker: &mut Checker, expr: &'a Expr) -> Option<Value> {
+        self.uses.push(expr.span);
         if self.target.is_none() && untyped_literal(expr) {
             self.deferred.push(expr);
             return None;
         }
-        let value = checker.expr_expected(expr, self.target);
+        let target = self.target.or_else(|| {
+            let hint = self.hint.as_ref()?;
+            (may_need_hint(expr) && checker.argument_type(expr) == Ty::Error).then_some(hint)
+        });
+        let value = checker.expr_expected(expr, target);
         if checker
             .symbols
             .constraint(&value.ty, expr.span, checker.errors)
@@ -81,6 +111,13 @@ impl<'a> Element<'a> {
     }
 
     pub(super) fn finish(self, checker: &mut Checker) -> Option<Ty> {
+        if let Some(ty) = &self.inferred {
+            for site in self.uses {
+                // Earlier bytes may need promotion only after seeing an int.
+                // A spread's *container* never receives an element target.
+                checker.facts.expected.insert(site, ty.clone());
+            }
+        }
         for expr in self.deferred {
             let value = checker.expr_expected(expr, self.inferred.as_ref());
             if let Some(ty) = &self.inferred {
@@ -88,6 +125,36 @@ impl<'a> Element<'a> {
             }
         }
         self.inferred
+    }
+
+    pub(super) fn hint_from(&mut self, checker: &mut Checker, items: &[Expr], column: usize) {
+        if self.target.is_some() || items.len() < 2 || !items.iter().any(may_need_hint) {
+            return;
+        }
+        for item in items {
+            let ty = match &item.kind {
+                ExprKind::Pair(k, v) => checker.argument_type(if column == 0 { k } else { v }),
+                ExprKind::Spread(source) => {
+                    let ty = checker.argument_type(source);
+                    match &ty {
+                        Ty::List(t) | Ty::ListView(t) => (**t).clone(),
+                        _ if let Some((key, value, false)) = ty.table() => {
+                            if column == 0 {
+                                key.clone()
+                            } else {
+                                value.cloned().unwrap_or(Ty::Error)
+                            }
+                        }
+                        _ => continue,
+                    }
+                }
+                _ => checker.argument_type(item),
+            };
+            if !matches!(ty, Ty::Error | Ty::Void | Ty::Null) {
+                self.hint = Some(ty);
+                break;
+            }
+        }
     }
 }
 
@@ -121,6 +188,7 @@ impl Checker<'_, '_> {
             return Value::new(Ty::Error);
         }
         let mut element = Element::new(target);
+        element.hint_from(self, items, 0);
         let mut count = Some(0i32);
         let mut empty_spreads = vec![];
         for item in items {
@@ -129,7 +197,11 @@ impl Checker<'_, '_> {
                     empty_spreads.push((item.span, source));
                     continue;
                 }
-                let value = self.spread_source(item.span, source, expected);
+                let list_hint = element.hint.as_ref().and_then(|ty| {
+                    (may_need_hint(item) && self.argument_type(source) == Ty::Error)
+                        .then(|| Ty::List(Box::new(ty.clone())))
+                });
+                let value = self.spread_source(item.span, source, expected.or(list_hint.as_ref()));
                 match &value.ty {
                     Ty::List(t) | Ty::ListView(t) => element.merge(self, source.span, t),
                     Ty::Error => {}
@@ -262,7 +334,7 @@ impl Checker<'_, '_> {
         if write {
             self.writable(base, receiver, false);
         }
-        self.borrow(base, write);
+        self.borrow_receiver(base, write, span);
         self.arity(span, params.len(), args.len());
         let mut indices = [None; 2];
         for (i, (arg, param)) in args.iter().zip(params).enumerate() {
@@ -428,6 +500,7 @@ impl Checker<'_, '_> {
                 self.record_count(base, receiver.collection_count());
             }
         }
+        self.end_loans(mark, span);
         self.loans.truncate(mark);
         Value::new(t)
     }
@@ -461,6 +534,7 @@ impl Checker<'_, '_> {
             },
             |e| self.list_bound(e),
         );
+        self.end_loans(mark, span);
         self.loans.truncate(mark);
         let constant = self.range_count(a, b, receiver.collection_count());
         Value {
@@ -711,6 +785,86 @@ mod tests {
     }
 
     #[test]
+    fn getters_produce_values_before_receiver_activation() {
+        let source = main(
+            "var b = ListBuilder<int>(); b.Add(41); b.Add(b.Count);
+            b.Add(b[0]); b.Set(0, b.Get(1)); b.Reserve(b.Capacity);",
+        );
+        let facts = crate::check(&source, true).unwrap().facts;
+        for call in [
+            "b.Add(b.Count)",
+            "b.Add(b[0])",
+            "b.Set(0, b.Get(1))",
+            "b.Reserve(b.Capacity)",
+        ] {
+            let start = source.find(call).unwrap();
+            let site = Span::new(start, start + call.len());
+            assert_eq!(facts.receiver_modes[&site], Mode::Mut);
+            let phases = facts
+                .accesses
+                .iter()
+                .filter(|a| a.site.start == start && a.related == Some(site))
+                .map(|a| a.action)
+                .collect::<Vec<_>>();
+            assert_eq!(phases, ["reserve", "activate", "release"]);
+        }
+        let d = reject(&main("var b = ListBuilder<int>(); b.Add(b[0]);"), "E1302");
+        assert!(d.message.contains("越界"));
+    }
+
+    #[test]
+    fn context_for_nested_results_does_not_replay_moves_or_convert_stored_lists() {
+        for items in [
+            "{ Take(move b); yield []; }, [42]",
+            "[42], { Take(move b); yield []; }",
+            "..[[]], { Take(move b); yield [42]; }",
+        ] {
+            let source = format!("void Take(move ListBuilder<int> x) {{}}
+                int Main() {{ var b = ListBuilder<int>(); let values = [{items}]; return values.Count; }}");
+            let facts = crate::check(&source, true).unwrap().facts;
+            assert_eq!(facts.calls["Main"].len(), 1);
+            assert_eq!(
+                facts.accesses.iter().filter(|a| a.action == "move").count(),
+                1
+            );
+            let start = source.find("[]").unwrap();
+            assert_eq!(
+                facts.types[&Span::new(start, start + 2)],
+                Ty::List(Box::new(Ty::Int))
+            );
+        }
+        reject(
+            &main("let bytes = [b'*']; let xs = [bytes, [42]];"),
+            "E0104",
+        );
+        let source = main("let values = [b'*', 42];");
+        let facts = crate::check(&source, true).unwrap().facts;
+        let start = source.find("b'*'").unwrap();
+        let site = Span::new(start, start + 4);
+        assert_eq!(facts.types[&site], Ty::Byte);
+        assert_eq!(facts.expected[&site], Ty::Int);
+    }
+
+    #[test]
+    fn dictionary_columns_complete_block_elements_independently() {
+        for items in [
+            "{ yield None; }: [42], Some(1): { yield []; }",
+            "Some(1): { yield []; }, { yield None; }: [42]",
+        ] {
+            let source = main(&format!("let values = Dictionary {{ {items} }};"));
+            let facts = crate::check(&source, true).unwrap().facts;
+            let at = source.find("values").unwrap();
+            assert_eq!(
+                facts.locals[&Span::new(at, at + 6)],
+                Ty::applied(
+                    "Dictionary",
+                    vec![Ty::Option(Box::new(Ty::Int)), Ty::List(Box::new(Ty::Int))]
+                )
+            );
+        }
+    }
+
+    #[test]
     fn collection_signatures_and_loans() {
         for (body, code) in [
             ("let a = ListView<int>();", "E1301"),
@@ -719,7 +873,10 @@ mod tests {
             ("let a = [1]; a.Get();", "E0109"),
             ("let a = [1]; a.Get(false);", "E0104"),
             ("let b = ListBuilder<int>(); b.Add(1);", "E0202"),
-            ("var b = ListBuilder<int>(); b.Add(b.Count);", "E0204"),
+            (
+                "var b = ListBuilder<int>(); b.Add(1); b.Add(b.RemoveLast());",
+                "E0204",
+            ),
             (
                 "var b = ListBuilder<int>(); b.Add(0); b[0] = b[0];",
                 "E0204",

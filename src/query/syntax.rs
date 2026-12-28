@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct Call<'a> {
     pub span: Span,
+    pub target: &'a Expr,
     pub args: &'a [Arg],
     pub handling: &'static str,
     pub mapping: Option<&'a Name>,
@@ -13,9 +14,13 @@ pub(super) struct Call<'a> {
 pub(super) struct Evidence<'a> {
     pub calls: BTreeMap<Span, Call<'a>>,
     pub patterns: Vec<(Span, Span)>,
+    pub expressions: Vec<&'a Expr>,
+    pub locals: BTreeMap<Span, (&'a Expr, Option<&'a TypeRef>, bool)>,
+    pub assignments: Vec<(Span, &'a Expr)>,
+    pub roles: BTreeMap<Span, &'static str>,
 }
 
-fn callee(e: &Expr) -> Option<Span> {
+pub(super) fn callee(e: &Expr) -> Option<Span> {
     match &e.kind {
         ExprKind::Name(n) | ExprKind::Member(_, n) | ExprKind::OptionalMember(_, n) => Some(n.span),
         ExprKind::Generic(inner, _) => callee(inner),
@@ -44,15 +49,30 @@ impl<'a> Evidence<'a> {
         for stmt in block {
             match &stmt.kind {
                 Error | Break | Continue | Return(None) => {}
-                Yield(e)
-                | Expr(e)
-                | Throw(e)
-                | Return(Some(e))
-                | Bind { init: e, .. }
-                | Destructure { value: e, .. } => self.expr(e),
+                Yield(e) => self.role(e, "yield"),
+                Throw(e) => self.role(e, "throw"),
+                Return(Some(e)) => self.role(e, "return"),
+                Bind {
+                    name,
+                    init,
+                    annotation,
+                    mutable,
+                } => {
+                    self.locals
+                        .insert(name.span, (init, annotation.as_ref(), *mutable));
+                    let start = annotation.as_ref().map_or(name.span.end, |t| t.span.end);
+                    self.assignments
+                        .push((Span::at(stmt.span.file, start, init.span.start), init));
+                    self.role(init, "initializer");
+                }
+                Expr(e) | Destructure { value: e, .. } => self.expr(e),
                 Assign { target, value, .. } => {
-                    self.expr(target);
-                    self.expr(value);
+                    self.assignments.push((
+                        Span::at(stmt.span.file, target.span.end, value.span.start),
+                        value,
+                    ));
+                    self.role(target, "assignment_target");
+                    self.role(value, "assignment");
                 }
                 Block(body) => self.block(body),
                 While { condition, body }
@@ -61,7 +81,14 @@ impl<'a> Evidence<'a> {
                     body,
                     ..
                 } => {
-                    self.expr(condition);
+                    self.role(
+                        condition,
+                        if matches!(stmt.kind, While { .. }) {
+                            "condition"
+                        } else {
+                            "source"
+                        },
+                    );
                     self.block(body);
                 }
                 If {
@@ -70,7 +97,7 @@ impl<'a> Evidence<'a> {
                     else_block,
                     ..
                 } => {
-                    self.expr(condition);
+                    self.role(condition, "condition");
                     self.block(then_block);
                     self.block(else_block);
                 }
@@ -85,28 +112,37 @@ impl<'a> Evidence<'a> {
         }
     }
 
+    fn role(&mut self, e: &'a Expr, role: &'static str) {
+        self.roles.insert(e.span, role);
+        self.expr(e);
+    }
+
     fn expr(&mut self, e: &'a Expr) {
         self.handled(e, "none", None);
     }
 
     fn handled(&mut self, e: &'a Expr, handling: &'static str, mapping: Option<&'a Name>) {
         use ExprKind::*;
+        self.expressions.push(e);
         match &e.kind {
+            Lambda(lambda) => match &lambda.body {
+                LambdaBody::Expr(body) => self.role(body, "lambda_return"),
+                LambdaBody::Block(body, _) => self.block(body),
+            },
             Call(target, args) => {
-                if let Some(key) = callee(target) {
-                    self.calls.insert(
-                        key,
-                        self::Call {
-                            span: e.span,
-                            args,
-                            handling,
-                            mapping,
-                        },
-                    );
-                }
-                self.expr(target);
+                self.calls.insert(
+                    callee(target).unwrap_or(target.span),
+                    self::Call {
+                        span: e.span,
+                        target,
+                        args,
+                        handling,
+                        mapping,
+                    },
+                );
+                self.role(target, "callee");
                 for arg in args {
-                    self.expr(&arg.expr);
+                    self.role(&arg.expr, "argument");
                 }
             }
             Try(call, map) => self.handled(
@@ -118,20 +154,15 @@ impl<'a> Evidence<'a> {
                 self.handled(subject, "match", None);
                 for arm in arms {
                     self.patterns.push((e.span, arm.pattern.span));
-                    self.expr(&arm.body);
+                    self.role(&arm.body, "branch");
                 }
             }
             Pair(l, r) | Binary(_, l, r) | Index(l, r) => {
                 self.expr(l);
                 self.expr(r);
             }
-            Generic(x, _)
-            | OptionalMember(x, _)
-            | Member(x, _)
-            | FromEnd(x)
-            | Unary(_, x)
-            | Spread(x)
-            | Move(x) => self.expr(x),
+            OptionalMember(x, _) | Member(x, _) => self.role(x, "receiver"),
+            Generic(x, _) | FromEnd(x) | Unary(_, x) | Spread(x) | Move(x) => self.expr(x),
             Slice(x, lo, hi) => {
                 self.expr(x);
                 for bound in lo.iter().chain(hi) {
@@ -139,9 +170,14 @@ impl<'a> Evidence<'a> {
                 }
             }
             Block(body) => self.block(body),
-            Collection(_, _, items) | Interpolate(items) | List(items) => {
+            Collection(_, _, items) | List(items) => {
                 for item in items {
-                    self.expr(item);
+                    self.role(item, "element");
+                }
+            }
+            Interpolate(items) => {
+                for item in items {
+                    self.role(item, "interpolation");
                 }
             }
             With(value, fields) => {
@@ -152,7 +188,7 @@ impl<'a> Evidence<'a> {
             }
             Shared(_, args) | SharedGeneric(_, _, args) => {
                 for arg in args {
-                    self.expr(&arg.expr);
+                    self.role(&arg.expr, "argument");
                 }
             }
             Error | Byte(_) | Char(_) | Int(_) | Bool(_) | String(_) | Null | Name(_) => {}

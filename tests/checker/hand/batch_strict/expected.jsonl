@@ -1,0 +1,7 @@
+{"event":"Call","file":"main.lite","start":596,"end":647,"declaration":{"file":"main.lite","start":219,"end":227,"kind":"method"},"receiver_type":"Batch<int>","receiver_mode":"read","result_type":"void","valid":true,"type_arguments":["Total"],"modes":["mut","read"]}
+{"event":"Capture","file":"main.lite","start":623,"end":628,"declaration":{"file":"main.lite","start":518,"end":523,"kind":"local"},"mode":"read"}
+{"event":"Expression","file":"main.lite","start":637,"end":638,"type":"int"}
+{"event":"CallEdge","file":"main.lite","start":404,"end":421,"declaration":{"file":"main.lite","start":120,"end":126,"kind":"method"}}
+{"event":"Call","file":"main.lite","start":404,"end":421,"declaration":{"file":"main.lite","start":33,"end":39,"kind":"method"},"receiver_type":"S","receiver_mode":"mut","result_type":"void","valid":true}
+{"event":"Access","file":"main.lite","start":615,"end":620,"mode":"borrow_mut"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

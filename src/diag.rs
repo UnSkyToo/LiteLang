@@ -53,6 +53,14 @@ impl Diagnostic {
         self
     }
 
+    /// Machine-readable evidence, independent of the localized message.
+    pub fn related_site(&self, reason: &str) -> Option<Span> {
+        self.related
+            .iter()
+            .find(|(_, role)| role == reason)
+            .map(|(span, _)| *span)
+    }
+
     pub fn suggest(mut self, action: impl Into<String>, effect: impl Into<String>) -> Self {
         self.suggestions.push((action.into(), effect.into()));
         self

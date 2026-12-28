@@ -65,7 +65,8 @@ impl Locate for Fix {
 }
 fields!(Name, span);
 fields!(TypeRef, span);
-fields!(Interface, name, methods, span);
+fields!(Interface, name, type_params, constraints, methods, span);
+fields!(InterfaceRef, name, args, full_span);
 fields!(Constraint, parameter, bounds, span);
 fields!(EnumDecl, constraints, type_params, name, variants, span);
 fields!(Variant, name, payload);
@@ -97,6 +98,19 @@ fields!(
 fields!(Param, name, ty);
 fields!(Stmt, kind, span);
 fields!(Expr, kind, span);
+fields!(Lambda, captures, params, body);
+fields!(LambdaBinding, name, span);
+impl Locate for LambdaBody {
+    fn locate(&mut self, file: FileId) {
+        match self {
+            Self::Expr(expr) => expr.locate(file),
+            Self::Block(body, span) => {
+                body.locate(file);
+                span.locate(file);
+            }
+        }
+    }
+}
 fields!(Arm<Block>, type_args, pattern, binding, body, span);
 fields!(Arm<Expr>, type_args, pattern, binding, body, span);
 fields!(Arg, expr, span);
@@ -164,8 +178,14 @@ impl Locate for StmtKind {
                 e.locate(file);
                 arms.locate(file);
             }
-            Bind { name, init, .. } => {
+            Bind {
+                name,
+                annotation,
+                init,
+                ..
+            } => {
                 name.locate(file);
+                annotation.locate(file);
                 init.locate(file);
             }
             Assign { target, value, .. } => {
@@ -198,6 +218,7 @@ impl Locate for ExprKind {
         use ExprKind::*;
         match self {
             Error | Byte(_) | Char(_) | Int(_) | Bool(_) | String(_) | Null => (),
+            Lambda(lambda) => lambda.locate(file),
             Name(n) => n.locate(file),
             Spread(e) | Move(e) | FromEnd(e) | Unary(_, e) => e.locate(file),
             Collection(n, types, items) => {

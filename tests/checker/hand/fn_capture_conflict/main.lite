@@ -1,0 +1,7 @@
+mutable type Sum { mut int Value; }
+void Call(borrow fn() -> int f, mut Sum s) { s.Value = f(); }
+int Main() {
+    var s = Sum(42);
+    Call([s] () => s.Value, mut s);
+    return s.Value;
+}

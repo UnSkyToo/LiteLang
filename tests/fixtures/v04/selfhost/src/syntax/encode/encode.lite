@@ -1,0 +1,193 @@
+import std.io;
+import syntax.ast;
+
+pub enum Failure {
+    Output(io.OutputError),
+    InvalidTree
+}
+
+void AppendEscaped(mut StringBuilder buffer, char ch) {
+    let n = ch.ToInt();
+    if (n < 32) {
+        let hex = "0123456789abcdef";
+        buffer.Append("\\u00");
+        buffer.AppendChar(hex.CharAtByte(n / 16));
+        buffer.AppendChar(hex.CharAtByte(n % 16));
+        return;
+    }
+    if (ch == '"' || ch == '\\') { buffer.AppendChar('\\'); }
+    buffer.AppendChar(ch);
+}
+
+// Borrow unescaped text directly. An escaped literal can expand sixfold,
+// so limit each scratch buffer and stop only between UTF-8 scalars.
+void Quoted(string text) throws io.OutputError {
+    io.Write("\"")?;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let b = text.ByteAt(i);
+        if (b < 32 || b == b'"' || b == b'\\') { break; }
+        i += 1;
+    }
+    if (i == text.ByteLength) {
+        io.Write(text)?;
+    } else {
+        i = 0;
+        while (i < text.ByteLength) {
+            let limit = i + 16384;
+            var buffer = StringBuilder();
+            while (i < limit && i < text.ByteLength) {
+                let ch = text.CharAtByte(i);
+                AppendEscaped(mut buffer, ch);
+                i += ch.Utf8Length;
+            }
+            io.Write(string.From(move buffer))?;
+        }
+    }
+    io.Write("\"")?;
+}
+
+void WriteFlags(string flags) throws io.OutputError {
+    io.Write(",\"flags\":[")?;
+    var start = 0;
+    while (start < flags.ByteLength) {
+        if (start != 0) { io.Write(",")?; }
+        var end = start;
+        while (end < flags.ByteLength && flags.ByteAt(end) != b',') { end += 1; }
+        Quoted(flags.SliceBytes(start, end))?;
+        start = end + 1;
+    }
+    io.Write("]")?;
+}
+
+// Data is interpreted by kind, including an empty decoded String. Integer
+// spelling stays quoted even when its value would not fit a machine integer.
+void WriteData(string kind, string data) throws io.OutputError {
+    if (kind == "Name" || kind == "Type" || kind == "Integer" ||
+        kind == "Import" || kind == "Pattern" || kind == "Collection") {
+        io.Write(",\"text\":")?;
+    } else if (kind == "String") {
+        io.Write(",\"value\":")?;
+    } else if (kind == "Boolean" || kind == "Byte" || kind == "Char") {
+        io.Write(",\"value\":")?;
+        io.Write(data)?;
+        return;
+    } else if (kind == "Unary" || kind == "Binary" || kind == "Bind" || kind == "Assign") {
+        io.Write(",\"op\":")?;
+    } else if (kind == "Parameter" || kind == "Argument") {
+        io.Write(",\"mode\":")?;
+    } else if (kind == "ErrorExpr" || kind == "ErrorStmt" || kind == "ErrorType" ||
+               kind == "ErrorDecl") {
+        io.Write(",\"code\":")?;
+    } else {
+        return;
+    }
+    Quoted(data)?;
+}
+
+// Coordinates and counts are nonnegative. Emit their digits into std.io's
+// existing buffer without allocating three decimal strings per syntax node.
+string Digit(int n) {
+    if (n == 0) { return "0"; }
+    if (n == 1) { return "1"; }
+    if (n == 2) { return "2"; }
+    if (n == 3) { return "3"; }
+    if (n == 4) { return "4"; }
+    if (n == 5) { return "5"; }
+    if (n == 6) { return "6"; }
+    if (n == 7) { return "7"; }
+    if (n == 8) { return "8"; }
+    return "9";
+}
+
+void WriteNumber(int n) throws io.OutputError {
+    if (n >= 10) { WriteNumber(n / 10)?; }
+    io.Write(Digit(n % 10))?;
+}
+
+void WriteNode(ast.Node node, string role) throws io.OutputError {
+    io.Write("{\"event\":\"Node\",\"kind\":\"")?;
+    io.Write(node.Kind)?;
+    io.Write("\",\"role\":\"")?;
+    io.Write(role)?;
+    io.Write("\",\"start\":")?;
+    WriteNumber(node.Location.Start)?;
+    io.Write(",\"end\":")?;
+    WriteNumber(node.Location.End)?;
+    io.Write(",\"children\":")?;
+    WriteNumber(node.Children.Count)?;
+    WriteData(node.Kind, node.Data)?;
+    if (node.Kind == "Name" && node.Flags == "borrow") {
+        io.Write(",\"mode\":\"borrow\"")?;
+    } else if (node.Flags != "") {
+        WriteFlags(node.Flags)?;
+    }
+    io.WriteLine("}")?;
+}
+
+// Parse limits tree height. A frame borrows the tree and iterates direct
+// children by reference, even when an argument contains another call.
+int WriteSubtree(ast.Tree tree, ast.NodeId id, string role) throws Failure {
+    if (let node = tree.Get(id)) {
+        WriteNode(node, role)?(Failure.Output);
+        var count = 1;
+        foreach (let edge in node.Children) {
+            count += WriteSubtree(tree, edge.Child, edge.Role)?;
+        }
+        return count;
+    }
+    throw Failure.InvalidTree;
+}
+
+void WriteDiagnostic(ast.Diagnostic diag, List<ast.Link> links) throws io.OutputError {
+    let at = diag.Location;
+    io.Write($"{{\"event\":\"Diagnostic\",\"code\":\"{diag.Code}\",\"start\":{at.Start},\"end\":{at.End},\"recovery\":\"{diag.Recovery}\"")?;
+    if (diag.Recovery != "stop") {
+        if (diag.Expected != "") {
+            io.Write(",\"expected\":[")?;
+            Quoted(diag.Expected)?;
+            io.Write("]")?;
+        }
+        if (diag.Found != "") {
+            io.Write(",\"found\":")?;
+            Quoted(diag.Found)?;
+        }
+        let detail = diag.Detail;
+        if (diag.Recovery == "insert_missing_token") {
+            io.Write($",\"inserted\":{{\"start\":{detail.Start},\"end\":{detail.End},\"text\":")?;
+            Quoted(diag.Expected)?;
+            io.Write("}")?;
+        } else if (diag.Recovery == "synchronize") {
+            io.Write($",\"skipped\":{{\"start\":{detail.Start},\"end\":{detail.End}}}")?;
+        }
+    }
+    foreach (let link in links) {
+        if (link.Primary.Start == at.Start && link.Primary.End == at.End) {
+            io.Write($",\"related\":[{{\"start\":{link.Related.Start},\"end\":{link.Related.End},\"reason\":\"{link.Reason}\"}}]")?;
+            break;
+        }
+    }
+    io.WriteLine("}")?;
+}
+
+int Summary(int bytes, int nodes, int errors, bool truncated) throws io.OutputError {
+    var status = "ok";
+    if (errors != 0 || truncated) { status = "error"; }
+    io.WriteLine($"{{\"event\":\"Summary\",\"version\":2,\"status\":\"{status}\",\"bytes\":{bytes},\"nodes\":{nodes},\"errors\":{errors},\"truncated\":{truncated}}}")?;
+    io.FlushStdout()?;
+    if (status == "error") { return 1; }
+    return 0;
+}
+
+pub int WriteTree(ast.Tree tree) throws Failure {
+    let count = WriteSubtree(tree, tree.Root, "root")?;
+    foreach (let diag in tree.Diagnostics) {
+        WriteDiagnostic(diag, tree.Links)?(Failure.Output);
+    }
+    return Summary(tree.Source.ByteLength, count, tree.ErrorCount(), tree.Truncated)?(Failure.Output);
+}
+
+pub int InvalidUtf8(int start, int end, int bytes) throws io.OutputError {
+    io.WriteLine($"{{\"event\":\"Diagnostic\",\"code\":\"E0000\",\"start\":{start},\"end\":{end},\"recovery\":\"stop\"}}")?;
+    return Summary(bytes, 0, 1, false)?;
+}

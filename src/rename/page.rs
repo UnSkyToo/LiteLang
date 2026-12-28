@@ -25,6 +25,14 @@ fn size(v: &Value) -> usize {
 }
 
 pub(super) fn finish(q: &Query, mut out: Value) -> Result<Value, String> {
+    if q.json_version == Some(2) {
+        // Only the v2 adapter knows the final envelope size. It must handle
+        // presentation options before dispatching a write.
+        if q.apply && (q.cursor.is_some() || q.max_bytes.is_some()) {
+            return Err("应用改名需要完整计划，不能使用分页参数".into());
+        }
+        return Ok(out);
+    }
     let total: usize = out["changeset"]["files"]
         .as_array()
         .into_iter()

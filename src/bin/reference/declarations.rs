@@ -64,16 +64,22 @@ impl Tree<'_> {
                     end
                 }
                 Decl::Interface(i) => {
+                    let after = i.constraints.last().map_or(i.name.span.end, |c| c.span.end);
+                    let methods = self.recovered_items(after, i.span.end, &i.methods, |m| m.span);
                     self.node(
                         "decl",
                         "Interface",
                         i.span,
-                        1 + i.methods.len(),
+                        1 + i.type_params.len() + i.constraints.len() + methods.len(),
                         Flags(&[("pub", i.public)]),
                     )?;
-                    self.name("name", &i.name)?;
-                    for method in &i.methods {
-                        self.function("member", method, true)?;
+                    self.heading(&i.name, &i.type_params, &[])?;
+                    self.constraints(&i.constraints)?;
+                    for method in methods {
+                        match method {
+                            Ok(method) => self.function("member", method, true)?,
+                            Err(span) => self.error("member", "ErrorDecl", span)?,
+                        }
                     }
                     i.span.end
                 }
@@ -116,6 +122,17 @@ impl Tree<'_> {
         Ok(())
     }
 
+    fn interface_ref(&mut self, role: &str, path: &InterfaceRef) -> Result<()> {
+        self.node(
+            role,
+            "Name",
+            path.full_span,
+            path.args.len(),
+            Text(&path.text),
+        )?;
+        self.type_args(&path.args)
+    }
+
     fn constraints(&mut self, constraints: &[Constraint]) -> Result<()> {
         for c in constraints {
             self.node(
@@ -127,7 +144,7 @@ impl Tree<'_> {
             )?;
             self.name("parameter", &c.parameter)?;
             for bound in &c.bounds {
-                self.name("bound", bound)?;
+                self.interface_ref("bound", bound)?;
             }
         }
         Ok(())
@@ -168,12 +185,24 @@ impl Tree<'_> {
             Field(&'a Field),
             Method(&'a Function),
             Constructor,
+            Error,
         }
         let mut members = Vec::new();
         members.extend(ty.fields.iter().map(|f| (f.span, Member::Field(f))));
         members.extend(ty.methods.iter().map(|f| (f.span, Member::Method(f))));
         if let Some(span) = ty.constructor {
             members.push((span, Member::Constructor));
+        }
+        // A discarded record member has no name to enter into the AST.
+        // Its recovery span retains its place among fields and methods.
+        for d in self.diagnostics {
+            if let Some(span) = d.skipped
+                && d.expected == ["member"]
+                && ty.span.start <= span.start
+                && span.end <= ty.span.end
+            {
+                members.push((span, Member::Error));
+            }
         }
         members.sort_by_key(|(span, _)| span.start);
         self.node(
@@ -190,7 +219,7 @@ impl Tree<'_> {
         )?;
         self.heading(&ty.name, &ty.type_params, &[])?;
         for path in &ty.implements {
-            self.name("implements", path)?;
+            self.interface_ref("implements", path)?;
         }
         self.constraints(&ty.constraints)?;
         for (span, member) in members {
@@ -207,6 +236,7 @@ impl Tree<'_> {
                     self.name("name", &field.name)?;
                 }
                 Member::Method(f) => self.function("member", f, false)?,
+                Member::Error => self.error("member", "ErrorDecl", span)?,
                 Member::Constructor => {
                     self.node("member", "Constructor", span, 0, Flags(&[("pub", true)]))?
                 }

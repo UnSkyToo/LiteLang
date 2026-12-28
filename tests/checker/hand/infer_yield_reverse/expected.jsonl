@@ -1,0 +1,3 @@
+{"event":"Expression","file":"main.lite","start":74,"end":78,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":56,"end":64,"type":"Option<int>"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

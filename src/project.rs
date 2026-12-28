@@ -8,6 +8,7 @@ use std::{fs, io};
 mod resolve;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tokens;
 
 #[derive(Debug, Default)]
 pub struct Sources {

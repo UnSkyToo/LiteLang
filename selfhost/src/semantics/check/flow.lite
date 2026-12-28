@@ -1,0 +1,338 @@
+import syntax.ast;
+
+// Each body has a private graph. Block numbers are allocated when a target
+// becomes known. Order lists the blocks in evaluation order, independent
+// of the allocation order of e.g. a loop's exit and its body.
+type FlowBlock { int First; int End; int Edge; }
+type FlowEdge { int To; int Next; Site Back; }
+type FlowOp {
+    Site At;
+    int Def;
+    string Action;
+    string Path;
+    Site Related;
+    string Exit;
+}
+type FlowTarget { int Block; int Depth; }
+type FlowLoop { FlowTarget Stop; FlowTarget Again; }
+type FlowView { int Depth; Site Source; }
+type FlowYield { FlowTarget To; FlowView View; }
+type FlowPlace {
+    int Def;
+    Site Root;
+    string Path;
+    List<int> Fields;
+    Site ReadOnly;
+    bool Stable;
+    bool ThroughShared;
+}
+type FlowDuty { string Kind; Site Origin; FlowPlace Place; }
+
+unique mutable type FlowGraph {
+    int Body;
+    int File;
+    int Function;
+    ast.Tree Tree;
+    mut ListBuilder<FlowBlock> Blocks;
+    mut ListBuilder<int> Order;
+    mut ListBuilder<FlowEdge> Edges;
+    mut ListBuilder<FlowOp> Ops;
+    mut int Current;
+    mut ListBuilder<FlowLoop> Loops;
+    mut ListBuilder<FlowYield> Yields;
+    mut ListBuilder<FlowDuty> Stack;
+    mut DictionaryBuilder<int, FlowView> Sources;
+    mut DictionaryBuilder<int, int> Lengths;
+    mut DictionaryBuilder<int, string> CaptureModes;
+
+    mut int NewBlock() {
+        let block = this.Blocks.Count;
+        this.Blocks.Add(FlowBlock(-1, -1, -1));
+        return block;
+    }
+
+    mut void CloseBlock() {
+        if (this.Current < 0) { return; }
+        let block = this.Blocks[this.Current];
+        this.Blocks.Set(this.Current, FlowBlock(block.First, this.Ops.Count, block.Edge));
+        this.Current = -1;
+    }
+
+    mut void Begin(int next) {
+        this.CloseBlock();
+        this.Blocks.Set(next, FlowBlock(this.Ops.Count, -1, -1));
+        this.Current = next;
+        this.Order.Add(next);
+    }
+
+    mut void Link(int to, Site back) {
+        let block = this.Blocks[this.Current];
+        let row = this.Edges.Count;
+        this.Edges.Add(FlowEdge(to, block.Edge, back));
+        this.Blocks.Set(this.Current, FlowBlock(block.First, -1, row));
+    }
+
+    mut void Jump(int to) { this.Link(to, Absent()); }
+
+    // Unreachable syntax still receives structural checks. There is no
+    // fallthrough from the previous terminator into this fresh block.
+    mut void Detached() {
+        let next = this.NewBlock();
+        this.Begin(next);
+    }
+
+    mut void Op(Site at, int def, string action, string path, Site related) {
+        this.Ops.Add(FlowOp(at, def, action, path, related, ""));
+    }
+
+    mut void Clean(Site at, int def, Site origin, string exit, string action) {
+        this.Ops.Add(FlowOp(at, def, action, "", origin, exit));
+    }
+}
+
+void CheckFlow(mut World w) {
+    var i = 0;
+    while (i < w.Bodies.Count) {
+        let item = w.Bodies[i];
+        if (w.Project.Files.IsValidIndex(item.At.File)) {
+            let tree = w.Project.Files[item.At.File].Tree;
+            let body = Part(tree, item.Node, "body");
+            if (body.Kind != "Invalid") { FlowBody(mut w, i, item, tree, body); }
+        } else {
+            w.Error(item.At, "E0107", "invalid_body_source", Absent());
+        }
+        i += 1;
+    }
+    if (w.Errors.Count > 0) { FlowRejectCalls(mut w); }
+}
+
+// Type checking precedes control flow. A selected signature is still
+// useful after a failed borrow, but the call must not become an instance
+// edge. Update only affected sites, outside dictionary iteration.
+void FlowRejectCalls(mut World w) {
+    var invalid = ListBuilder<Site>();
+    foreach (let row in w.Calls) {
+        let at = row.Key;
+        var i = 0;
+        while (i < w.Errors.Count) {
+            let issue = w.Errors[i];
+            i += 1;
+            let code = issue.Code;
+            if (code != "E0201" && code != "E0202" && code != "E0203" && code != "E0204" &&
+                code != "E0205" && code != "E0206" && code != "E0901" && code != "E0902" &&
+                code != "E1702" && code != "E0107") { continue; }
+            let bad = issue.At;
+            if (bad.File == at.File && at.Start <= bad.Start && bad.End <= at.End) {
+                invalid.Add(at);
+                break;
+            }
+        }
+    }
+    foreach (let site in invalid) {
+        let call = w.Calls[site];
+        w.Calls.Upsert(site, call with { Valid = false });
+        if (let expr = w.Expressions.TryGet(site)) {
+            w.Expressions.Upsert(site, expr with { Status = "error" });
+        }
+    }
+}
+
+void FlowBody(mut World w, int i, Body item, ast.Tree tree, ast.Node body) {
+    let file = item.At.File;
+    var g = FlowGraph(i, file, item.Def, tree, ListBuilder<FlowBlock>(), ListBuilder<int>(),
+        ListBuilder<FlowEdge>(), ListBuilder<FlowOp>(), -1, ListBuilder<FlowLoop>(),
+        ListBuilder<FlowYield>(), ListBuilder<FlowDuty>(), DictionaryBuilder<int, FlowView>(),
+        DictionaryBuilder<int, int>(), DictionaryBuilder<int, string>());
+    g.Detached();
+    foreach (let edge in item.Node.Children) {
+        if (edge.Role == "capture") {
+            let capture = Child(tree, edge.Child);
+            let at = At(file, Part(tree, capture, "name"));
+            let def = w.Lookup(at);
+            if (def >= 0) {
+                var mode = capture.Data;
+                if (w.Seen.Contains(IssueKey(at, "E1702"))) { mode = "invalid"; }
+                g.CaptureModes.Insert(def, mode);
+            }
+        }
+        if (edge.Role == "param") {
+            let param = Child(tree, edge.Child);
+            let name = Part(tree, param, "name");
+            // An anonymous move parameter has no name-table slot. The callee
+            // still takes responsibility for it on every exit.
+            if (param.Data == "move" && name.Data == "_") {
+                let origin = At(file, name);
+                if (FlowResource(w, CleanupParameter(w, item, origin))) {
+                    g.Stack.Add(FlowDuty("owner", origin, FlowNone()));
+                }
+            } else {
+                FlowLocal(w, mut g, name, param.Data == "move", FlowNoView());
+            }
+        }
+    }
+    let at = At(file, body);
+    if (body.Kind == "Block") {
+        FlowStatements(mut w, mut g, body);
+        FlowUnwind(mut g, 0, at, "scope");
+        if (Known(item.Result) && w.Types.Get(item.Result).Name != "void") {
+            var origin = w.Location(item.Def);
+            if (item.Def < 0) { origin = item.At; }
+            g.Op(origin, -1, "fallthrough", "", at);
+        }
+    } else {
+        FlowResult(mut w, mut g, body, "return", at);
+        FlowUnwind(mut g, 0, at, "return");
+    }
+    g.CloseBlock();
+    w.Blocks += g.Blocks.Count;
+    FlowSolve(mut w, g);
+}
+
+// A missing row means held. A present row means moved on some or all
+// incoming paths. Unreachable is represented separately. Witness sites
+// never participate in convergence.
+type FlowLoss { int Def; Site At; bool Maybe; Site Back; }
+type FlowInput { bool Reached; bool Queued; List<FlowLoss> Lost; }
+
+int FlowFind(List<FlowLoss> rows, int def) {
+    var i = 0;
+    while (i < rows.Count) {
+        if (rows[i].Def == def) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+List<FlowLoss> FlowMerge(FlowInput old, List<FlowLoss> incoming, Site back) {
+    if (!old.Reached && back.File < 0) { return incoming; }
+    if (old.Lost.Count == 0 && incoming.Count == 0) { return old.Lost; }
+    var merged = ListBuilder<FlowLoss>();
+    foreach (let prior in old.Lost) {
+        let j = FlowFind(incoming, prior.Def);
+        let maybe = prior.Maybe || j < 0 || incoming[j].Maybe;
+        merged.Add(FlowLoss(prior.Def, prior.At, maybe, prior.Back));
+    }
+    foreach (let row in incoming) {
+        if (FlowFind(old.Lost, row.Def) < 0) {
+            var cause = row.Back;
+            if (back.File >= 0) { cause = back; }
+            merged.Add(FlowLoss(row.Def, row.At, old.Reached || row.Maybe, cause));
+        }
+    }
+    return List<FlowLoss>.From(move merged);
+}
+
+bool FlowChanged(FlowInput old, List<FlowLoss> merged) {
+    if (!old.Reached || old.Lost.Count != merged.Count) { return true; }
+    var i = 0;
+    while (i < merged.Count) {
+        if (old.Lost[i].Maybe != merged[i].Maybe) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+void FlowSolve(mut World w, FlowGraph g) {
+    var inputs = ListBuilder<FlowInput>();
+    var work = ListBuilder<int>();
+    var i = 0;
+    while (i < g.Blocks.Count) {
+        inputs.Add(FlowInput(i == 0, i == 0, List<FlowLoss>()));
+        i += 1;
+    }
+    work.Add(0);
+    var cursor = 0;
+    while (cursor < work.Count) {
+        let id = work[cursor];
+        cursor += 1;
+        let block = g.Blocks[id];
+        let before = inputs[id].Lost;
+        inputs.Set(id, FlowInput(true, false, before));
+        let after = FlowRun(mut w, g, block, before, false);
+        var edge = block.Edge;
+        while (edge >= 0) {
+            let link = g.Edges[edge];
+            let old = inputs[link.To];
+            let merged = FlowMerge(old, after, link.Back);
+            if (FlowChanged(old, merged)) {
+                inputs.Set(link.To, FlowInput(true, true, merged));
+                if (!old.Queued) { work.Add(link.To); }
+            }
+            edge = link.Next;
+        }
+    }
+    // Commit diagnostics and events once, with all predecessors known.
+    foreach (let id in g.Order) {
+        let input = inputs[id];
+        if (input.Reached) { FlowRun(mut w, g, g.Blocks[id], input.Lost, true); }
+    }
+}
+
+List<FlowLoss> FlowRun(mut World w, FlowGraph g, FlowBlock block, List<FlowLoss> before, bool emit) {
+    var lost = before;
+    var i = block.First;
+    while (i < block.End) {
+        let op = g.Ops[i];
+        i += 1;
+        let def = op.Def;
+        let action = op.Action;
+        let index = FlowFind(lost, def);
+        if (emit) { FlowEmit(mut w, g.Body, op, lost, index); }
+        if (op.Exit != "" || def < 0) { continue; }
+        if (action == "move" || ((action == "reinitialize" || action == "init" || action == "forget") && index >= 0)) {
+            var updated = ListBuilder<FlowLoss>();
+            foreach (let row in lost) {
+                if (row.Def != def) { updated.Add(row); }
+            }
+            if (action == "move") { updated.Add(FlowLoss(def, op.At, false, Absent())); }
+            lost = List<FlowLoss>.From(move updated);
+        }
+    }
+    return lost;
+}
+
+void FlowEmit(mut World w, int body, FlowOp op, List<FlowLoss> lost, int index) {
+    let action = op.Action;
+    if (op.Exit != "") {
+        // A maybe-held slot requires a guarded drop. A definitely empty
+        // slot cannot be dropped. Temporaries have their own origins.
+        if (action != "drop" || index < 0 || lost[index].Maybe) {
+            w.Cleanups.Add(Cleanup(body, op.At, op.Related, op.Exit, action));
+        }
+        return;
+    }
+    if (action == "init" || action == "forget") { return; }
+    if (action == "denied_move") {
+        w.Accesses.Add(Access(body, op.At, op.Def, "move", op.Path, op.Related));
+        return;
+    }
+    if (action == "failed_write") {
+        w.Accesses.Add(Access(body, op.At, op.Def, "write", op.Path, op.Related));
+        return;
+    }
+    if (action == "fallthrough") {
+        w.Error(op.At, "E0107", "missing_return", op.Related);
+        return;
+    }
+    if (action == "no_yield") {
+        w.Error(op.At, "E0704", "missing_yield", op.Related);
+        return;
+    }
+    if (action == "conflict") {
+        w.Error(op.At, "E0204", "borrow_conflict", op.Related);
+        return;
+    }
+    var related = op.Related;
+    if (index >= 0 && action != "reinitialize" && action != "release" &&
+        action != "cancel" && action != "activate") {
+        let row = lost[index];
+        var reason = "use_after_move";
+        if (row.Maybe) { reason = "possibly_moved"; }
+        if (row.Back.File >= 0) {
+            reason = "moved_on_backedge";
+            related = row.Back;
+        } else { related = row.At; }
+        w.Error(op.At, "E0205", reason, row.At);
+    }
+    w.Accesses.Add(Access(body, op.At, op.Def, action, op.Path, related));
+}

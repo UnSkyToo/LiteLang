@@ -1,0 +1,7 @@
+{"event":"Expression","file":"main.lite","start":174,"end":176,"type":"List<int>"}
+{"event":"Expression","file":"main.lite","start":119,"end":123,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":189,"end":193,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":211,"end":215,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":253,"end":257,"type":"Option<int>"}
+{"event":"Expression","file":"main.lite","start":261,"end":265,"type":"Option<int>"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

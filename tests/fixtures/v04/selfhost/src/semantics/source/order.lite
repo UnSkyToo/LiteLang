@@ -1,0 +1,47 @@
+bool Before(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+// Sort names before touching source bytes. Moving the builders keeps large
+// File values (including their trees) out of the merge buffer.
+void Merge(mut ListBuilder<string> names, mut ListBuilder<string> scratch, int start, int end) {
+    if (end - start < 2) { return; }
+    let mid = start + (end - start) / 2;
+    Merge(mut names, mut scratch, start, mid);
+    Merge(mut names, mut scratch, mid, end);
+    if (!Before(names[mid], names[mid - 1])) { return; }
+    scratch.Clear();
+    var left = start;
+    var right = mid;
+    while (left < mid && right < end) {
+        if (Before(names[right], names[left])) {
+            scratch.Add(names[right]);
+            right += 1;
+        } else {
+            scratch.Add(names[left]);
+            left += 1;
+        }
+    }
+    while (left < mid) {
+        scratch.Add(names[left]);
+        left += 1;
+    }
+    var i = 0;
+    while (i < scratch.Count) {
+        names.Set(start + i, scratch[i]);
+        i += 1;
+    }
+}
+
+List<string> Sorted(move ListBuilder<string> values) {
+    var names = move values;
+    let count = names.Count;
+    var scratch = ListBuilder<string>();
+    Merge(mut names, mut scratch, 0, count);
+    return List<string>.From(move names);
+}

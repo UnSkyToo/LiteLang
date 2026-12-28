@@ -1,0 +1,181 @@
+import std.io;
+import semantics.source;
+
+// Paths in file mode may contain arbitrary Unicode, unlike language names.
+// Fast path avoids copying ordinary strings; escapes are written as scalars.
+void Quoted(string text) throws io.OutputError {
+    io.Write("\"")?;
+    var start = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let b = text.ByteAt(i);
+        if (b < 32 || b == b'"' || b == b'\\') {
+            if (i > start) { io.Write(text.SliceBytes(start, i))?; }
+            if (b == b'"') { io.Write("\\\"")?; }
+            else if (b == b'\\') { io.Write("\\\\")?; }
+            else {
+                let digits = "0123456789abcdef";
+                let high = digits.CharAtByte(b / 16);
+                let low = digits.CharAtByte(b % 16);
+                io.Write($"\\u00{high}{low}")?;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (start == 0) { io.Write(text)?; }
+    else if (start < i) { io.Write(text.SliceBytes(start, i))?; }
+    io.Write("\"")?;
+}
+
+void Targets(source.File file) throws io.OutputError {
+    io.Write("\"module\":")?;
+    Quoted(file.Module)?;
+    if (file.Targets.Count == 0) { return; }
+    io.Write(",\"targets\":[")?;
+    var i = 0;
+    foreach (let target in file.Targets) {
+        if (i != 0) { io.Write(",")?; }
+        Quoted(target)?;
+        i += 1;
+    }
+    io.Write("]")?;
+}
+
+void Coordinates(string file, Site at) throws io.OutputError {
+    io.Write("\"file\":")?;
+    Quoted(file)?;
+    io.Write($",\"start\":{at.Start},\"end\":{at.End}")?;
+}
+
+void Place(Index index, Site at) throws io.OutputError {
+    io.Write("{")?;
+    Coordinates(index.File(at.File).Path, at)?;
+    io.Write("}")?;
+}
+
+void Begin(Index index, string event, Site at) throws io.OutputError {
+    let file = index.File(at.File);
+    io.Write($"{{\"event\":\"{event}\",")?;
+    Targets(file)?;
+    io.Write(",")?;
+    Coordinates(file.Path, at)?;
+}
+
+// The loader supplies ordered, disjoint module ranges. Imports follow file
+// and source order directly, so neither phase depends on dictionary order.
+void WriteGraph(Index index) throws io.OutputError {
+    foreach (let unit in index.Modules) {
+        io.Write("{\"event\":\"Module\",")?;
+        Targets(index.Project.Files[unit.First])?;
+        io.Write(",\"files\":[")?;
+        var i = unit.First;
+        while (i < unit.Limit) {
+            if (i != unit.First) { io.Write(",")?; }
+            Quoted(index.Project.Files[i].Path)?;
+            i += 1;
+        }
+        io.WriteLine("]}")?;
+    }
+    foreach (let edge in index.Imports) {
+        Begin(index, "Import", edge.At)?;
+        io.WriteLine($",\"path\":\"{edge.Path}\",\"alias\":\"{edge.Alias}\",\"state\":\"{edge.State}\"}}")?;
+    }
+}
+
+void WriteScopes(Index index) throws io.OutputError {
+    let ordered = ScopeOrder(index);
+    foreach (let row in ordered) {
+        let frame = index.Frames[row.Row];
+        Begin(index, "Scope", frame.At)?;
+        io.Write($",\"kind\":\"{frame.Kind}\",\"parent\":")?;
+        if (frame.Kind == "function") { io.Write("null")?; }
+        else if (let outer = frame.Parent) { Place(index, index.Region(outer).At)?; }
+        io.WriteLine("}")?;
+    }
+}
+
+void WriteDeclarations(Index index) throws io.OutputError {
+    let ordered = DeclarationOrder(index);
+    foreach (let row in ordered) {
+        let symbol = index.Declarations[row.Row];
+        let frame = index.Region(symbol.Scope);
+        Begin(index, "Declaration", symbol.At)?;
+        io.Write($",\"kind\":\"{symbol.Kind}\",\"name\":\"{row.Name}\",\"public\":{symbol.Public},\"scope\":")?;
+        if (frame.Kind == "module") {
+            let file = symbol.At.File;
+            let scope = index.FileScopes[index.Pool.FileIndex(file)];
+            Place(index, index.Region(scope).At)?;
+        } else {
+            Place(index, frame.At)?;
+        }
+        io.WriteLine("}")?;
+    }
+}
+
+void WriteUses(Index index) throws io.OutputError {
+    let ordered = UseOrder(index);
+    foreach (let row in ordered) {
+        let item = index.Uses[row.Row];
+        Begin(index, "Use", item.At)?;
+        io.Write($",\"role\":\"{item.Role}\",\"state\":\"{item.State}\"")?;
+        if (item.Reason != "") { io.Write($",\"reason\":\"{item.Reason}\"")?; }
+        if (let id = item.Definition) {
+            let target = index.Symbol(id);
+            io.Write(",\"definition\":{")?;
+            Coordinates(index.File(target.At.File).Path, target.At)?;
+            io.Write($",\"kind\":\"{target.Kind}\"}}")?;
+        } else if (item.Builtin != "") {
+            io.Write($",\"definition\":{{\"builtin\":\"{item.Builtin}\"}}")?;
+        }
+        io.WriteLine("}")?;
+    }
+}
+
+void WriteProblems(Index index, int count) throws io.OutputError {
+    let ordered = ProblemOrder(index);
+    var i = 0;
+    while (i < count) {
+        let issue = index.Problems[ordered[i].Row];
+        Begin(index, "Diagnostic", issue.At)?;
+        io.Write($",\"code\":\"{issue.Code}\",\"related\":[")?;
+        var j = 0;
+        foreach (let related in issue.Related) {
+            if (j != 0) { io.Write(",")?; }
+            Place(index, related)?;
+            j += 1;
+        }
+        io.Write("]")?;
+        if (issue.Recovery != "") { io.Write($",\"recovery\":\"{issue.Recovery}\"")?; }
+        io.WriteLine("}")?;
+        i += 1;
+    }
+}
+
+pub int Run(source.Project project, bool countOnly) throws io.OutputError {
+    var index = Start(project);
+    Headers(mut index);
+    Imports(mut index);
+    Bodies(mut index);
+    var count = index.Problems.Count;
+    if (count > 500) {
+        count = 500;
+        index.Truncated = true;
+    }
+    if (!countOnly) {
+        WriteGraph(index)?;
+        WriteScopes(index)?;
+        WriteDeclarations(index)?;
+        WriteUses(index)?;
+        WriteProblems(index, count)?;
+    }
+    var status = "ok";
+    if (count != 0 || index.Truncated) { status = "error"; }
+    io.Write($"{{\"event\":\"Summary\",\"version\":1,\"phase\":\"names\",\"status\":\"{status}\"")?;
+    io.Write($",\"files\":{project.Files.Count},\"modules\":{index.Modules.Count},\"scopes\":{index.Blocks.Count}")?;
+    io.Write($",\"declarations\":{index.Declarations.Count},\"uses\":{index.Uses.Count},\"deferred\":{index.Deferred}")?;
+    io.WriteLine($",\"errors\":{count},\"truncated\":{index.Truncated}}}")?;
+    io.FlushStdout()?;
+    if (status == "error") { return 1; }
+    return 0;
+}

@@ -1,0 +1,52 @@
+import std.io;
+import semantics.source;
+import semantics.check;
+
+int Failure(string message) {
+    return match (io.WriteErrorLine($"checker: {message}")) {
+        Ok => 2,
+        Err(_) => 2
+    };
+}
+
+int Main(List<string> args) {
+    var countOnly = false;
+    var noGc = false;
+    var library = false;
+    var options = true;
+    var value = false;
+    var inputs = ListBuilder<string>();
+    foreach (let arg in args) {
+        if (options && !value && arg == "--count-only") {
+            if (countOnly) { return Failure("duplicate --count-only"); }
+            countOnly = true;
+        } else if (options && !value && arg == "--no-gc") {
+            if (noGc) { return Failure("duplicate --no-gc"); }
+            noGc = true;
+        } else if (options && !value && arg == "--library") {
+            if (library) { return Failure("duplicate --library"); }
+            library = true;
+        } else {
+            inputs.Add(arg);
+            if (options && !value && arg == "--") { options = false; }
+            value = !value && (arg == "--project" || arg == "--target");
+        }
+    }
+    let command = List<string>.From(move inputs);
+    return match (source.Load(command)) {
+        Ok(project) => {
+            if (library && project.Manifest) { return Failure("--library requires file mode"); }
+            yield match (check.Run(project, noGc, countOnly, library)) {
+                Ok(status) => status,
+                Err(error) => match (error) {
+                    io.OutputError.Stdout(code) => Failure($"stdout {code}"),
+                    io.OutputError.Stderr(_) => 2
+                }
+            };
+        },
+        Err(error) => match (error) {
+            source.SourceError.Failure(message) => Failure(message),
+            source.SourceError.InvalidUtf8(at) => Failure($"invalid UTF-8 [{at.Start},{at.End})")
+        }
+    };
+}

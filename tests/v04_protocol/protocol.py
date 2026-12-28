@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 import re
+import tomllib
 
 ORDER = ("Module", "Import", "Scope", "Declaration", "Use", "Diagnostic", "Summary")
 KINDS = ("alias function type enum interface field method variant type_parameter parameter local").split()
@@ -86,6 +87,7 @@ def validate(case, rows, std):
     project = "--project" in case.args
     files = {**case.files, **std}
     modules, owners, declarations, scopes = {}, {}, {}, set()
+    enclosing = []
     uses, imports, cycles, aliases = set(), [], set(), set()
     counts = Counter()
     previous = ()
@@ -136,14 +138,19 @@ def validate(case, rows, std):
             elif event == "Scope":
                 fields.update(("kind", "parent"))
                 check(row["kind"] in ("function", "block", "arm"), "bad scope kind")
-                if row["kind"] == "function":
+                while enclosing and (enclosing[-1][0] != file or enclosing[-1][2] <= start):
+                    enclosing.pop()
+                if row["kind"] == "function" and not enclosing:
                     check(row["parent"] is None, "function parent")
                 else:
                     parent = position(row["parent"], files)
                     check(parent in scopes and parent[0] == file and parent[1] <= start and parent[2] >= end,
                           "invalid parent scope")
+                    if row["kind"] == "function":
+                        check(parent == enclosing[-1], "Lambda parent must be nearest scope")
                 check(at not in scopes, "duplicate scope")
                 scopes.add(at)
+                enclosing.append(at)
             elif event == "Declaration":
                 fields.update(("kind", "scope", "public", "name"))
                 check(row["kind"] in KINDS and type(row["public"]) is bool, "bad declaration")
@@ -213,7 +220,7 @@ def validate(case, rows, std):
         check((file, alias) in aliases, f"missing alias {file} {alias}")
         if project and path in modules:
             check(set(modules[module]) <= set(modules[path]), f"missing inherited targets on {path}")
-    if case.name.startswith("selfhost-"):
+    if case.name.startswith(("selfhost-", "v04-selfhost-")):
         check_selfhost(case, rows, owners, declarations)
     for expected in case.required + case.forbidden:
         found = any(all(k in row and row[k] == v for k, v in expected.items()) for row in rows)
@@ -222,8 +229,8 @@ def validate(case, rows, std):
 
 def check_selfhost(case, rows, owners, declarations):
     """Check actual calls, not just totals or presence of a declaration."""
-    selected = case.name.removeprefix("selfhost-")
-    targets = ["lexer", "parser", "resolver"] if selected == "all" else [selected]
+    entries = tomllib.loads(case.files["lite.toml"].decode("utf-8-sig"))["targets"]
+    targets = sorted(entries) if "--all-targets" in case.args else [case.args[-1]]
     check({t for r in rows for t in r.get("targets", [])} == set(targets), "wrong selected targets")
     # Derive membership from the known entry points and the emitted import edges.
     # Inheriting all targets on every dependency can otherwise go unnoticed.
@@ -233,7 +240,7 @@ def check_selfhost(case, rows, owners, declarations):
             edges[row["module"]].add(row["path"])
     reached = {module: [] for module in edges}
     for target in targets:
-        pending = ["cmd." + target]
+        pending = [entries[target]]
         while pending:
             module = pending.pop()
             if target not in reached[module]:
@@ -242,6 +249,9 @@ def check_selfhost(case, rows, owners, declarations):
     for row in rows:
         if row["event"] == "Module":
             check(row["targets"] == reached[row["module"]], f"incorrect reachability {row['module']}")
+    if "--all-targets" in case.args:
+        missing = sorted(set(case.files) - {"lite.toml"} - owners.keys())
+        check(not missing, f"uncovered selfhost files: {missing}")
     for file, module in owners.items():
         if not file.startswith("src/"):
             continue
@@ -257,8 +267,13 @@ def check_selfhost(case, rows, owners, declarations):
             calls.add((row["module"], decl["module"], decl["name"]))
     if "lexer" in targets:
         check(("cmd.lexer", "syntax.scanner", "Next") in calls, "missing lexer Next call")
-    if "parser" in targets or "resolver" in targets:
+    if set(targets) & {"parser", "resolver", "checker"}:
         check(("syntax.parse", "syntax.scanner", "Next") in calls, "missing parser Next call")
     if "resolver" in targets:
         check(("cmd.resolver", "semantics.source", "Load") in calls, "missing resolver Load call")
+    if set(targets) & {"resolver", "checker"}:
         check(("semantics.source", "syntax.parse", "Parse") in calls, "missing source Parse call")
+    if "checker" in targets:
+        check(("cmd.checker", "semantics.source", "Load") in calls, "missing checker Load call")
+        check(("cmd.checker", "semantics.check", "Run") in calls, "missing checker Run call")
+        check("checker" in reached.get("semantics.resolve", []), "checker did not include name resolution")

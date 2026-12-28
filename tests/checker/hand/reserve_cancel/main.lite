@@ -1,0 +1,16 @@
+enum Fault { Stop }
+int Stop() throws Fault { print("stop"); throw Fault.Stop; }
+int Push(mut ListBuilder<int> b) throws Fault {
+    b.Add(Stop()?);
+    return 0;
+}
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(41);
+    match (Push(mut b)) {
+        Ok(_) => { return 1; }
+        Err(_) => { b.Add(1); }
+    }
+    if (b.Count != 2) { return 2; }
+    return b[0] + b[1];
+}

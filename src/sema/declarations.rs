@@ -85,10 +85,19 @@ impl<'a> Symbols<'a> {
             _ => {}
         }
         for interface in &program.interfaces {
+            symbols.scope(&interface.type_params, &interface.constraints, &[]);
+            symbols.validate_constraints(interface.public, &mut errors);
             let mut members = Names::new();
             for method in &interface.methods {
                 declare(&mut members, &method.name, true, &mut errors);
-                symbols.method_signature(method, true, &mut errors);
+                if !method.type_params.is_empty() || !method.constraints.is_empty() {
+                    errors.push(Diagnostic::new(
+                        "E1001",
+                        method.name.span,
+                        "接口方法不能独立声明类型参数或约束",
+                    ));
+                }
+                symbols.signature(method, true, &mut errors);
                 if matches!(method.ret.ty, Ty::View | Ty::ListView(_)) {
                     errors.push(Diagnostic::new(
                         "E0902",
@@ -181,7 +190,29 @@ impl<'a> Symbols<'a> {
                 }
             }
             for method in &ty.methods {
-                symbols.method_signature(method, ty.mutable, &mut errors);
+                symbols.method_scope(ty, method);
+                // Project resolution already rejects shadowing when it
+                // extends the owner scope. Retain a check for raw AST users.
+                if !program.modules.contains_key(&method.name.span.file) {
+                    for param in &method.type_params {
+                        if let Some(owner) = ty.type_params.iter().find(|p| p.text == param.text) {
+                            errors.push(
+                                Diagnostic::new(
+                                    "E1001",
+                                    param.span,
+                                    "方法类型参数不能遮蔽所属类型的形参",
+                                )
+                                .related(owner.span, "previous_declaration"),
+                            );
+                        }
+                    }
+                }
+                symbols.validate_clauses(
+                    ty.public && method.public,
+                    ty.constraints.len(),
+                    &mut errors,
+                );
+                symbols.signature(method, ty.mutable, &mut errors);
             }
         }
         for f in &program.functions {
@@ -199,6 +230,17 @@ impl<'a> Symbols<'a> {
     }
 
     fn storage(&self, r: &TypeRef, unique_owner: bool, errors: &mut Vec<Diagnostic>) {
+        if let Ty::Function(sig) = &r.ty {
+            errors.push(Diagnostic::new(
+                if sig.mode == FnMode::Plain {
+                    "E1701"
+                } else {
+                    "E1703"
+                },
+                r.span,
+                "函数值不能保存到字段或枚举载荷",
+            ));
+        }
         if !unique_owner && self.unique(&r.ty) {
             errors.push(Diagnostic::new(
                 "E0203",
@@ -223,6 +265,7 @@ impl<'a> Symbols<'a> {
     // unique values are legal parameters but never ordinary type arguments.
     pub(super) fn value_type(&self, r: &TypeRef, errors: &mut Vec<Diagnostic>) {
         match &r.ty {
+            Ty::Function(sig) => self.callback_signature(sig, r.span, errors),
             Ty::Option(t) | Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
                 self.constraint(t, r.span, errors);
             }
@@ -281,20 +324,38 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    fn method_signature(&self, method: &Function, mutable: bool, errors: &mut Vec<Diagnostic>) {
-        if let Some(site) = method
-            .type_params
-            .first()
-            .map(|p| p.span)
-            .or_else(|| method.constraints.first().map(|c| c.span))
-        {
-            errors.push(Diagnostic::new(
-                "E1001",
-                site,
-                "方法只能使用所属类型的类型参数和约束",
-            ));
+    fn callback_signature(&self, sig: &FnType, span: Span, errors: &mut Vec<Diagnostic>) {
+        for (mode, ty) in &sig.params {
+            self.parameter_type(
+                *mode,
+                &TypeRef {
+                    ty: ty.clone(),
+                    span,
+                },
+                errors,
+            );
         }
-        self.signature(method, mutable, errors);
+        if matches!(sig.ret, Ty::View | Ty::ListView(_)) {
+            errors.push(Diagnostic::new("E0902", span, "函数类型不能返回借用视图"));
+        } else {
+            self.return_type(
+                &TypeRef {
+                    ty: sig.ret.clone(),
+                    span,
+                },
+                errors,
+            );
+        }
+        if let Some(ty) = &sig.throws {
+            self.error_type(
+                &TypeRef {
+                    ty: ty.clone(),
+                    span,
+                },
+                span,
+                errors,
+            );
+        }
     }
 
     fn signature(&self, f: &Function, mutable_receiver: bool, errors: &mut Vec<Diagnostic>) {
@@ -306,40 +367,9 @@ impl<'a> Symbols<'a> {
             ));
         }
         if let Some(error) = &f.throws {
-            let valid = generic::parts(&error.ty).is_some()
-                && error.ty.table().is_none()
-                && self.storable(&error.ty);
-            if valid {
-                self.value_type(error, errors);
-            }
-            if !valid && error.ty != Ty::Error {
-                let mut d = Diagnostic::new(
-                    "E0802",
-                    error.span,
-                    format!("throws 需要不可变具名类型或枚举，实际为 {}", error.ty),
-                )
-                .related(f.name.span, "function_declaration");
-                d.actual_type = Some(error.ty.to_string());
-                if let Ty::Named(n) | Ty::Generic(n, _) = &error.ty
-                    && let Some(t) = self.types.get(n.as_str())
-                {
-                    d = d.related(t.name.span, "type_declaration");
-                }
-                errors.push(d);
-            }
+            self.error_type(error, f.name.span, errors);
         }
-        // Check a view return alongside its body to point to the actual borrow.
-        if self.borrowed_param(&f.ret.ty).is_some() {
-            self.reject_capture(&f.ret.ty, f.ret.span, errors);
-        } else if f.ret.ty == Ty::Builder {
-            errors.push(Diagnostic::new(
-                "E0203",
-                f.ret.span,
-                "StringBuilder 不能直接返回，请转为 string 或交给 unique 类型持有",
-            ));
-        } else if f.ret.ty != Ty::Void {
-            self.value_type(&f.ret, errors);
-        }
+        self.return_type(&f.ret, errors);
         let mut names = Names::new();
         for p in &f.params {
             if p.name.text != "_" {
@@ -351,20 +381,77 @@ impl<'a> Symbols<'a> {
                         .related(t.span, "type_parameter"),
                 );
             }
-            self.value_type(&p.ty, errors);
-            if self.borrowed_param(&p.ty.ty).is_some() && p.mode == Mode::Move {
-                self.reject_capture(&p.ty.ty, p.ty.span, errors);
-            } else if matches!(p.ty.ty, Ty::View | Ty::ListView(_)) && p.mode != Mode::Read {
-                errors.push(Diagnostic::new("E0902", p.ty.span, "视图只能作为只读参数"));
-            } else if p.mode == Mode::Move && !self.unique(&p.ty.ty) && p.ty.ty != Ty::Error {
-                errors.push(Diagnostic::new("E0203", p.ty.span, "move 参数要求独占类型"));
-            } else if p.ty.ty == Ty::Builder && p.mode == Mode::Read {
-                errors.push(Diagnostic::new(
-                    "E0203",
-                    p.ty.span,
-                    "StringBuilder 只能作为 move 或 mut 参数",
-                ));
+            self.parameter_type(p.mode, &p.ty, errors);
+        }
+    }
+
+    fn error_type(&self, error: &TypeRef, declaration: Span, errors: &mut Vec<Diagnostic>) {
+        let valid = generic::parts(&error.ty).is_some()
+            && error.ty.table().is_none()
+            && self.storable(&error.ty);
+        if valid {
+            self.value_type(error, errors);
+        }
+        if !valid && error.ty != Ty::Error {
+            let mut d = Diagnostic::new(
+                "E0802",
+                error.span,
+                format!("throws 需要不可变具名类型或枚举，实际为 {}", error.ty),
+            )
+            .related(declaration, "function_declaration");
+            d.actual_type = Some(error.ty.to_string());
+            if let Ty::Named(n) | Ty::Generic(n, _) = &error.ty
+                && let Some(t) = self.types.get(n.as_str())
+            {
+                d = d.related(t.name.span, "type_declaration");
             }
+            errors.push(d);
+        }
+    }
+
+    fn return_type(&self, ret: &TypeRef, errors: &mut Vec<Diagnostic>) {
+        if matches!(&ret.ty, Ty::Function(sig) if sig.mode != FnMode::Plain) {
+            errors.push(Diagnostic::new(
+                "E1703",
+                ret.span,
+                "借用回调只能作为形参，不能返回",
+            ));
+        }
+        // Check a view return alongside its body to point to the actual borrow.
+        if self.borrowed_param(&ret.ty).is_some() {
+            self.reject_capture(&ret.ty, ret.span, errors);
+        } else if ret.ty == Ty::Builder {
+            errors.push(Diagnostic::new(
+                "E0203",
+                ret.span,
+                "StringBuilder 不能直接返回，请转为 string 或交给 unique 类型持有",
+            ));
+        } else if ret.ty != Ty::Void {
+            self.value_type(ret, errors);
+        }
+    }
+
+    fn parameter_type(&self, mode: Mode, ty: &TypeRef, errors: &mut Vec<Diagnostic>) {
+        if mode != Mode::Read && matches!(&ty.ty, Ty::Function(sig) if sig.mode != FnMode::Plain) {
+            errors.push(Diagnostic::new(
+                "E1701",
+                ty.span,
+                "借用回调不能移交或换绑，请用 borrow mut fn 声明环境写权限",
+            ));
+        }
+        self.value_type(ty, errors);
+        if self.borrowed_param(&ty.ty).is_some() && mode == Mode::Move {
+            self.reject_capture(&ty.ty, ty.span, errors);
+        } else if matches!(ty.ty, Ty::View | Ty::ListView(_)) && mode != Mode::Read {
+            errors.push(Diagnostic::new("E0902", ty.span, "视图只能作为只读参数"));
+        } else if mode == Mode::Move && !self.unique(&ty.ty) && ty.ty != Ty::Error {
+            errors.push(Diagnostic::new("E0203", ty.span, "move 参数要求独占类型"));
+        } else if ty.ty == Ty::Builder && mode == Mode::Read {
+            errors.push(Diagnostic::new(
+                "E0203",
+                ty.span,
+                "StringBuilder 只能作为 move 或 mut 参数",
+            ));
         }
     }
 

@@ -1,0 +1,60 @@
+// Keep receiver parameters scoped to the callable as well. Box<T>.F
+// calling Box<List<T>>.G once is finite unless a path leads back to F.
+key type InstParameter { int Function; int Parameter; }
+key type InstStep { InstParameter Next; bool Wrapped; }
+
+bool InstCycle(InstGraph g, InstParameter origin, InstStep first) {
+    var work = ListBuilder<InstStep>();
+    var seen = SetBuilder<InstStep>();
+    work.Add(first);
+    while (work.Count > 0) {
+        let step = work.RemoveLast();
+        if (step.Wrapped && step.Next == origin) { return true; }
+        if (!seen.Add(step)) { continue; }
+        if (let edges = g.Growth.TryGet(step.Next)) {
+            foreach (let edge in edges) {
+                work.Add(InstStep(edge.Next, step.Wrapped || edge.Wrapped));
+            }
+        }
+    }
+    return false;
+}
+
+bool InstDependency(World w, mut InstGraph g, int caller, InstParameter dest, Ty arg, bool wrapped) {
+    let info = w.Types.Get(arg);
+    if (w.Kind(info.Def) == "type_parameter") {
+        let from = InstParameter(caller, info.Def);
+        let step = InstStep(dest, wrapped);
+        let prior = g.Growth.TryGet(from) ?? List<InstStep>();
+        foreach (let old in prior) { if (old == step) { return false; } }
+        if (InstCycle(g, from, step)) { return true; }
+        g.Growth.Upsert(from, [..prior, step]);
+    }
+    foreach (let child in info.Args) {
+        if (InstDependency(w, mut g, caller, dest, child, true)) { return true; }
+    }
+    return false;
+}
+
+// Check open arguments before substitution. Repetition of a concrete type,
+// permutation of parameters and replacement by a fixed type are all legal.
+bool InstGrowing(mut World w, mut InstGraph g, InstScope scope, int def,
+                 List<Ty> ownerArgs, List<Ty> args, Site at) {
+    if (scope.Map.Params.Count == 0 || (ownerArgs.Count == 0 && args.Count == 0)) { return false; }
+    let caller = InstOwner(w, scope.Body);
+    let d = w.Get(def);
+    let params = [..w.Get(d.Owner).Params, ..d.Params];
+    let open = [..ownerArgs, ..args];
+    if (params.Count != open.Count) { return false; }
+    var i = 0;
+    foreach (let param in params) {
+        if (InstDependency(w, mut g, caller, InstParameter(def, param), open[i], false)) {
+            let origin = w.Location(def);
+            w.Error(at, "E1003", "instance_growth", origin);
+            g.Block(scope.Frame);
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}

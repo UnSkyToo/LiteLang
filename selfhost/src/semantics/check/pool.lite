@@ -1,0 +1,269 @@
+import std.identity;
+
+// The snapshot supplies declaration rows. A fresh token also protects against
+// accidentally using two independent pools built for the same snapshot.
+key type Ty { int Owner; int Row; }
+key type PoolArgsId { int Owner; int Row; }
+key type PoolPrefix { PoolArgsId Prefix; Ty Last; }
+key type PoolKey {
+    string Builtin;
+    int Def;
+    PoolArgsId Args;
+    string Mode;
+    string Modes;
+}
+
+type TypeInfo {
+    string Name;
+    int Def;
+    List<Ty> Args;
+    string Mode;
+    List<string> Modes;
+}
+
+type PoolSize { int Depth; int Nodes; }
+type PoolRow { TypeInfo Info; PoolArgsId Args; PoolSize Size; }
+
+// A single parameter is common. Wider signatures use a lookup table so
+// substitution does not scan every parameter at every leaf.
+type PoolMap {
+    int Def;
+    Ty Arg;
+    Dictionary<int, Ty>? Others;
+
+    Ty Lookup(int def, Ty original) {
+        if (def < 0) { return original; }
+        if (def == this.Def) { return this.Arg; }
+        if (let more = this.Others) { return more.TryGet(def) ?? original; }
+        return original;
+    }
+}
+
+Ty Unknown() { return Ty(-1, -1); }
+bool Known(Ty t) { return t.Owner > 0 && t.Row >= 0; }
+
+unique mutable type Pool {
+    int Owner;
+    int Token;
+    TypeInfo Empty;
+    mut ListBuilder<PoolRow> Rows;
+    mut DictionaryBuilder<PoolKey, Ty> ByKey;
+    mut DictionaryBuilder<PoolPrefix, PoolArgsId> Prefixes;
+    mut int Reused;
+    mut int ReusedArgs;
+    mut int Limits;
+
+    int Count() { return this.Rows.Count; }
+    int ArgsCount() { return this.Prefixes.Count; }
+    int Hits() { return this.Reused; }
+    int ArgsHits() { return this.ReusedArgs; }
+    int LimitErrors() { return this.Limits; }
+
+    bool Valid(Ty t) {
+        return t.Owner == this.Token && t.Row >= 0 && t.Row < this.Rows.Count;
+    }
+
+    bool ValidArgs(PoolArgsId id) {
+        return id.Owner == this.Token && id.Row >= 0 && id.Row <= this.Prefixes.Count;
+    }
+
+    PoolArgsId ArgsId(Ty t) {
+        if (!this.Valid(t)) { return PoolArgsId(-1, -1); }
+        return this.Rows[t.Row].Args;
+    }
+
+    TypeInfo Get(Ty t) {
+        if (!this.Valid(t)) { return this.Empty; }
+        return this.Rows[t.Row].Info;
+    }
+
+    // Count expanded occurrences, even when two children share one row.
+    // Zero means invalid input, negative means the expansion limit was hit.
+    PoolSize Measure(TypeInfo info) {
+        var depth = 1;
+        var nodes = 1;
+        var i = 0;
+        while (i < info.Args.Count) {
+            let child = info.Args[i];
+            if (info.Mode != "" && i == info.Args.Count - 1 && child == Unknown()) { break; }
+            if (!this.Valid(child)) { return PoolSize(0, 0); }
+            let size = this.Rows[child.Row].Size;
+            nodes += size.Nodes;
+            if (depth <= size.Depth) { depth = size.Depth + 1; }
+            if (depth > 64 || nodes > 16384) { return PoolSize(-1, -1); }
+            i += 1;
+        }
+        return PoolSize(depth, nodes);
+    }
+
+    // Prefix zero is empty. Missing throws has no type and contributes no
+    // prefix. The number of input modes still fixes the position of result.
+    mut PoolArgsId Append(PoolArgsId prefix, Ty last) {
+        if (!this.ValidArgs(prefix) || !this.Valid(last)) { return PoolArgsId(-1, -1); }
+        let next = PoolArgsId(this.Token, this.Prefixes.Count + 1);
+        match (this.Prefixes.Insert(PoolPrefix(prefix, last), next)) {
+            InsertResult<PoolArgsId>.Existing(old) => {
+                this.ReusedArgs += 1;
+                return old;
+            }
+            InsertResult<PoolArgsId>.Inserted => { return next; }
+        }
+    }
+
+    mut Ty Intern(TypeInfo info) {
+        if (!PoolShape(info)) { return Unknown(); }
+        let size = this.Measure(info);
+        if (size.Depth < 0) { this.Limits += 1; }
+        if (size.Depth <= 0) { return Unknown(); }
+        var prefix = PoolArgsId(this.Token, 0);
+        foreach (let child in info.Args) {
+            if (child != Unknown()) { prefix = this.Append(prefix, child); }
+        }
+        let candidate = Ty(this.Token, this.Rows.Count);
+        match (this.ByKey.Insert(PoolIdentity(info, prefix), candidate)) {
+            InsertResult<Ty>.Existing(old) => {
+                this.Reused += 1;
+                return old;
+            }
+            InsertResult<Ty>.Inserted => {
+                this.Rows.Add(PoolRow(info, prefix, size));
+                return candidate;
+            }
+        }
+    }
+
+    mut Ty Basic(string name) {
+        let info = this.Empty with { Name = name };
+        return this.Intern(info);
+    }
+
+    mut Ty Make(string name, int def, List<Ty> args) {
+        let info = TypeInfo(name, def, args, "", this.Empty.Modes);
+        return this.Intern(info);
+    }
+
+    mut Ty Function(string mode, List<string> modes, List<Ty> inputs, Ty result, Ty throwsType) {
+        if (mode == "" || modes.Count != inputs.Count) { return Unknown(); }
+        return this.Intern(TypeInfo("fn", -1, [..inputs, result, throwsType], mode, modes));
+    }
+
+    // The declaration pass supplies the type_parameter symbols in declaration
+    // order. Apply a single simultaneous substitution, so swapping P and Q or
+    // binding P to List<P> never recursively rewrites the replacement itself.
+    mut Ty Sub(Ty t, List<int> params, List<Ty> args) {
+        if (!this.Valid(t) || params.Count != args.Count) { return Unknown(); }
+        if (params.Count == 0) { return t; }
+        // Failed inference can leave holes. Only a type that actually needs
+        // a missing argument is blocked. Foreign IDs are always invalid.
+        if (params[0] < 0 || (args[0] != Unknown() && !this.Valid(args[0]))) { return Unknown(); }
+        if (params.Count == 1) { return this.Replace(t, PoolMap(params[0], args[0], None)); }
+        var more = DictionaryBuilder<int, Ty>();
+        var i = 1;
+        while (i < params.Count) {
+            if (params[i] < 0 || (args[i] != Unknown() && !this.Valid(args[i]))) { return Unknown(); }
+            if (params[i] == params[0] || !more.TryAdd(params[i], args[i])) { return Unknown(); }
+            i += 1;
+        }
+        return this.Replace(t, PoolMap(params[0], args[0], Some(Dictionary<int, Ty>.From(move more))));
+    }
+
+    mut Ty Replace(Ty t, PoolMap map) {
+        let info = this.Get(t);
+        if (info.Args.Count == 0) { return map.Lookup(info.Def, t); }
+        var i = 0;
+        while (i < info.Args.Count) {
+            let child = info.Args[i];
+            if (child == Unknown()) { break; }
+            // Only earlier rows can be children of a canonical type.
+            if (!this.Valid(child) || child.Row >= t.Row) { return Unknown(); }
+            let item = this.Replace(child, map);
+            if (!this.Valid(item)) { return Unknown(); }
+            if (item != child) {
+                // Allocate only after a substitution changes this branch.
+                var changed = ListBuilder<Ty>();
+                var j = 0;
+                while (j < i) { changed.Add(info.Args[j]); j += 1; }
+                changed.Add(item);
+                j += 1;
+                while (j < info.Args.Count) {
+                    let next = info.Args[j];
+                    if (next == Unknown()) { changed.Add(next); }
+                    else {
+                        if (!this.Valid(next) || next.Row >= t.Row) { return Unknown(); }
+                        let value = this.Replace(next, map);
+                        if (!this.Valid(value)) { return Unknown(); }
+                        changed.Add(value);
+                    }
+                    j += 1;
+                }
+                return this.Intern(info with { Args = List<Ty>.From(move changed) });
+            }
+            i += 1;
+        }
+        return t;
+    }
+
+    // Reconstruct the key without interning, changing counters or taking a
+    // snapshot of the dictionaries. Invalid children cannot authorize a hit.
+    Ty Find(TypeInfo info) {
+        if (!PoolShape(info) || this.Measure(info).Depth <= 0) { return Unknown(); }
+        var prefix = PoolArgsId(this.Token, 0);
+        foreach (let child in info.Args) {
+            if (child != Unknown()) {
+                if (let next = this.Prefixes.TryGet(PoolPrefix(prefix, child))) {
+                    prefix = next;
+                } else { return Unknown(); }
+            }
+        }
+        if (let t = this.ByKey.TryGet(PoolIdentity(info, prefix))) {
+            if (this.Valid(t) && this.ArgsId(t) == prefix) { return t; }
+        }
+        return Unknown();
+    }
+}
+
+Pool NewPool(int owner) {
+    let empty = TypeInfo("", -1, List<Ty>(), "", List<string>());
+    return Pool(owner, identity.Next(), empty, ListBuilder<PoolRow>(), DictionaryBuilder<PoolKey, Ty>(),
+                DictionaryBuilder<PoolPrefix, PoolArgsId>(), 0, 0, 0);
+}
+
+// User spellings are for display. Only the resolved symbol contributes to
+// their identity. Dictionary equality compares every component on collision.
+PoolKey PoolIdentity(TypeInfo info, PoolArgsId args) {
+    var builtin = "";
+    if (info.Def == -1) { builtin = info.Name; }
+    if (info.Modes.Count == 0) { return PoolKey(builtin, info.Def, args, info.Mode, ""); }
+    var modes = StringBuilder();
+    foreach (let mode in info.Modes) {
+        if (mode == "read") { modes.AppendChar('r'); }
+        else if (mode == "mut") { modes.AppendChar('w'); }
+        else { modes.AppendChar('m'); }
+    }
+    return PoolKey(builtin, info.Def, args, info.Mode, string.From(move modes));
+}
+
+bool PoolShape(TypeInfo info) {
+    if (info.Mode != "") {
+        if (info.Def != -1 || info.Name != "fn" || info.Modes.Count + 2 != info.Args.Count) { return false; }
+        if (info.Mode != "plain" && info.Mode != "borrow" && info.Mode != "borrow_mut") { return false; }
+        foreach (let mode in info.Modes) {
+            if (mode != "read" && mode != "mut" && mode != "move") { return false; }
+        }
+        return true;
+    }
+    if (info.Modes.Count != 0 || info.Name == "" || info.Def < -1) { return false; }
+    // A user definition's arity and bounds come from its declaration.
+    if (info.Def >= 0) { return true; }
+    let name = info.Name;
+    if (name == "Dictionary" || name == "DictionaryBuilder" || name == "KeyValuePair") {
+        return info.Args.Count == 2;
+    }
+    if (name == "Option" || name == "List" || name == "ListBuilder" || name == "ListView" ||
+        name == "Set" || name == "SetBuilder" || name == "InsertResult" ||
+        name == "Shared" || name == "Shared?") { return info.Args.Count == 1; }
+    return info.Args.Count == 0 &&
+           (name == "void" || name == "int" || name == "byte" || name == "char" ||
+            name == "bool" || name == "string" || name == "StringView" || name == "StringBuilder" ||
+            name == "ByteError" || name == "ScalarError" || name == "Key" || name == "Equatable");
+}

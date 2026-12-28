@@ -1,0 +1,4 @@
+{"event":"Call","file":"main.lite","start":217,"end":231,"declaration":{"file":"main.lite","start":79,"end":85,"kind":"method"},"receiver_type":"Box<string>","receiver_mode":"read","result_type":"Pair<string, int>","valid":true,"type_arguments":["int"]}
+{"event":"Call","file":"main.lite","start":250,"end":268,"declaration":{"file":"main.lite","start":79,"end":85,"kind":"method"},"receiver_type":"Box<string>","receiver_mode":"read","result_type":"Pair<string, int>","valid":true,"type_arguments":["int"]}
+{"event":"Instance","declaration":{"file":"main.lite","start":79,"end":85,"kind":"method"},"receiver_type":"Box<string>","type_arguments":["int"]}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

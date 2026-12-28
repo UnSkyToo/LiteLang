@@ -1,0 +1,52 @@
+import std.path;
+import std.io;
+
+pub enum EntryKind {
+    File,
+    Directory,
+    ReparsePoint,
+    Other
+}
+
+pub type DirEntry {
+    pub string Name;
+    pub EntryKind Kind;
+}
+
+pub enum FsError {
+    NotFound(int),
+    Denied(int),
+    WrongKind(int),
+    InvalidUtf8(io.ByteRange),
+    TooLarge(int),
+    InvalidLimit(int),
+    System(int),
+    InvalidName
+}
+
+List<byte> RawReadBytes(path.Path file, int maxBytes) throws FsError;
+string RawReadUtf8(path.Path file, int maxBytes) throws FsError;
+List<DirEntry> RawReadDir(path.Path directory) throws FsError;
+bool RawIsReparsePoint(path.Path file) throws FsError;
+string RawFileIdentity(path.Path file) throws FsError;
+
+pub List<byte> ReadBytes(path.Path file, int maxBytes) throws FsError {
+    return RawReadBytes(file, maxBytes)?;
+}
+
+pub string ReadUtf8(path.Path file, int maxBytes) throws FsError {
+    return RawReadUtf8(file, maxBytes)?;
+}
+
+pub List<DirEntry> ReadDir(path.Path directory) throws FsError {
+    return RawReadDir(directory)?;
+}
+
+pub bool IsReparsePoint(path.Path file) throws FsError {
+    return RawIsReparsePoint(file)?;
+}
+
+// Opaque volume and file identifier for comparing live objects in a snapshot.
+pub string FileIdentity(path.Path file) throws FsError {
+    return RawFileIdentity(file)?;
+}

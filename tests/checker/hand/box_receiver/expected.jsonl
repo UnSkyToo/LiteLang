@@ -1,0 +1,2 @@
+{"event":"Call","file":"main.lite","start":148,"end":157,"declaration":{"file":"main.lite","start":196,"end":199,"kind":"method"},"receiver_type":"Alt<byte>","receiver_mode":"read","result_type":"int","valid":true}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

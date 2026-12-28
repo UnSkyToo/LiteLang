@@ -123,6 +123,7 @@ pub(super) fn merge(
     errors: &mut Vec<Diagnostic>,
 ) -> Program {
     let table = declarations(sources, &units, root, errors);
+    let skipped = tokens::skipped(errors);
     let mut result = Program::default();
     result.modules.extend(
         sources
@@ -161,6 +162,7 @@ pub(super) fn merge(
             root,
             module,
             text: &source.text,
+            skipped: &skipped,
             embedded,
             table: &table,
             imports: &imports,
@@ -175,9 +177,10 @@ pub(super) fn merge(
         result.error_decls.extend(tree.error_decls);
         for i in &mut tree.interfaces {
             resolver.top(&mut i.name);
-            resolver.parameters(&[]);
+            resolver.parameters(&i.type_params);
+            resolver.constraints(&mut i.constraints, i.public);
             for m in &mut i.methods {
-                resolver.function(m, true, i.public);
+                resolver.method(m, i.public);
             }
         }
         for t in &mut tree.types {
@@ -202,24 +205,7 @@ pub(super) fn merge(
                 resolver.ty(&mut field.ty, t.public && field.public);
             }
             for m in &mut t.methods {
-                if let Some(param) = m.type_params.first() {
-                    resolver.errors.push(Diagnostic::new(
-                        "E1001",
-                        param.span,
-                        "方法只能使用所属类型的类型参数",
-                    ));
-                    // Keep the unsupported declaration local to this method.
-                    // Its uses must not resolve to globals named like the
-                    // parameter or trigger an unknown-type error at every use.
-                    let owner = resolver.type_params.clone();
-                    for p in &m.type_params {
-                        resolver.type_params.insert(p.text.clone(), p.span);
-                    }
-                    resolver.function(m, true, t.public && m.public);
-                    resolver.type_params = owner;
-                } else {
-                    resolver.function(m, true, t.public && m.public);
-                }
+                resolver.method(m, t.public && m.public);
             }
         }
         for e in &mut tree.enums {
@@ -264,6 +250,7 @@ struct Resolver<'a> {
     root: &'a str,
     module: &'a str,
     text: &'a str,
+    skipped: &'a [Span],
     embedded: bool,
     table: &'a BTreeMap<&'a str, Module>,
     imports: &'a Imports,
@@ -275,6 +262,10 @@ struct Resolver<'a> {
 impl Resolver<'_> {
     fn parameters(&mut self, params: &[Name]) {
         self.type_params.clear();
+        self.extend_parameters(params);
+    }
+
+    fn extend_parameters(&mut self, params: &[Name]) {
         for param in params {
             let name = &param.text;
             if builtin(name) {
@@ -299,6 +290,17 @@ impl Resolver<'_> {
                 );
             } else {
                 self.type_params.insert(name.clone(), param.span);
+            }
+        }
+    }
+
+    fn method(&mut self, method: &mut Function, exported: bool) {
+        self.extend_parameters(&method.type_params);
+        self.function(method, true, exported);
+        for param in &method.type_params {
+            // A rejected shadow did not replace the owner's entry.
+            if self.type_params.get(&param.text) == Some(&param.span) {
+                self.type_params.remove(&param.text);
             }
         }
     }
@@ -376,7 +378,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn bounds(&mut self, bounds: &mut [Name], exported: bool) {
+    fn bounds(&mut self, bounds: &mut [InterfaceRef], exported: bool) {
         for bound in bounds {
             if let Some(&site) = self.type_params.get(&bound.text) {
                 self.errors.push(
@@ -385,6 +387,9 @@ impl Resolver<'_> {
                 );
             } else {
                 bound.text = self.path(&bound.text, bound.span, exported);
+            }
+            for arg in &mut bound.args {
+                self.ty(arg, exported);
             }
         }
     }
@@ -396,19 +401,30 @@ impl Resolver<'_> {
     }
 
     fn ty(&mut self, r: &mut TypeRef, exported: bool) {
-        let mut sites = TypeSites::new(self.text, r.span);
+        let mut sites = TypeSites::new(self.text, r.span, self.skipped);
         self.resolve_type(&mut r.ty, &mut sites, exported);
     }
 
     fn resolve_type(&mut self, ty: &mut Ty, sites: &mut TypeSites<'_>, exported: bool) {
         match ty {
+            Ty::Function(signature) => {
+                sites.path("fn");
+                for (_, param) in &mut signature.params {
+                    self.resolve_type(param, sites, exported);
+                }
+                self.resolve_type(&mut signature.ret, sites, exported);
+                if let Some(error) = &mut signature.throws {
+                    self.resolve_type(error, sites, exported);
+                }
+            }
             Ty::Named(name) if self.type_params.contains_key(name) => {
                 sites.path(name);
                 *ty = Ty::Param(std::mem::take(name));
             }
             Ty::Named(name) | Ty::Shared(SharedTarget { name, .. }, _) | Ty::Generic(name, _) => {
                 let span = sites.path(name);
-                if let Some(&site) = self.type_params.get(name) {
+                let parameter = self.type_params.get(name).copied();
+                if let Some(site) = parameter {
                     self.errors.push(
                         Diagnostic::new(
                             "E1001",
@@ -417,14 +433,18 @@ impl Resolver<'_> {
                         )
                         .related(site, "type_parameter"),
                     );
-                    *ty = Ty::Error;
-                    return;
+                } else {
+                    *name = self.path(name, span, exported);
                 }
-                *name = self.path(name, span, exported);
+                // Even for an invalid T<...>, resolve the independent children
+                // and advance the cursor past them before visiting siblings.
                 if let Ty::Generic(_, args) | Ty::Shared(SharedTarget { args, .. }, _) = ty {
                     for arg in args {
                         self.resolve_type(arg, sites, exported);
                     }
+                }
+                if parameter.is_some() {
+                    *ty = Ty::Error;
                 }
             }
             Ty::Option(inner) | Ty::List(inner) | Ty::ListBuilder(inner) | Ty::ListView(inner) => {
@@ -442,7 +462,7 @@ impl Resolver<'_> {
 
     fn variant(&mut self, name: &mut Name) {
         if let Some((ty, case)) = name.text.rsplit_once('.') {
-            let site = TypeSites::new(self.text, name.span).path(ty);
+            let site = TypeSites::new(self.text, name.span, self.skipped).path(ty);
             let key = self.path(ty, site, false);
             name.text = format!("{key}.{case}");
         }
@@ -511,7 +531,15 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                StmtKind::Bind { name, init, .. } => {
+                StmtKind::Bind {
+                    name,
+                    annotation,
+                    init,
+                    ..
+                } => {
+                    if let Some(ty) = annotation {
+                        self.ty(ty, false);
+                    }
                     self.expr(init);
                     self.local(name);
                 }
@@ -555,6 +583,19 @@ impl Resolver<'_> {
     fn expr(&mut self, e: &mut Expr) {
         use ExprKind::*;
         match &mut e.kind {
+            Lambda(lambda) => {
+                // Captures refer to existing locals. Do not introduce bindings
+                // for them or let parameters escape into the next argument.
+                let mark = self.locals.len();
+                for param in &lambda.params {
+                    self.local(&param.name);
+                }
+                match &mut lambda.body {
+                    LambdaBody::Expr(value) => self.expr(value),
+                    LambdaBody::Block(body, _) => self.block(body, None),
+                }
+                self.locals.truncate(mark);
+            }
             Name(n) => {
                 if !self.locals.contains(&n.text) && !builtin(&n.text) {
                     // Do not accidentally resolve an undeclared name in a dependency
@@ -563,20 +604,14 @@ impl Resolver<'_> {
                 }
             }
             Member(base, member) => {
-                if let Name(alias) = &base.kind {
-                    if let Some((module, _)) = self.imports.get(&alias.text) {
-                        member.text = self.lookup(module, &member.text, member.span, false);
-                        e.kind = Name(member.clone());
-                        return;
-                    }
-                    if !self.locals.contains(&alias.text)
-                        && !builtin(&alias.text)
-                        && !self.table[self.module]
-                            .declarations
-                            .contains_key(&alias.text)
-                    {
-                        self.missing_import(&alias.text, alias.span);
-                    }
+                // Only imports establish module qualifiers. A missing value
+                // is diagnosed at the base, with its member blocked on it.
+                if let Name(alias) = &base.kind
+                    && let Some((module, _)) = self.imports.get(&alias.text)
+                {
+                    member.text = self.lookup(module, &member.text, member.span, false);
+                    e.kind = Name(member.clone());
+                    return;
                 }
                 self.expr(base);
             }
@@ -662,15 +697,14 @@ impl Resolver<'_> {
 /// its Ty in source order, skipping sugar and trivia with the original lexer.
 /// The same cursor handles the type before a generic enum pattern's case.
 struct TypeSites<'a> {
-    lexer: parser::lexer::Lexer<'a>,
+    tokens: tokens::Tokens<'a>,
     span: Span,
 }
 
 impl<'a> TypeSites<'a> {
-    fn new(text: &'a str, span: Span) -> Self {
-        let raw = text.get(span.start..span.end).unwrap_or_default();
+    fn new(text: &'a str, span: Span, skipped: &'a [Span]) -> Self {
         Self {
-            lexer: parser::lexer::Lexer::new(raw, span.file),
+            tokens: tokens::Tokens::new(text, span, skipped),
             span,
         }
     }
@@ -678,21 +712,13 @@ impl<'a> TypeSites<'a> {
     fn path(&mut self, name: &str) -> Span {
         let mut site = self.span;
         for (i, segment) in name.split('.').enumerate() {
-            loop {
-                let Ok(token) = self.lexer.next_token() else {
-                    return self.span;
-                };
-                if token.kind == parser::lexer::TokenKind::Eof {
-                    return self.span;
-                }
-                if token.text == segment {
-                    if i == 0 {
-                        site.start = self.span.start + token.span.start;
-                    }
-                    site.end = self.span.start + token.span.end;
-                    break;
-                }
+            let Some(token) = self.tokens.find(|token| token.text == segment) else {
+                return self.span;
+            };
+            if i == 0 {
+                site.start = token.span.start;
             }
+            site.end = token.span.end;
         }
         site
     }

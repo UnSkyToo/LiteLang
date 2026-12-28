@@ -1,0 +1,3 @@
+{"event":"Call","file":"main.lite","start":148,"end":157,"declaration":{"file":"main.lite","start":33,"end":36,"kind":"method"},"receiver_type":"Box<byte>","receiver_mode":"read","result_type":"byte","valid":true}
+{"event":"Conversion","file":"main.lite","start":148,"end":157,"role":"return","from":"byte","to":"int","kind":"numeric_widening"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

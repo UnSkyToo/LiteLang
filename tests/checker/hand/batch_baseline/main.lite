@@ -1,0 +1,27 @@
+interface Sink {
+    mut void Report(int item);
+}
+
+mutable type Total : Sink {
+    mut int Sum;
+
+    pub mut void Report(int item) {
+        this.Sum += item;
+    }
+}
+
+void ReportTo<borrow S>(ListView<int> items, mut S sink, int limit)
+    where S : Sink
+{
+    foreach (let item in items) {
+        if (item >= limit) { sink.Report(item); }
+    }
+}
+
+int Main() {
+    let values = [1, 20, 22];
+    let limit = 20;
+    var total = Total(0);
+    ReportTo(values[..], mut total, limit);
+    return total.Sum;
+}

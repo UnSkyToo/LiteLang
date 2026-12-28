@@ -95,7 +95,7 @@ def record_case(case, programs, blobs, folder):
     record["runs"] = {}
     size = sum(map(len, case.files.values()))
     limit = min(128 * MIB, max(2 * MIB, size * 256))
-    timeout = 60 if case.name.startswith(("selfhost-", "legacy-")) else 10
+    timeout = 60 if case.name.startswith(("selfhost-", "v04-selfhost-", "legacy-")) else 10
     for engine, binary in programs.items():
         trials = record["runs"][engine] = {}
         for trial in TRIALS:
@@ -137,6 +137,8 @@ def assess(record, blobs, std):
         trials = record["runs"][engine]
         for trial in TRIALS:
             info = trials[trial]
+            info.pop("summary", None)
+            info.pop("observed_summary", None)
             label = engine + "/" + trial
             stdout = get(blobs, info["stdout"])
             stderr = get(blobs, info["stderr"])
@@ -157,10 +159,19 @@ def assess(record, blobs, std):
                 rows = PROTOCOL["decode"](stdout)
                 if trial == "direct":
                     streams[engine] = rows
+                if rows and rows[-1].get("event") == "Summary":
+                    info["observed_summary"] = rows[-1]
                 if case.exact is not None:
                     compare("oracle vs " + label, case.exact, rows)
+                if not case.exit and info["exit"] == 1:
+                    for index, row in enumerate(rows):
+                        if row["event"] == "Diagnostic":
+                            record.setdefault("first_difference", dict(
+                                comparison="expected no diagnostics vs " + label,
+                                event_index=index, field=".event", expected=None, actual=row))
+                            break
                 PROTOCOL["validate"](case, rows, std)
-                info["summary"] = rows[-1]
+                info["summary"] = info.pop("observed_summary")
             except (ValueError, KeyError, RecursionError, TypeError) as exc:
                 failures.append(f"{label} {exc}")
     if len(streams) == 2:
@@ -169,13 +180,45 @@ def assess(record, blobs, std):
     record["failures"] = failures
 
 
+def check_projections(report):
+    """Each target's merged projection must reproduce its stand-alone events."""
+    records = {record["name"]: record for record in report["cases"]}
+    check(len(records) == len(report["cases"]), "duplicate case name")
+    blobs = report["zlib_base64"]
+
+    def rows(record):
+        return PROTOCOL["decode"](get(blobs, record["runs"]["reference"]["direct"]["stdout"]))[:-1]
+
+    for prefix in ("v04-selfhost-", "selfhost-"):
+        merged = records.get(prefix + "all")
+        if not merged or not merged["ok"]:
+            continue
+        events = rows(merged)
+        for target in sorted({t for row in events for t in row["targets"]}):
+            single = records.get(prefix + target)
+            if not report.get("selected"):
+                check(single is not None, f"missing single-target comparison for {prefix}{target}")
+            if not single or not single["ok"]:
+                continue
+            projected = [dict(row, targets=[target]) for row in events if target in row["targets"]]
+            diff = PROTOCOL["difference"](rows(single), projected)
+            if diff:
+                merged["ok"] = False
+                merged["first_difference"] = dict(comparison=target + " vs all-targets", **diff)
+                failure = f"{target} projection event[{diff['event_index']}]{diff['field']}"
+                merged["failures"].append(failure)
+                print(f"FAIL {merged['name']} {failure}", file=sys.stderr)
+                break
+
+
 def collect(args, report):
     check(args.reference.is_file() and args.resolver.is_file(), "missing resolver executable")
     check(args.project.is_file(), "missing selfhost manifest")
     binaries = {name: getattr(args, name).resolve() for name in ENGINES}
     report.update(commands={k: str(v) for k, v in binaries.items()}, project=str(args.project.resolve()))
     blobs = report["zlib_base64"]
-    std = {"std." + path.stem: path.read_bytes() for path in sorted((ROOT / "std").glob("*.lite"))}
+    source = CORPUS["V04"] if args.v04 else ROOT
+    std = {"std." + path.stem: path.read_bytes() for path in sorted((source / "std").glob("*.lite"))}
     report["standard_library"] = {k: put(blobs, v) for k, v in std.items()}
     started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
@@ -188,7 +231,7 @@ def collect(args, report):
         digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in isolated.items()}
         report["binary_sha256"] = digests
         check(len(set(digests.values())) == 2, "reference and resolver must be distinct binaries")
-        for case in CORPUS["cases"](args.project.resolve()):
+        for case in CORPUS["cases"](args.project.resolve(), v04=args.v04):
             if args.case and case.name not in args.case:
                 continue
             record = record_case(case, isolated, blobs, tmp)
@@ -199,6 +242,8 @@ def collect(args, report):
             check(not any(info.get("failure") for runs in record["runs"].values() for info in runs.values()),
                   "execution limit or launch failure")
             check(time.monotonic() - started <= SUITE_SECONDS, "suite time limit")
+            if args.case and len(report["cases"]) == len(set(args.case)):
+                break
     if args.case:
         check(set(args.case) == {r["name"] for r in report["cases"]}, "unknown --case")
     report["complete"] = True
@@ -209,7 +254,10 @@ def main():
     for name in (*ENGINES, "project", "out", "replay"):
         cli.add_argument("--" + name, type=Path)
     cli.add_argument("--case", action="append", help="select case by name, repeatable")
+    cli.add_argument("--v04", action="store_true", help="run only the frozen v0.4.0 suite")
     args = cli.parse_args()
+    if args.v04:
+        args.project = CORPUS["V04"] / "selfhost/lite.toml"
     if args.replay:
         if any((args.out, args.reference, args.resolver, args.project, args.case)):
             cli.error("--replay takes only an existing JSON report")
@@ -230,10 +278,12 @@ def main():
         else:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             collect(args, report)
+        check_projections(report)
     except (OSError, KeyError, ValueError, TypeError, zlib.error) as exc:
         print(exc, file=sys.stderr)
         if args.replay:
             return 1
+        report["complete"] = False
         report["error"] = str(exc)
     records = report["cases"]
     report["total"] = len(records)

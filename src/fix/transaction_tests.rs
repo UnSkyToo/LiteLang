@@ -147,8 +147,10 @@ fn faults_before_during_and_after_write_restore_the_originals() {
     for step in [
         Step::Snapshot,
         Step::Writing(0),
+        Step::Readback(0),
         Step::Replaced(0),
         Step::Writing(1),
+        Step::Readback(1),
         Step::FinalCheck,
     ] {
         let dir = Case::new();
@@ -162,6 +164,70 @@ fn faults_before_during_and_after_write_restore_the_originals() {
         .unwrap_err();
         dir.expect("main.lite", "helper.lite", "dep.lite", 0);
     }
+}
+
+#[test]
+fn link_added_between_files_blocks_the_next_write() {
+    let dir = Case::new();
+    let mut inputs = dir.inputs();
+    let link = dir.0.join("other.lite");
+    commit(&mut inputs, &mut |step| {
+        if step == Step::Replaced(0) {
+            fs::hard_link(dir.0.join("helper.lite"), &link)?;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(inputs[0].status, "rolled_back");
+    assert_eq!(inputs[1].status, "failed");
+    assert_eq!(fs::read(&link).unwrap(), b"helper.lite");
+    assert_eq!(fs::read(dir.0.join("main.lite")).unwrap(), b"main.lite");
+}
+
+#[test]
+fn later_link_prevents_rollback_through_an_alias_and_preserves_the_backup() {
+    let dir = Case::new();
+    let mut inputs = dir.inputs();
+    let link = dir.0.join("external.lite");
+    let error = commit(&mut inputs, &mut |step| {
+        if step == Step::FinalCheck {
+            fs::hard_link(dir.0.join("main.lite"), &link)?;
+            fs::write(&link, "external")?;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(
+        error.contains("main.lite") && error.contains(".bak"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&link).unwrap(), b"external");
+    assert_eq!(inputs[0].status, "rollback_failed");
+    assert_eq!(inputs[1].status, "rolled_back");
+    assert_eq!(
+        fs::read(inputs[0].backup.as_ref().unwrap()).unwrap(),
+        b"main.lite"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn write_and_readback_deny_other_writers_and_replacements() {
+    let dir = Case::new();
+    let mut inputs = dir.inputs();
+    let source = dir.0.join("main.lite");
+    let mut tested = 0;
+    commit(&mut inputs, &mut |step| {
+        if matches!(step, Step::Writing(0) | Step::Readback(0)) {
+            assert!(OpenOptions::new().write(true).open(&source).is_err());
+            assert!(fs::rename(&source, dir.0.join("moved")).is_err());
+            tested += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(tested, 2);
+    dir.expect("<main.lite>", "<helper.lite>", "dep.lite", 0);
 }
 
 #[test]

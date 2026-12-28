@@ -86,7 +86,7 @@ impl<'s> Lexer<'s> {
                 input.iter().take_while(|b| b.is_ascii_digit()).count(),
             ),
             [b'=' | b'!' | b'<' | b'>' | b'+' | b'-', b'=', ..]
-            | [b'=', b'>', ..]
+            | [b'=' | b'-', b'>', ..]
             | [b'?', b'.' | b'?', ..]
             | [b'.', b'.', ..]
             | [b'&', b'&', ..]

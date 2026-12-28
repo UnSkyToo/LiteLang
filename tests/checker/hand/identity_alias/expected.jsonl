@@ -1,0 +1,4 @@
+{"event":"Call","file":"main.lite","start":147,"end":161,"declaration":{"file":"left.lite","start":61,"end":65,"kind":"function"},"result_type":"int","valid":true}
+{"event":"Expression","file":"main.lite","start":79,"end":100,"type":"left.Diagnostic"}
+{"event":"Expression","file":"main.lite","start":114,"end":134,"type":"right.Diagnostic"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

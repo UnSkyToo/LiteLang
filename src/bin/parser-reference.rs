@@ -76,7 +76,7 @@ fn events(bytes: &[u8], out: &mut impl Write) -> io::Result<u8> {
         out,
         "{}",
         json!({
-            "event":"Summary","version":2,"status":if failed {"error"} else {"ok"},
+            "event":"Summary","version":3,"status":if failed {"error"} else {"ok"},
             "bytes":bytes.len(),"nodes":nodes,"errors":errors,"truncated":truncated
         })
     )?;

@@ -2,6 +2,85 @@ use super::*;
 use crate::project::Source;
 
 #[test]
+fn api_preserves_generic_contracts_and_separates_callback_permissions() {
+    let checked = crate::check(
+        "pub enum Fault { Busy }
+         pub interface Sink<T> where T : Equatable { mut void Send(T item); }
+         pub mutable type Out : Sink<int> {
+            pub mut void Send(int item) {}
+         }
+         pub type Batch<T> where T : Equatable {
+            pub void Emit<borrow S>(mut S sink, borrow fn(mut int, T) -> bool throws Fault test)
+              where S : Sink<T> {}
+         }
+         pub fn(int) -> int Maker(){return x => x;}
+         int Main(){return 0;}",
+        true,
+    )
+    .unwrap();
+    for api in [module_api(&checked, "main"), project_api(&checked)] {
+        let sink = &api["interfaces"][0];
+        assert_eq!(
+            sink["type_parameters"],
+            json!([{"name":"T","constraint":"value"}])
+        );
+        assert_eq!(sink["constraints"][0]["bounds"], json!(["Equatable"]));
+        assert_eq!(sink["methods"][0]["params"][0]["type"], "T");
+        assert_eq!(api["types"][0]["implements"], json!(["Sink<int>"]));
+        let emit = &api["types"][1]["methods"][0];
+        assert_eq!(
+            emit["type_parameters"],
+            json!([{"name":"S","constraint":"borrow"}])
+        );
+        assert_eq!(
+            emit["constraints"],
+            json!([{"parameter":"S","bounds":["Sink<T>"]}])
+        );
+        let callback = &emit["params"][1];
+        assert_eq!(callback["mode"], "read");
+        assert_eq!(
+            callback["type"],
+            "borrow fn(mut int, T) -> bool throws Fault"
+        );
+        assert_eq!(
+            callback["function_type"],
+            json!({
+                "mode":"borrow fn","params":[{"mode":"mut","type":"int"},{"mode":"read","type":"T"}],
+                "return_type":"bool","throws":"Fault"
+            })
+        );
+        assert_eq!(api["functions"][0]["return_function_type"]["mode"], "fn");
+        assert!(!api.to_string().contains('$'));
+    }
+}
+
+#[test]
+fn interface_display_keeps_qualification_order_and_nested_arguments() {
+    let site = Span::new(0, 0);
+    let bound = InterfaceRef {
+        name: Name {
+            text: "a$b$Pair".into(),
+            span: site,
+        },
+        args: vec![
+            TypeRef {
+                ty: Ty::Named("other$Key".into()),
+                span: site,
+            },
+            TypeRef {
+                ty: Ty::List(Box::new(Ty::Option(Box::new(Ty::Byte)))),
+                span: site,
+            },
+        ],
+        full_span: site,
+    };
+    assert_eq!(
+        interface_names(&[bound]),
+        ["a.b.Pair<other.Key, List<Option<byte>>>"]
+    );
+}
+
+#[test]
 fn borrowed_constraints_and_open_effects_survive_a_concrete_call() {
     let checked = crate::check(
         "pub enum Fault { Busy }

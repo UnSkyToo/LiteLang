@@ -1,0 +1,12 @@
+mutable type Node { mut Shared<Node>? Next; }
+int Heap() {
+    var a = shared Node(null);
+    var b = shared Node(null);
+    a.Next = b;
+    b.Next = a;
+    return 42;
+}
+int Pure() { return 42; }
+int Invoke(fn() -> int callback) { return callback(); }
+int Pass(fn() -> int callback) { return 42; }
+int Main() { return Pass(Heap); }

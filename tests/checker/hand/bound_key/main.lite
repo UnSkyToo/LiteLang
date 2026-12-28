@@ -1,0 +1,5 @@
+int Unused<T>(T item) where T : Equatable {
+    var dict = DictionaryBuilder<T, int>();
+    return 0;
+}
+int Main() { return 0; }

@@ -11,12 +11,25 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
     }
     for t in &program.types {
         for f in &t.methods {
-            declarations.insert(f.name.span, (Some(t), f));
+            declarations.insert(
+                f.name.span,
+                (Some((&t.name, &t.type_params, &t.constraints)), f),
+            );
         }
     }
     for interface in &program.interfaces {
         for f in &interface.methods {
-            declarations.insert(f.name.span, (None, f));
+            declarations.insert(
+                f.name.span,
+                (
+                    Some((
+                        &interface.name,
+                        &interface.type_params,
+                        &interface.constraints,
+                    )),
+                    f,
+                ),
+            );
         }
     }
     for error in errors {
@@ -47,16 +60,9 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                     )
                 }
             };
-            let prefix = owner.map_or_else(
-                || {
-                    program
-                        .interfaces
-                        .iter()
-                        .find(|i| i.methods.iter().any(|m| m.name.span == f.name.span))
-                        .map_or_else(String::new, |i| format!("{}.", display_name(&i.name.text)))
-                },
-                |t| format!("{}{}.", display_name(&t.name.text), generic(&t.type_params)),
-            );
+            let prefix = owner.map_or_else(String::new, |(name, params, _)| {
+                format!("{}{}.", display_name(&name.text), generic(params))
+            });
             let args = f
                 .params
                 .iter()
@@ -74,11 +80,18 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                 .throws
                 .as_ref()
                 .map_or_else(String::new, |r| format!(" throws {}", r.ty));
-            for c in &f.constraints {
+            for c in owner
+                .into_iter()
+                .flat_map(|(_, _, constraints)| constraints)
+                .chain(&f.constraints)
+            {
                 let bounds = c
                     .bounds
                     .iter()
-                    .map(|n| display_name(&n.text))
+                    .map(|n| {
+                        generic::applied(&n.text, n.args.iter().map(|arg| arg.ty.clone()).collect())
+                            .to_string()
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 suffix.push_str(&format!(" where {} : {bounds}", c.parameter.text));
@@ -89,7 +102,7 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                 display_name(&f.name.text),
                 generic(&f.type_params)
             ));
-        } else {
+        } else if error.callee_signature.is_none() {
             error.callee_signature = match error.actual_type.as_deref() {
                 Some("ByteError") => Some("byte byte.FromInt(int value) throws ByteError".into()),
                 Some("ScalarError") => {
@@ -130,7 +143,9 @@ impl Checker<'_, '_> {
                 for v in &en.variants {
                     if v.payload
                         .as_ref()
-                        .is_some_and(|p| &p.ty.substitute(&en.type_params, types) == actual)
+                        .and_then(|p| generic::substitute(&p.ty, &en.type_params, types))
+                        .as_ref()
+                        == Some(actual)
                     {
                         d.candidates.push((
                             format!("{}.{}", display_name(owner), v.name.text),
@@ -170,6 +185,7 @@ impl Checker<'_, '_> {
             self.errors
                 .push(self.failure("E0802", span, &v.ty, message));
         }
+        self.cleanup_exit(span, "throw", 0, 0);
         self.flow.returned();
     }
 
@@ -217,6 +233,8 @@ impl Checker<'_, '_> {
         let success = self.flow.block();
         let failure = self.flow.block();
         self.flow.branch(None, success, failure);
+        self.flow.enter(failure);
+        self.cleanup_exit(span, "propagate", 0, 0);
         self.flow.enter(success);
         value
     }
@@ -244,7 +262,17 @@ impl Checker<'_, '_> {
                 && n == owner
             {
                 if let Some(payload) = &v.payload {
-                    let payload = payload.ty.substitute(&en.type_params, types);
+                    let Some(payload) = generic::substitute(&payload.ty, &en.type_params, types)
+                    else {
+                        return Some(
+                            Diagnostic::new(
+                                "E1003",
+                                target.span,
+                                "替换错误载荷后类型嵌套过深或展开过大",
+                            )
+                            .related(payload.span, "variant_payload"),
+                        );
+                    };
                     if &payload == actual {
                         return None;
                     }

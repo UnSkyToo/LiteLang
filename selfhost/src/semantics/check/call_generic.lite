@@ -1,0 +1,271 @@
+import syntax.ast;
+
+List<Ty> CallTypeArgs(mut World w, int file, ast.Node node) {
+    if (node.Children.Count == 0) { return List<Ty>(); }
+    let tree = w.Project.Files[file].Tree;
+    var args = ListBuilder<Ty>();
+    foreach (let edge in node.Children) {
+        if (edge.Role == "arg" || edge.Role == "type_arg") {
+            let t = ParseType(mut w, file, Child(tree, edge.Child));
+            args.Add(t);
+        }
+    }
+    return List<Ty>.From(move args);
+}
+
+int CallPosition(List<int> params, int def) {
+    if (def < 0) { return -1; }
+    var i = 0;
+    foreach (let param in params) {
+        if (param == def) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+type CallEvidence { Ty Type; Site Origin; bool Conflict; }
+
+// Unify only occurrences of this declaration's parameters. Other positions
+// are ordinary argument checks, including the receiver's fixed parameters.
+void CallUnify(mut World w, List<int> params, Ty formal, Ty actual, Site at,
+               mut ListBuilder<CallEvidence> evidence) {
+    if (!Known(formal) || !Known(actual)) { return; }
+    let left = w.Types.Get(formal);
+    let pos = CallPosition(params, left.Def);
+    if (pos >= 0) {
+        let prior = evidence[pos];
+        if (!Known(prior.Type)) {
+            evidence.Set(pos, CallEvidence(actual, at, false));
+        } else if (prior.Type != actual && !prior.Conflict) {
+            w.Error(at, "E1002", "conflicting_type_arguments", prior.Origin);
+            evidence.Set(pos, CallEvidence(prior.Type, prior.Origin, true));
+        }
+        return;
+    }
+    let right = w.Types.Get(actual);
+    if (left.Def != right.Def || left.Name != right.Name || left.Args.Count != right.Args.Count) {
+        return;
+    }
+    var i = 0;
+    foreach (let inner in left.Args) {
+        CallUnify(mut w, params, inner, right.Args[i], at, mut evidence);
+        i += 1;
+    }
+}
+
+List<Ty> CallInfer(mut World w, CallContext ctx, Decl decl) {
+    var evidence = ListBuilder<CallEvidence>();
+    foreach (let param in decl.Params) {
+        evidence.Add(CallEvidence(Unknown(), w.Location(param), false));
+    }
+    var i = 0;
+    foreach (let arg in ctx.Values) {
+        if (i >= decl.Inputs.Count) { break; }
+        let actual = Probe(mut w, ctx.Body, arg.Value);
+        CallUnify(mut w, decl.Params, decl.Inputs[i].Type, actual, At(ctx.At.File, arg.Value), mut evidence);
+        i += 1;
+    }
+    var args = ListBuilder<Ty>();
+    foreach (let item in evidence) {
+        if (!Known(item.Type) && ctx.Values.Count == decl.Inputs.Count) {
+            w.Error(ctx.At, "E1002", "missing_type_argument", item.Origin);
+        }
+        if (item.Conflict) { args.Add(Unknown()); }
+        else { args.Add(item.Type); }
+    }
+    return List<Ty>.From(move args);
+}
+
+bool CallCanBorrow(World w, Ty t) {
+    let info = w.Types.Get(t);
+    if (info.Def >= 0) {
+        return w.Kind(info.Def) == "type_parameter" || w.Kind(info.Def) == "type" ||
+               w.Kind(info.Def) == "enum";
+    }
+    return Storable(w, t) || Unique(w, t) || info.Name == "StringView" || info.Name == "ListView";
+}
+
+// An interface proof needs a unique implementation (or enclosing bound).
+// A duplicate has already been diagnosed on the declaration. Never choose
+// one of its substitutions, even if the caller requested that exact one.
+bool CallAmbiguous(World w, Ty actual, int contract) {
+    if (contract < 0 || w.Errors.Count == 0) { return false; }
+    let subject = w.Types.Get(actual).Def;
+    let d = w.Get(subject);
+    var found = false;
+    if (w.Kind(subject) == "type_parameter") {
+        foreach (let req in w.Get(d.Owner).Bounds) {
+            if (req.Param == subject && w.Types.Get(req.Bound).Def == contract) {
+                if (found) { return true; }
+                found = true;
+            }
+        }
+    } else {
+        foreach (let bound in d.Implements) {
+            if (w.Types.Get(bound).Def != contract) { continue; }
+            if (found) { return true; }
+            found = true;
+        }
+    }
+    return false;
+}
+
+// DeclContracts reports the later bound and links the earlier member.
+// Block both sides, independent of their order, but still check unrelated
+// requirements on the same parameter and on other parameters.
+bool CallConflictAt(World w, Site at, int current, int contract) {
+    if (!w.Seen.Contains(IssueKey(at, "E1502"))) { return false; }
+    foreach (let issue in w.Errors) {
+        if (issue.At != at || issue.Code != "E1502") { continue; }
+        if (issue.Reason == "duplicate_interface") { return current == contract; }
+        if (issue.Reason == "conflicting_contracts") {
+            return current == contract || w.Get(w.Lookup(issue.Related)).Owner == contract;
+        }
+    }
+    return false;
+}
+
+bool CallConflicted(World w, List<Requirement> bounds, int param, int contract) {
+    if (contract < 0 || w.Errors.Count == 0) { return false; }
+    foreach (let req in bounds) {
+        if (req.Param == param && CallConflictAt(w, req.At, w.Types.Get(req.Bound).Def, contract)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CallProofBlocked(World w, Ty actual, int contract) {
+    if (contract < 0 || w.Errors.Count == 0) { return false; }
+    if (CallAmbiguous(w, actual, contract)) { return true; }
+    let subject = w.Types.Get(actual).Def;
+    let d = w.Get(subject);
+    if (w.Kind(subject) == "type_parameter") {
+        return CallConflicted(w, w.Get(d.Owner).Bounds, subject, contract);
+    }
+    if (d.Implements.Count < 2) { return false; }
+    let file = w.Location(subject).File;
+    let tree = w.Project.Files[file].Tree;
+    foreach (let edge in d.Node.Children) {
+        if (edge.Role != "implements") { continue; }
+        let node = Child(tree, edge.Child);
+        let current = w.Lookup(DeclToken(file, tree, node));
+        if (CallConflictAt(w, At(file, node), current, contract)) { return true; }
+    }
+    return false;
+}
+
+bool CallBounds(mut World w, Site at, Decl decl, List<Ty> owners, List<Ty> args) {
+    if (args.Count != decl.Params.Count) { return false; }
+    if (w.Probing) { return true; }
+    var valid = true;
+    var i = 0;
+    foreach (let param in decl.Params) {
+        let t = args[i];
+        if (!Known(t)) { valid = false; }
+        let borrowed = w.Get(param).Borrowed;
+        if (Known(t) && ((borrowed && !CallCanBorrow(w, t)) || (!borrowed && !Storable(w, t)))) {
+            let related = w.Location(param);
+            w.Error(at, "E1001", "invalid_type_argument", related);
+            valid = false;
+        }
+        i += 1;
+    }
+    if (decl.Bounds.Count == 0) { return valid; }
+    let params = [..w.Get(decl.Owner).Params, ..decl.Params];
+    let values = [..owners, ..args];
+    foreach (let req in decl.Bounds) {
+        let pos = CallPosition(decl.Params, req.Param);
+        if (pos < 0 || !Known(args[pos])) { valid = false; continue; }
+        let required = CallReplace(mut w, req.Bound, params, values);
+        let contract = w.Types.Get(required).Def;
+        if (!Known(required) || CallConflicted(w, decl.Bounds, req.Param, contract) ||
+            CallProofBlocked(w, args[pos], contract)) {
+            valid = false;
+            continue;
+        }
+        if (!Satisfies(mut w, args[pos], required)) {
+            var code = "E1502";
+            if (contract < 0) { code = "E1501"; }
+            w.Error(at, code, "unsatisfied_constraint", req.At);
+            valid = false;
+        }
+    }
+    return valid;
+}
+
+// A conflict in one parameter blocks only types mentioning that parameter.
+// Keep a concrete result, or an independent parameter's target, available
+// for diagnostics in the same expression.
+bool CallDepends(World w, Ty t, int def) {
+    if (!Known(t)) { return false; }
+    let info = w.Types.Get(t);
+    if (info.Def == def) { return true; }
+    foreach (let arg in info.Args) {
+        if (CallDepends(w, arg, def)) { return true; }
+    }
+    return false;
+}
+
+Ty CallReplace(mut World w, Ty t, List<int> params, List<Ty> args) {
+    if (!Known(t) || params.Count == 0) { return t; }
+    var complete = params.Count == args.Count;
+    foreach (let arg in args) {
+        if (!Known(arg)) { complete = false; break; }
+    }
+    if (complete) { return w.Types.Sub(t, params, args); }
+    var knownParams = ListBuilder<int>();
+    var knownArgs = ListBuilder<Ty>();
+    var i = 0;
+    foreach (let param in params) {
+        if (i < args.Count && Known(args[i])) {
+            knownParams.Add(param);
+            knownArgs.Add(args[i]);
+        } else if (CallDepends(w, t, param)) { return Unknown(); }
+        i += 1;
+    }
+    return w.Types.Sub(t, List<int>.From(move knownParams), List<Ty>.From(move knownArgs));
+}
+
+CallSignature CallSubstitute(mut World w, CallSignature sig, List<int> params, List<Ty> args) {
+    if (params.Count == 0) { return sig; }
+    var inputs = ListBuilder<ParamInfo>();
+    foreach (let param in sig.Inputs) {
+        let t = CallReplace(mut w, param.Type, params, args);
+        inputs.Add(ParamInfo(param.Def, t, param.Mode));
+    }
+    let result = CallReplace(mut w, sig.Result, params, args);
+    let failure = CallReplace(mut w, sig.Throws, params, args);
+    return sig with { Inputs = List<ParamInfo>.From(move inputs), Result = result, Throws = failure };
+}
+
+CallSignature CallDeclared(mut World w, int def, Ty receiver, List<Ty> owners, List<int> contracts) {
+    let decl = w.Get(def);
+    let sig = CallSignature(def, "", receiver, decl.Mode, owners, List<Ty>(), decl.Inputs,
+                            decl.Type, decl.Throws, contracts, true);
+    if (decl.Owner < 0 || decl.Params.Count > 0) { return sig; }
+    let params = w.Get(decl.Owner).Params;
+    return CallSubstitute(mut w, sig, params, owners);
+}
+
+CallSignature CallGeneric(mut World w, CallContext ctx, ast.Node name, CallSignature sig) {
+    let decl = w.Get(sig.Def);
+    if (decl.Params.Count == 0) {
+        CallRejectTypes(mut w, ctx.Target, name);
+        return sig;
+    }
+    var args = CallTypeArgs(mut w, ctx.At.File, name);
+    if (args.Count == 0) {
+        args = CallInfer(mut w, ctx, decl);
+    } else if (args.Count != decl.Params.Count) {
+        let related = w.Location(sig.Def);
+        w.Error(ctx.Target, "E1001", "type_argument_count", related);
+    }
+    let valid = CallBounds(mut w, ctx.At, decl, sig.OwnerArgs, args);
+    // Simultaneous replacement preserves parameters inside a recursive
+    // receiver such as Box<U> when the next method is instantiated at int.
+    let params = [..w.Get(decl.Owner).Params, ..decl.Params];
+    let values = [..sig.OwnerArgs, ..args];
+    let result = CallSubstitute(mut w, sig, params, values);
+    return result with { Args = args, Permitted = sig.Permitted && valid };
+}

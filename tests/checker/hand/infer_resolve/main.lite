@@ -1,0 +1,9 @@
+T Pick<T>(T a, T b) { return a; }
+
+T Resolve<T>(T? hint, List<T> rest, T value) {
+    return hint ?? rest.TryGet(0) ?? value;
+}
+
+int Main() {
+    return Resolve(None, [], 42);
+}

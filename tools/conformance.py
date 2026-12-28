@@ -17,6 +17,7 @@ import os
 import random
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests" / "corpus"
 FROZEN = ROOT / "tests/fixtures/v03/selfhost"
+V04 = ROOT / "tests/fixtures/v04"
+V05 = runpy.run_path(str(CORPUS / "lexer_v05.py"))
 PROJECT = ROOT / "selfhost/src"
 LIMIT = 64 * 1024 * 1024
 BOM = b"\xef\xbb\xbf"
@@ -388,6 +391,7 @@ def compare(results, args, name, data, expected, files=False, differential=False
 
 
 def check_lexers(results, args):
+    current = not (args.v03 or args.v04)
     for name, data, expected in independent_cases():
         compare(results, args, name, data, expected)
         if name in ("empty", "baseline-bom-crlf", "raw-controls", "utf8-before-lexical"):
@@ -401,11 +405,13 @@ def check_lexers(results, args):
     for name in SOURCES:
         try:
             path = FROZEN / Path(name).name if name.startswith("selfhost/") else ROOT / name
+            if not current and name.startswith("std/"):
+                path = V04 / name
             data = path.read_bytes()
         except OSError as exc:
             results.append(dict(name=name, failures=[str(exc)]))
             continue
-        label = name if args.v03 else path.relative_to(ROOT).as_posix()
+        label = name if args.v03 or name.startswith("std/") else path.relative_to(ROOT).as_posix()
         compare(results, args, label, data, None)
         if name in baseline and baseline[name] != data:
             compare(results, args, "v0.2.0/" + name, baseline[name], None)
@@ -419,11 +425,20 @@ def check_lexers(results, args):
             ("Digits", "1"), ("Symbol", ","), ("Symbol", ".."), ("Word", "xs"),
             ("Symbol", "["), ("Symbol", ".."), ("Symbol", "]"), ("Symbol", "}"),
         ]))
-        for folder in (PROJECT, ROOT / "std"):
-            for path in sorted(folder.rglob("*.lite")):
-                name = path.relative_to(ROOT).as_posix()
-                if path.is_file() and name not in SOURCES:
-                    compare(results, args, name, path.read_bytes(), None)
+        for base in (V04, ROOT) if current else (V04,):
+            for folder in (base / "selfhost/src", base / "std"):
+                for path in sorted(folder.rglob("*.lite")):
+                    name = path.relative_to(ROOT if current else base).as_posix()
+                    if path.is_file() and name not in SOURCES:
+                        compare(results, args, name, path.read_bytes(), None)
+    if current:
+        for name, data, expected in V05["cases"]():
+            compare(results, args, name, data, expected)
+        compare(results, args, "v05/batch", (V04 / "controls/sample.lite").read_bytes(), None)
+        for target in ("lexer", "parser", "resolver", "checker"):
+            driver = PROJECT / "cmd" / target / "main.lite"
+            if not driver.is_file():
+                raise ValueError(f"missing selfhost driver {driver}")
     data = BOM + b" " * (LIMIT - 4) + b"x"
     expected = [event("Word", LIMIT - 1, LIMIT), event("Eof", LIMIT, LIMIT)]
     compare(results, args, "at-limit", data, expected, files=True)
@@ -571,7 +586,9 @@ def check_io(results, args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stress", action="store_true", help="include mixed inputs and df1bae6 sources")
-    parser.add_argument("--v03", action="store_true", help="replay the v0.3 corpus and frozen scanner only")
+    legacy = parser.add_mutually_exclusive_group()
+    legacy.add_argument("--v03", action="store_true", help="replay the v0.3 corpus and frozen scanner only")
+    legacy.add_argument("--v04", action="store_true", help="replay the v0.4 corpus and frozen scanner only")
     parser.add_argument("--baseline-root", type=Path,
                         help="df1bae6 source directory for --stress without local Git history")
     for option in ("--lite", "--reference", "--lexer", "--out"):
@@ -588,7 +605,8 @@ def main():
         check_lexers(results, args)
         with tempfile.TemporaryDirectory(dir=args.out.parent, prefix="lite-conformance-") as temp:
             check_io(results, args, Path(temp))
-            scanner = FROZEN / "scanner.lite" if args.v03 else PROJECT / "syntax/scanner/scan.lite"
+            root = V04 / "selfhost/src" if args.v04 else PROJECT
+            scanner = FROZEN / "scanner.lite" if args.v03 else root / "syntax/scanner/scan.lite"
             check_cursor(results, args.lite, Path(temp), scanner)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         results.append(dict(name="harness", failures=[str(exc)]))

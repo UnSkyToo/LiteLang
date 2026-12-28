@@ -1,0 +1,13 @@
+void Each<T>(ListView<T> items, borrow mut fn(T) -> void visit) {
+    foreach (let item in items) { visit(item); }
+}
+
+int Main() {
+    let values = [1, 20, 22];
+    let limit = 20;
+    var total = 0;
+    Each(values[..], [limit, mut total] (x) => {
+        if (x >= limit) { total += x; }
+    });
+    return total;
+}

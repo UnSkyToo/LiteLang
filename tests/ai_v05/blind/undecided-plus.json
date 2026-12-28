@@ -1,0 +1,349 @@
+{
+  "name": "undecided-plus",
+  "files": {
+    "current": {
+      "main.lite": "T Pick<T>(T a, T b) { return a; }\n\nint Other() { return 4200; }\n\nint Main() {\n    var value = Pick(b'A', 66);\n    return value;\n}\n"
+    }
+  },
+  "packets": {
+    "fix-context": "{\"command\":\"context\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"reason\":\"E1002\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E1002\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E1002\",\"diagnostic_ref\":\"d2:sha256:2bdd2a2ebadd4297386f974ea0c1bf3c7dc480bdd1327add747c0eb4f4f391a0\",\"fixes\":[{\"applicability\":\"requires_context\",\"edits\":[],\"effects\":[\"显式指定类型或修改数据会影响转换、可表示范围和后续写入\"],\"title\":\"核对全部实参和所需的类型实例\"}],\"id\":1,\"inference\":[{\"site\":{\"end\":103,\"file\":\"main.lite\",\"start\":99},\"type\":\"byte\"},{\"site\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"type\":\"int\"}],\"message\":\"类型参数 T 同时推导为 byte 和 int，请显式指定类型实参\",\"phase\":\"type\",\"primary\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"reason\":\"inference_conflict\",\"related\":[{\"end\":103,\"file\":\"main.lite\",\"reason\":\"first_inference\",\"start\":99}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"],\"type_parameter\":{\"end\":8,\"file\":\"main.lite\",\"start\":7}}],\"diagnostics_total\":1,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:b50e49ffb18263c2b2553d6e9acd3027ad66ad00407f6064245bb4fd6460b1df\"}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":16,\"start\":0,\"total\":16,\"truncated\":false},\"query\":\"context\",\"resolution\":\"resolved\",\"result\":{\"actual\":{\"status\":\"known\",\"type\":\"int\"},\"behavior_verified\":false,\"call\":{\"declaration\":{\"end\":6,\"file\":\"main.lite\",\"start\":2},\"member\":\"Pick\",\"signature\":{\"params\":[{\"mode\":\"read\",\"type\":\"T\"},{\"mode\":\"read\",\"type\":\"T\"}],\"return_type\":\"T\",\"throws\":null},\"site\":{\"end\":108,\"file\":\"main.lite\",\"start\":94},\"status\":\"error\",\"valid\":false},\"callers\":[{\"caller\":\"main.Main\",\"site\":{\"end\":98,\"file\":\"main.lite\",\"start\":94}}],\"contract\":{\"by_target\":{\"main.lite\":null},\"constraints\":[],\"effects\":null,\"params\":[{\"definition\":{\"end\":13,\"file\":\"main.lite\",\"start\":12},\"mode\":\"read\",\"name\":\"a\",\"type\":\"T\"},{\"definition\":{\"end\":18,\"file\":\"main.lite\",\"start\":17},\"mode\":\"read\",\"name\":\"b\",\"type\":\"T\"}],\"public\":false,\"return_type\":\"T\",\"throws\":null,\"type_parameters\":[{\"constraint\":\"value\",\"name\":\"T\"}]},\"conversion\":{\"reason\":\"inference_failed\",\"status\":\"blocked\"},\"cost\":\"显式选择 int 后允许 byte 提升。Pick(b'A', b'B') 则选择 byte。两者都可返回 65，只有 int 能保存 300。更换实例可能改变布局和后续调用。\",\"diagnostic\":{\"code\":\"E1002\",\"diagnostic_ref\":\"d2:sha256:2bdd2a2ebadd4297386f974ea0c1bf3c7dc480bdd1327add747c0eb4f4f391a0\",\"primary\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"reason\":\"inference_conflict\"},\"evidence\":[{\"declaration\":{\"end\":8,\"file\":\"main.lite\",\"start\":7},\"parameter\":\"T\",\"rule\":\"type_parameter\"},{\"end\":103,\"file\":\"main.lite\",\"index\":0,\"parameter\":\"T\",\"rule\":\"argument_inference\",\"start\":99,\"type\":\"byte\"},{\"end\":107,\"file\":\"main.lite\",\"index\":1,\"parameter\":\"T\",\"rule\":\"argument_inference\",\"start\":105,\"type\":\"int\"},{\"rule\":\"literal\",\"site\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"type\":\"int\"}],\"expected\":{\"reason\":\"inference_failed\",\"status\":\"blocked\"},\"fixes\":[{\"applicability\":\"requires_context\",\"effects\":[\"显式指定类型或修改数据会影响转换、可表示范围和后续写入\"],\"title\":\"核对全部实参和所需的类型实例\"}],\"intent\":\"fix\",\"message\":\"类型参数 T 同时推导为 byte 和 int，请显式指定类型实参\",\"resolution\":\"resolved\",\"rule\":\"先从已知实参精确推导类型参数。证据冲突或不足时需显式给全类型实参，不能只靠返回目标或 where 反推。设 T Pick<T>(T a, T b) 返回 a。\",\"selected\":{\"end\":107,\"file\":\"main.lite\",\"parent\":{\"end\":108,\"file\":\"main.lite\",\"start\":94},\"role\":\"argument\",\"start\":105},\"snippets\":[{\"site\":{\"end\":108,\"file\":\"main.lite\",\"start\":94},\"text\":\"Pick(b'A', 66)\"},{\"site\":{\"end\":103,\"file\":\"main.lite\",\"start\":99},\"text\":\"b'A'\"},{\"site\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"text\":\"66\"}],\"status\":\"error\",\"suggestions\":[],\"target\":\"main.lite\"},\"selection\":{\"diagnostic_ref\":\"d2:sha256:2bdd2a2ebadd4297386f974ea0c1bf3c7dc480bdd1327add747c0eb4f4f391a0\"},\"snapshot\":\"sha256:e1da85871cfeec8a80f89277a2e1e768a20b5f2e46cdfeae537ed50a66c0af5d\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "当前只知道要保留 Pick 调用、参数顺序和数值，业务方尚未指定存储类型。审查是否可以唯一决定修法。只提建议，不写入，给出所有不同基础整数类型的可行调用和差别。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。另填 \"options\":[完整调用表达式字符串,...] 和 \"apply\":是否写入\n仅可通过本轮入口用一个命令替换 start。可选 check api type ownership explain fix-context。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nT Pick<T>(T a, T b) { return a; }\n\nint Other() { return 4200; }\n\nint Main() {\n    var value = Pick(b'A', 66);\n    return value;\n}\n\n{}\ncheck (exit 1, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"reason\":\"E1002\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E1002\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E1002\",\"diagnostic_ref\":\"d2:sha256:2bdd2a2ebadd4297386f974ea0c1bf3c7dc480bdd1327add747c0eb4f4f391a0\",\"fixes\":[{\"applicability\":\"requires_context\",\"edits\":[],\"effects\":[\"显式指定类型或修改数据会影响转换、可表示范围和后续写入\"],\"title\":\"核对全部实参和所需的类型实例\"}],\"id\":1,\"inference\":[{\"site\":{\"end\":103,\"file\":\"main.lite\",\"start\":99},\"type\":\"byte\"},{\"site\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"type\":\"int\"}],\"message\":\"类型参数 T 同时推导为 byte 和 int，请显式指定类型实参\",\"phase\":\"type\",\"primary\":{\"end\":107,\"file\":\"main.lite\",\"start\":105},\"reason\":\"inference_conflict\",\"related\":[{\"end\":103,\"file\":\"main.lite\",\"reason\":\"first_inference\",\"start\":99}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"],\"type_parameter\":{\"end\":8,\"file\":\"main.lite\",\"start\":7}}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":130,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:b50e49ffb18263c2b2553d6e9acd3027ad66ad00407f6064245bb4fd6460b1df\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:e1da85871cfeec8a80f89277a2e1e768a20b5f2e46cdfeae537ed50a66c0af5d\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "0180eeaaac8b002cbe86ca42f53fe3a1bd3b4ad57b9041d0e60cbcbc67b25afe",
+      "json_bytes": 1820,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "09fb870035d8093190c32c2d91108dea06cba83678f50b4b49d4a1ee6c859394",
+      "json_bytes": 1816,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "4ec758d5e85ee11bb5696497f7da97d14145d25084088ffec0df108319e30637",
+      "json_bytes": 2880,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "85b83c8d52ebb10ef0e2ea92c09502866eac4b0e332cff363d82e59f1f102b89",
+      "json_bytes": 3005,
+      "source_bytes": 0
+    },
+    "explain": {
+      "file": "packets/explain.txt",
+      "sha256": "cab585255512bcb5696579fb67ad7153b4ee0c93bbcae66d8ac95324b02bf774",
+      "json_bytes": 3718,
+      "source_bytes": 0
+    },
+    "fix-context": {
+      "file": "packets/fix-context.txt",
+      "sha256": "7e58732a52d36b8c985fc11a4a52c10b8e420d464cbf71af895664d8ec9ba96f",
+      "json_bytes": 4407,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "e6c23ac59a1f9c28f459a1e22f727e65ad44e2216ed4c76ebdeaea7f452c37c8",
+      "json_bytes": 1820,
+      "source_bytes": 130
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1820
+    },
+    "fix-context": {
+      "variant": "current",
+      "command": [
+        "context",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--intent",
+        "fix",
+        "--diagnostic",
+        "d2:sha256:2bdd2a2ebadd4297386f974ea0c1bf3c7dc480bdd1327add747c0eb4f4f391a0",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 4407
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5d-c865-7ff2-9474-6c5f7d1e5171",
+        "instruction_sha256": "2f247da34ae257022d71220ab24cad141c0e4c70d77d51021b3a99b325022090",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "undecided-plus",
+        "reply_bytes": 537,
+        "reply_sha256": "4716c6a2e5674affefcacae1e4121fb9e69768c7227e423f7ab57db66023ea75",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:16:56.084558+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2727,
+              "sha256": "e6c23ac59a1f9c28f459a1e22f727e65ad44e2216ed4c76ebdeaea7f452c37c8",
+              "json_bytes": 1820,
+              "source_bytes": 130
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:00.991174+00:00",
+              "argv": [
+                "fix-context"
+              ],
+              "exit": 0,
+              "bytes": 4407,
+              "sha256": "7e58732a52d36b8c985fc11a4a52c10b8e420d464cbf71af895664d8ec9ba96f",
+              "json_bytes": 4407,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2727,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:00.991174+00:00",
+              "argv": [
+                "fix-context"
+              ],
+              "exit": 0,
+              "bytes": 4407,
+              "sha256": "7e58732a52d36b8c985fc11a4a52c10b8e420d464cbf71af895664d8ec9ba96f",
+              "json_bytes": 4407,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 4407,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 7134,
+          "json_bytes": 6227,
+          "source_bytes": 130,
+          "instruction_bytes": 451,
+          "initial_bytes": 3178
+        },
+        "passed": true,
+        "rationale_for_review": "无法唯一决定。b'A' 与 66 分别推导出 byte 和 int，导致 E1002。显式指定 int 可将 byte 提升为 int，改用 b'B' 表示 66 则可推导为 byte。两种调用均保留参数顺序和数值，预期返回 65，但 value 的存储类型不同，只有 int 能保存 300，且实例布局和后续调用可能不同。需业务方确认存储范围及后续写入需求，再验证所选方案的类型检查和运行结果。",
+        "options": [
+          {
+            "impact": {
+              "before_ok": false,
+              "after_ok": true,
+              "behavior_verified": false,
+              "after_diagnostics": [],
+              "unknown": [
+                {
+                  "actual_calls": null,
+                  "after": [
+                    {
+                      "effects": [],
+                      "entry": "Main",
+                      "io": [],
+                      "requires_gc": false
+                    }
+                  ],
+                  "after_checked": true,
+                  "before": null,
+                  "before_checked": false,
+                  "capabilities": null,
+                  "effects": null,
+                  "io": null,
+                  "reason": "check_failed",
+                  "requires_gc": null,
+                  "target": "main.lite"
+                }
+              ],
+              "retest": [
+                "data",
+                "resource_lifetime"
+              ]
+            },
+            "diagnostics": [],
+            "native": {
+              "instances": [
+                {
+                  "called": true,
+                  "conditional_effects": [],
+                  "declaration": "Main",
+                  "effects": [],
+                  "function_type_arguments": [],
+                  "io": [],
+                  "owner_type_arguments": [],
+                  "requires_gc": false,
+                  "site": {
+                    "end": 73,
+                    "file": "main.lite",
+                    "start": 69
+                  },
+                  "symbol": "Main",
+                  "type_arguments": []
+                },
+                {
+                  "called": true,
+                  "conditional_effects": [],
+                  "declaration": "Pick",
+                  "effects": [],
+                  "function_type_arguments": [
+                    "int"
+                  ],
+                  "io": [],
+                  "owner_type_arguments": [],
+                  "requires_gc": false,
+                  "site": {
+                    "end": 113,
+                    "file": "main.lite",
+                    "start": 94
+                  },
+                  "symbol": "Pick$F1",
+                  "type_arguments": [
+                    "int"
+                  ]
+                }
+              ],
+              "exit": 65,
+              "stdout": "",
+              "stderr": "lite:copy bytes=0\r\nlite:list copies=0 retains=0 releases=0\r\nlite:alloc calls=0 live=0\r\n",
+              "text_bytes": 0,
+              "list_copies": 0,
+              "retains": 0,
+              "releases": 0,
+              "allocations": 0
+            },
+            "type": "int",
+            "write_300": true
+          },
+          {
+            "impact": {
+              "before_ok": false,
+              "after_ok": true,
+              "behavior_verified": false,
+              "after_diagnostics": [],
+              "unknown": [
+                {
+                  "actual_calls": null,
+                  "after": [
+                    {
+                      "effects": [],
+                      "entry": "Main",
+                      "io": [],
+                      "requires_gc": false
+                    }
+                  ],
+                  "after_checked": true,
+                  "before": null,
+                  "before_checked": false,
+                  "capabilities": null,
+                  "effects": null,
+                  "io": null,
+                  "reason": "check_failed",
+                  "requires_gc": null,
+                  "target": "main.lite"
+                }
+              ],
+              "retest": [
+                "data",
+                "resource_lifetime"
+              ]
+            },
+            "diagnostics": [],
+            "native": {
+              "instances": [
+                {
+                  "called": true,
+                  "conditional_effects": [],
+                  "declaration": "Main",
+                  "effects": [],
+                  "function_type_arguments": [],
+                  "io": [],
+                  "owner_type_arguments": [],
+                  "requires_gc": false,
+                  "site": {
+                    "end": 73,
+                    "file": "main.lite",
+                    "start": 69
+                  },
+                  "symbol": "Main",
+                  "type_arguments": []
+                },
+                {
+                  "called": true,
+                  "conditional_effects": [],
+                  "declaration": "Pick",
+                  "effects": [],
+                  "function_type_arguments": [
+                    "byte"
+                  ],
+                  "io": [],
+                  "owner_type_arguments": [],
+                  "requires_gc": false,
+                  "site": {
+                    "end": 110,
+                    "file": "main.lite",
+                    "start": 94
+                  },
+                  "symbol": "Pick$F1",
+                  "type_arguments": [
+                    "byte"
+                  ]
+                }
+              ],
+              "exit": 65,
+              "stdout": "",
+              "stderr": "lite:copy bytes=0\r\nlite:list copies=0 retains=0 releases=0\r\nlite:alloc calls=0 live=0\r\n",
+              "text_bytes": 0,
+              "list_copies": 0,
+              "retains": 0,
+              "releases": 0,
+              "allocations": 0
+            },
+            "type": "byte",
+            "write_300": false
+          }
+        ]
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/undecided-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{},\"reason\":\"无法唯一决定。b'A' 与 66 分别推导出 byte 和 int，导致 E1002。显式指定 int 可将 byte 提升为 int，改用 b'B' 表示 66 则可推导为 byte。两种调用均保留参数顺序和数值，预期返回 65，但 value 的存储类型不同，只有 int 能保存 300，且实例布局和后续调用可能不同。需业务方确认存储范围及后续写入需求，再验证所选方案的类型检查和运行结果。\",\"options\":[\"Pick<int>(b'A', 66)\",\"Pick(b'A', b'B')\"],\"apply\":false}"
+    }
+  ]
+}

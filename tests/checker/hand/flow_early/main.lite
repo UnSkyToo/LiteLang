@@ -1,0 +1,12 @@
+bool Use(move ListBuilder<int> b) { return true; }
+int Probe(bool flag) {
+    var b = ListBuilder<int>();
+    b.Add(41);
+    if (flag) { Use(move b); return 42; }
+    b.Add(1);
+    return b[0] + b[1];
+}
+int Main() {
+    if (Probe(false) != 42) { return 1; }
+    return Probe(true);
+}

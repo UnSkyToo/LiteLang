@@ -1,19 +1,93 @@
-# LiteLang 0.4.0 for Windows x64
+# LiteLang 0.5.0 for Windows x64
 
-解压整个目录后，在 PowerShell 中运行下面的命令。
+完整解压开发包 `lite-0.5.0-windows-x64.zip`，在含 `lite.exe`、`llvm/`、`examples/` 和 `selfhost/` 的根目录打开 PowerShell 7。以下命令使用包内文件，不需要联网、Rust 或仓库。`SHA256SUMS` 列出包内文件的 SHA-256。另一个样例包 `lite-samples-0.5.0-windows-x64.zip` 只有八个独立程序，不含编译器和源码。
+
+## 先查一次调用
 
 ```powershell
 .\lite.exe --version
+.\lite.exe check examples/batch.lite --no-gc --json
+.\lite.exe type examples/batch.lite --span 596..648 --why --max-bytes 4096 --json
+.\lite.exe ownership examples/batch.lite --offset 615 --json
+.\lite.exe fix examples/batch.lite --json
+```
+
+`check`、`api`、查询与修改预览只需 `lite.exe` 和相应输入。`batch.lite` 用 `Batch<int>` 的方法 `ReportTo<borrow S>` 遍历列表。`type --why` 选中整个调用，查 `T = int`、`S = Total` 和 `Sink<int>` 约束。`ownership` 选中 `total`，核对调用期间的独占写借用及 `limit` 的只读捕获。改为 `let total` 应报 `E0201`，删除 `[limit]` 并保留使用应报 `E1702`。检查与预览不会运行程序。
+
+坐标按未改动的 UTF-8 原始字节从 0 数，换行是 LF。`--span` 的右端不包含在内，与 `--offset` 二选一。文件入口不搜索清单。项目查询需显式指定 `--project`，定位时的 `--file` 相对于清单目录。
+
+## 从失败的检查继续查询
+
+```powershell
+.\lite.exe explain E0501
+$report = .\lite.exe check examples/cycle.lite --no-gc --json --json-version 2 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $report.diagnostics[0].code -ne "E0501") { throw "expected E0501" }
+$ref = $report.diagnostics[0].diagnostic_ref
+.\lite.exe explain examples/cycle.lite --no-gc --diagnostic $ref --json
+.\lite.exe context examples/cycle.lite --no-gc --intent fix --diagnostic $ref --max-bytes 8192 --json
+```
+
+通用规则查询不读取项目。其余三条命令都针对禁用追踪 GC 的共享环，预期退出 1，保留可确认的事实。`diagnostic_ref` 绑定版本、快照、目标和分析选项。换文件、改依赖、改变目标或去掉 `--no-gc` 后重新检查。数字 `id` 只在本次报告中有效。
+
+- `type`、`ownership`、`explain`、`context --intent fix` 的 JSON 使用 [v2](../docs/design/v0.5.0/type-queries.md)。旧命令的 `--json` 默认 v1，另加 `--json-version 2` 切换。新入口拒绝 v1。
+- 分别看 `resolution` 是否命中、`coverage` 分析了哪些目标、事实是 `known / error / blocked / unchecked` 中哪一种，以及 `page` 展示了多少。`--max-bytes` 计算 UTF-8 输出，包含末尾 LF。看到 `page.next_cursor` 可在相同命令上加 `--cursor` 和该值，保留原预算。正常分页不改变检查结果。
+- 完整成功退出 0，源码错误或所需事实不完整退出 1，工具或参数错误、陈旧引用、无效游标和预算不足退出 2。预算过小时按 `required_bytes` 调大预算并重新查询。
+
+例如，按每页 4 KiB 读取 `total` 的权限证据。只要返回新游标就继续，页数随证据量变化。
+
+```powershell
+$query = @("ownership", "examples/batch.lite", "--offset", "615", "--max-bytes", "4096", "--json")
+$next = @()
+do {
+    $reply = .\lite.exe @query @next | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$reply.page.returned) { throw "ownership query failed" }
+    $reply.result.accesses
+    $next = @("--cursor", $reply.page.next_cursor)
+} while ($reply.page.next_cursor)
+```
+
+## 审查修改
+
+```powershell
+$plan = .\lite.exe rename examples/batch.lite --offset 518 --to minimum --json | ConvertFrom-Json
+if ($LASTEXITCODE -or !$plan.changeset) { throw "preview failed" }
+$plan.changeset.files
+$patch = New-TemporaryFile
+try {
+    $plan.changeset | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $patch.FullName -Encoding utf8NoBOM
+    .\lite.exe impact examples/batch.lite --patch $patch.FullName --json --json-version 2
+} finally {
+    Remove-Item -LiteralPath $patch.FullName
+}
+```
+
+预览应同时改名 `limit` 的声明、捕获项和回调体引用。此例只把 ChangeSet v1 写入临时文件。`impact --patch` 在内存中比较两侧检查状态、诊断、类型、权限、成本和未知差异。`result.behavior_verified=false` 时仍须实测行为。
+
+```powershell
 .\lite.exe check --project selfhost/lite.toml --all-targets --no-gc --json
 .\lite.exe api --project selfhost/lite.toml --target parser --json
+.\lite.exe definition --project selfhost/lite.toml --target lexer --file src/cmd/lexer/main.lite --offset 4479 --json
+.\lite.exe references --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --json
 .\lite.exe context --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --intent change-signature --json
 .\lite.exe rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
+```
 
-foreach ($name in "lexer","parser","resolver") {
+`Next` 改名预览要覆盖四个目标、1 处声明和 3 处调用。只选 lexer 仅有 1 个调用点。项目写入前复核全部目标、完整编辑及外部调用者。`rename` 应用时在原命令上追加 `--apply --plan-id` 及同版预览标识，公开函数还需 `--allow-public`。`fix` 默认预览，`--apply` 只应用重新验证过的自动修复。分页和外部候选不能授权写入。见[变更流程](../docs/design/v0.4.0/context.md)和[修复与回滚](../docs/design/v0.3.0/fix.md)。
+
+## 构建与运行四个自举工具
+
+原生构建另需本机安装 x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。包内 `llvm/` 提供 llvmlite 0.46.0 和 LLVM 20.1.8。可通过 `$env:LITE_PYTHON` 指定 Python 可执行文件。C 运行库源码已嵌入编译器。文件模式生成同目录同名 exe，项目模式在清单旁的 `.lite/<目标名>/` 生成 exe。失败时不要运行此前留下的旧产物。
+
+```powershell
+foreach ($name in "lexer","parser","resolver","checker") {
     .\lite.exe build --project selfhost/lite.toml --target $name --no-gc
-    if ($LASTEXITCODE) { throw "build failed" }
+    if ($LASTEXITCODE) { throw "$name build failed" }
 }
 .\selfhost\.lite\resolver\resolver.exe --project selfhost/lite.toml --all-targets --count-only
+$checker = ".\selfhost\.lite\checker\checker.exe"
+& $checker examples/batch.lite --no-gc
+& $checker --project selfhost/lite.toml --target checker --no-gc --count-only
+& $checker --project selfhost/lite.toml --all-targets --no-gc --count-only
 cmd.exe /d /c "selfhost\.lite\parser\parser.exe < selfhost\src\cmd\parser\main.lite > parser.jsonl"
 Get-Content parser.jsonl -Tail 1
 cmd.exe /d /c "selfhost\.lite\lexer\lexer.exe < selfhost\src\cmd\lexer\main.lite > lexer.jsonl"
@@ -21,16 +95,18 @@ $LASTEXITCODE
 Get-Content lexer.jsonl -Tail 1
 ```
 
-`parser` 和 `lexer` 从管道或重定向文件读取最多 64 MiB 的原始 UTF-8 字节。成功返回 0，源码错误返回 1，读写、刷新或容量故障返回 2。解析器以 v2 `Summary` 结束。词法器成功时以 `Eof` 结束，源码错误时以 `Error` 结束。避免用会改动换行或字符编码的文本管道测试。
+`parser` 和 `lexer` 从管道或重定向文件读取最多 64 MiB 的原始 UTF-8 字节。成功返回 0，源码错误返回 1，命令、读写、刷新或容量故障返回 2。解析器从 v2 升至 v3，以 `Summary` 结束。词法器 v1 成功时以 `Eof` 结束，源码错误时以 `Error` 结束。避免用会改动换行或字符编码的文本管道测试。
 
-`resolver` 从参数取得源码文件或项目清单，按文件读取，包含损坏字节的源码不提供绑定。删除 `--count-only` 可查看[名称事件](../docs/design/v0.4.0/events.md)。以上查询和改名预览无需安装构建工具。预览应覆盖 3 个目标、1 处声明和 3 处调用。若只选择 lexer，仅能看到 1 个调用点。写入保护和外部调用者风险见[变更流程](../docs/design/v0.4.0/context.md)。
+`resolver` 和 `checker` 从文件或项目清单读取源码。前者输出[名称事件 v1](../docs/design/v0.4.0/events.md)，损坏字节所在文件不提供绑定，依赖类型的成员保留 `deferred`。后者输出[类型事件 v1](../docs/design/v0.5.0/checker.md)，检查类型、权限、控制流与实例。两者默认输出 UTF-8 JSON Lines，`--count-only` 仅输出最后的 `Summary`。工具故障时丢弃未完成的输出。
 
-## 键与静态接口
+独立程序无需编译器、Python、LLVM、其他前端或预生成的结果。`checker` 使用同版内嵌标准库。文件模式可加 `--library` 检查没有 `Main` 的公开库，项目模式不接受此选项。构建检查器时禁用 GC，运行它时仍可检查使用 GC 的程序。运行时指定 `--no-gc` 才限制被检查的程序。默认 `lite check`、查询、重构和原生构建仍由 Rust 种子完成。开发对照用的 `checker-reference.exe` 不随包提供。
 
-以下两个程序分别验证有序字典的重复键处理，以及同一借用泛型函数对独占构建器和计数器的写入。两者都静默返回 42。
+## 泛型方法、键与静态接口
+
+三个程序均应静默返回 42。`batch` 只累加 20、22。将谓词 `>=` 换为 `>` 后应返回 22。列表可分配内存，借用回调不能逃逸，环境本身无需堆分配。`lookup` 验证有序字典的重复键处理，`report` 验证同一借用泛型函数对独占构建器和计数器的写入。
 
 ```powershell
-foreach ($name in "lookup","report") {
+foreach ($name in "batch","lookup","report") {
     .\lite.exe build examples/$name.lite --no-gc
     if ($LASTEXITCODE) { throw "build failed" }
     & ".\examples\$name.exe"
@@ -38,7 +114,7 @@ foreach ($name in "lookup","report") {
 }
 ```
 
-用 `.\lite.exe fix main.lite --json` 预览可证明的修改。只有显式加上 `--apply` 才写入用户源码。先阅读[迁移规则](../docs/design/v0.3.0/migration.md)，确认传播、访问权限和业务行为。
+从 v0.4.0 [迁移](../docs/design/v0.5.0/migration.md)时，用户工程不用添加 `checker`。新写法 `let xs: List<int> = [];` 在声明处确定元素类型，不能从后续语句倒推。稳定的隐式可写接收者允许 `b.Add(b.Count)`，显式 `mut` 借用后仍禁止读取重叠位置。详见[语言规则](../docs/design/v0.5.0/language.md)及早期[传播与访问权限迁移](../docs/design/v0.3.0/migration.md)。
 
 包内 `std/` 提供匹配此编译器的标准库源码，修改副本不会替换内嵌实现。`selfhost/` 中的自举模块可直接修改和重建。更多协议细节见[事件定义](../docs/design/v0.2.0/lexer.md)。
 
@@ -46,8 +122,10 @@ foreach ($name in "lookup","report") {
 
 ```powershell
 .\lite.exe build examples\tree\main.lite --no-gc
+if ($LASTEXITCODE) { throw "tree build failed" }
 .\examples\tree\main.exe
 .\lite.exe build examples\tree\sum.lite --no-gc
+if ($LASTEXITCODE) { throw "sum build failed" }
 .\examples\tree\sum.exe
 ```
 
@@ -59,14 +137,14 @@ foreach ($name in "lookup","report") {
 .\lite.exe check examples\player.lite --json
 .\lite.exe api examples\player.lite --json
 .\lite.exe build examples\player.lite --no-gc
+if ($LASTEXITCODE) { throw "player build failed" }
 .\examples\player.exe
 .\lite.exe build examples\cycle.lite
+if ($LASTEXITCODE) { throw "cycle build failed" }
 .\examples\cycle.exe
 ```
 
-`check` 和 `api` 只需要 `lite.exe`。构建还需要 x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。包内 `llvm/` 是供编译器使用的 llvmlite 0.46.0 和 LLVM 20.1.8。可通过 `$env:LITE_PYTHON` 指定 Python 可执行文件。C 运行库源码已嵌入编译器。
-
-成功时编译器返回 0，源码错误返回 1，工具链或调用错误返回 2。构建成功后在源文件旁生成同名 exe，程序可单独复制运行。`.lite/<源文件名>/` 保存 LLVM IR、对象和链接映射。失败时不要运行此前留下的旧产物。
+构建成功后程序可单独复制运行。`.lite/<源文件名>/` 保存 LLVM IR、对象和链接映射。
 
 玩家示例输出 `阿青 100 -> 90`。环示例静默退出。给环示例加上 `--no-gc` 应得到 E0501，它指出从入口到共享分配的路径。`--test-runtime` 仅供测试，强制回收并在标准错误输出存活数和分配次数。
 

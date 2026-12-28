@@ -1,0 +1,11 @@
+interface Sink<T> { mut void Report(T item); }
+mutable type Sum : Sink<int> {
+    mut int Value;
+    pub mut void Report(int item) { this.Value += item; }
+}
+void Send<borrow S>(mut S s) where S : Sink<byte> { s.Report(b'*'); }
+int Main() {
+    var s = Sum(0);
+    Send(mut s);
+    return s.Value;
+}

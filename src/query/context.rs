@@ -1,11 +1,23 @@
 use super::*;
 use std::collections::VecDeque;
 
-fn mode(m: Mode) -> &'static str {
+pub(super) fn mode(m: Mode) -> &'static str {
     match m {
         Mode::Read => "read",
         Mode::Mut => "mut",
         Mode::Move => "move",
+    }
+}
+
+pub(super) fn bound(b: &InterfaceRef) -> String {
+    if b.args.is_empty() {
+        display_name(&b.text)
+    } else {
+        Ty::Generic(
+            b.text.clone(),
+            b.args.iter().map(|a| a.ty.clone()).collect(),
+        )
+        .to_string()
     }
 }
 
@@ -24,7 +36,7 @@ fn generics(v: &mut Value, params: &[Name], borrowed: &[Name], clauses: &[Constr
             .collect(),
     );
     v["constraints"]=Value::Array(clauses.iter().map(|c|json!({
-        "parameter":c.parameter.text,"bounds":c.bounds.iter().map(|n|&n.text).collect::<Vec<_>>()
+        "parameter":c.parameter.text,"bounds":c.bounds.iter().map(bound).collect::<Vec<_>>()
     })).collect());
 }
 
@@ -88,11 +100,13 @@ pub(super) fn contract(a: &Analysis, id: usize) -> Value {
         }
     } else if let Some(t) = p.types.iter().find(|t| t.name.span == s.span) {
         generics(&mut v, &t.type_params, &[], &t.constraints);
-        v["implements"] = json!(t.implements.iter().map(|n| &n.text).collect::<Vec<_>>());
+        v["implements"] = json!(t.implements.iter().map(bound).collect::<Vec<_>>());
         v["key"] = json!(t.key);
         v["mutable"] = json!(t.mutable);
         v["unique"] = json!(t.unique);
         v["public_constructor"] = json!(t.constructor.is_some());
+    } else if let Some(i) = p.interfaces.iter().find(|i| i.name.span == s.span) {
+        generics(&mut v, &i.type_params, &[], &i.constraints);
     } else if let Some(e) = p.enums.iter().find(|e| e.name.span == s.span) {
         generics(&mut v, &e.type_params, &[], &e.constraints);
         v["key"] = json!(e.key);
@@ -119,11 +133,31 @@ pub(super) fn contract(a: &Analysis, id: usize) -> Value {
         v["payload"] = json!(case.payload.as_ref().map(|t| t.ty.to_string()));
     } else if s.kind == "local" {
         v["scope"] = a.snapshot.location(s.scope);
-        let ty = a
-            .index
-            .references(id)
-            .find_map(|u| a.checked.values().find_map(|p| p.facts.types.get(&u.span)));
-        v["type"] = json!(ty.map(ToString::to_string));
+        let types: BTreeMap<_, _> = file
+            .targets
+            .iter()
+            .map(|target| {
+                let ty = a
+                    .evidence(target)
+                    .and_then(|(_, facts)| {
+                        facts.locals.get(&s.span).or_else(|| {
+                            a.index
+                                .references(id)
+                                .find_map(|u| facts.types.get(&u.span))
+                        })
+                    })
+                    .filter(|t| **t != Ty::Error);
+                (target, ty.map(ToString::to_string))
+            })
+            .collect();
+        if let Some(ty) = types.values().next()
+            && types.values().all(|t| t == ty)
+        {
+            v["type"] = json!(ty);
+        } else {
+            v["type"] = Value::Null;
+            v["by_target"] = json!(types);
+        }
     }
     v
 }
@@ -296,6 +330,24 @@ pub(super) fn collect(
     }
     out["intent"] = json!(intent);
     out["level"] = json!(level);
+    if q.json_version == Some(2) && q.offset.is_some() && intent == "inspect" {
+        let type_query = Query {
+            kind: "type".into(),
+            file: q.file.clone(),
+            offset: q.offset,
+            why: true,
+            ..Default::default()
+        };
+        let (_, mut semantic) = typed(a, &type_query)?;
+        if semantic["resolution"] == "resolved" {
+            // Preserve identifier resolution (in particular ambiguity) and
+            // attach the independently selected value, even on broken calls.
+            semantic.as_object_mut().unwrap().remove("resolution");
+            out.as_object_mut()
+                .unwrap()
+                .append(semantic.as_object_mut().unwrap());
+        }
+    }
     if out["resolution"] != "resolved" {
         return Ok(());
     }

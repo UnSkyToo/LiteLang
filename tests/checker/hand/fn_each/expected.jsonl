@@ -1,0 +1,4 @@
+{"event":"Capture","file":"main.lite","start":222,"end":227,"declaration":{"file":"main.lite","start":169,"end":174,"kind":"local"},"mode":"read"}
+{"event":"Capture","file":"main.lite","start":233,"end":238,"declaration":{"file":"main.lite","start":189,"end":194,"kind":"local"},"mode":"mut"}
+{"event":"Expression","file":"main.lite","start":261,"end":271,"type":"bool"}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

@@ -1,11 +1,40 @@
 //! Common coverage and value joins for both forms of match and for yield.
 use super::*;
+#[cfg(test)]
+mod tests;
 
 pub(super) struct YieldTarget {
     done: BlockId,
     expected: Option<Ty>,
     locals: usize,
-    values: Vec<(BlockId, Span, Value)>,
+    loans: usize,
+    values: Vec<(BlockId, Span, Operand)>,
+}
+
+// Only context-dependent literals can wait until the join. In particular,
+// neither a call nor a branch body is replayed, even for nested block results.
+enum Operand {
+    Known(Value),
+    Literal(Box<Expr>),
+    Group {
+        live: Vec<(Span, Operand)>,
+        dead: Vec<(Span, Operand)>,
+    },
+}
+
+fn untyped_literal(expr: &Expr) -> bool {
+    use ExprKind::*;
+    match &expr.kind {
+        Name(n) => n.text == "None",
+        List(items) => items.iter().all(untyped_literal),
+        Collection(_, refs, items) => refs.is_empty() && items.iter().all(untyped_literal),
+        Spread(value) => untyped_literal(value),
+        Pair(key, value) => untyped_literal(key) && untyped_literal(value),
+        Call(callee, args) if matches!(&callee.kind, Name(n) if n.text == "Some") => {
+            matches!(args.as_slice(), [arg] if arg.mode == Mode::Read && untyped_literal(&arg.expr))
+        }
+        _ => false,
+    }
 }
 
 struct Case {
@@ -15,7 +44,25 @@ struct Case {
 }
 
 impl<'a> Checker<'a, '_> {
-    pub(super) fn block_expr(&mut self, span: Span, block: &Block, expected: Option<&Ty>) -> Value {
+    pub(super) fn joined_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
+        let operand = self.result_group(expr, expected);
+        self.complete_result(expr.span, operand, expected)
+    }
+
+    fn result_group(&mut self, expr: &Expr, expected: Option<&Ty>) -> Operand {
+        match &expr.kind {
+            ExprKind::Block(block) => self.block_expr(expr.span, block, expected),
+            ExprKind::Match(subject, arms) => {
+                let values = self.match_arms(expr.span, subject, arms, |c, e| {
+                    Some((e.span, c.result_operand(e, expected)))
+                });
+                self.merge_results(values, vec![])
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn block_expr(&mut self, span: Span, block: &Block, expected: Option<&Ty>) -> Operand {
         let entry = self.flow.block();
         let done = self.flow.block();
         self.flow.jump(entry);
@@ -24,6 +71,7 @@ impl<'a> Checker<'a, '_> {
             done,
             expected: expected.cloned(),
             locals: self.locals.len(),
+            loans: self.loans.len(),
             values: vec![],
         });
         self.block(block, None);
@@ -44,16 +92,58 @@ impl<'a> Checker<'a, '_> {
         // A dead yield cannot satisfy the block's exit requirement or change
         // its inferred type. Its operand must still fit the result slot, just
         // as a return inside an unreachable if must fit the function type.
-        let (live, dead): (Vec<_>, Vec<_>) = target
-            .values
+        let (mut live, mut dead) = (vec![], vec![]);
+        for (id, at, v) in target.values {
+            if reachable.contains(&id) {
+                live.push((at, v));
+            } else {
+                dead.push((at, v));
+            }
+        }
+        self.merge_results(live, dead)
+    }
+
+    fn merge_results(&mut self, live: Vec<(Span, Operand)>, dead: Vec<(Span, Operand)>) -> Operand {
+        // If all live paths need a target, a surrounding join can supply it.
+        // A dead operand still gets checked but cannot provide evidence.
+        if !live.is_empty() && live.iter().all(|(_, v)| !matches!(v, Operand::Known(_))) {
+            return Operand::Group { live, dead };
+        }
+        Operand::Known(self.complete_result_group(live, dead, None))
+    }
+
+    fn complete_result_group(
+        &mut self,
+        live: Vec<(Span, Operand)>,
+        dead: Vec<(Span, Operand)>,
+        expected: Option<&Ty>,
+    ) -> Value {
+        // Deferred forms have an outer constructor (Option, List, Set or
+        // Dictionary). Unlike numeric operands these require an exact match.
+        let hint = live
+            .iter()
+            .find_map(|(_, operand)| match operand {
+                Operand::Known(v) if !matches!(v.ty, Ty::Error | Ty::Void | Ty::Null) => {
+                    Some(&v.ty)
+                }
+                _ => None,
+            })
+            .or(expected)
+            .cloned();
+        let known: Vec<_> = live
             .into_iter()
-            .partition(|(id, _, _)| reachable.contains(id));
-        let first = live.first().map(|(_, at, _)| *at);
-        let result = self.join_values(live.into_iter().map(|(_, at, v)| (at, v)));
-        if let Some(first) = first
-            && result.ty != Ty::Error
-        {
-            for (_, at, v) in dead {
+            .map(|(at, operand)| (at, self.complete_result(at, operand, hint.as_ref())))
+            .collect();
+        let first = known
+            .iter()
+            .find_map(|(at, v)| (v.ty != Ty::Error).then_some(*at));
+        let result = self.join_values(known);
+        for (at, operand) in dead {
+            let v = self.complete_result(at, operand, Some(&result.ty));
+            if let Some(first) = first
+                && result.ty != Ty::Error
+            {
+                self.facts.expected.insert(at, result.ty.clone());
                 if v.ty != Ty::Error
                     && v.ty != result.ty
                     && !(v.ty == Ty::Byte && result.ty == Ty::Int)
@@ -69,30 +159,53 @@ impl<'a> Checker<'a, '_> {
 
     pub(super) fn yield_value(&mut self, span: Span, expr: &Expr) {
         let expected = self.yields.last().and_then(|y| y.expected.clone());
-        let mut value = self.result_operand(expr, expected.as_ref());
         let Some(target) = self.yields.last() else {
+            self.expr(expr);
             self.error("E0704", span, "yield 只能退出最近的块表达式");
             return;
         };
-        if value.origin.is_some_and(|o| o.required > target.locals) {
-            self.view_escape(span, &value);
-            value = Value::new(Ty::Error);
+        let (locals, loans) = (target.locals, target.loans);
+        let mut value = self.result_operand(expr, expected.as_ref());
+        if let Operand::Known(v) = &value
+            && v.origin.is_some_and(|o| o.required > locals)
+        {
+            self.view_escape(span, v);
+            value = Operand::Known(Value::new(Ty::Error));
         }
+        self.cleanup_exit(span, "yield", locals, loans);
         let target = self.yields.last_mut().unwrap();
         target.values.push((self.flow.current(), expr.span, value));
         self.flow.jump(target.done);
         self.flow.returned();
     }
 
-    fn result_operand(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
-        let v = self.expr_expected(expr, expected);
-        if self.symbols.reject_capture(&v.ty, expr.span, self.errors) {
-            return Value::new(Ty::Error);
+    fn result_operand(&mut self, expr: &Expr, expected: Option<&Ty>) -> Operand {
+        if expected.is_none() {
+            if untyped_literal(expr) {
+                return Operand::Literal(Box::new(expr.clone()));
+            }
+            if matches!(expr.kind, ExprKind::Block(_) | ExprKind::Match(..)) {
+                let result = self.result_group(expr, None);
+                if let Operand::Known(v) = &result {
+                    self.facts.types.insert(expr.span, v.ty.clone());
+                }
+                return result;
+            }
+        }
+        let mut v = self.expr_expected(expr, expected);
+        if self.reject_escape(expr, &v.ty) {
+            return Operand::Known(Value::new(Ty::Error));
         }
         if self.symbols.unique(&v.ty) {
             self.check_builder_source(expr);
         }
-        v
+        if let Some(ty @ Ty::Shared(target, true)) = expected
+            && (v.ty == Ty::Null || matches!(&v.ty, Ty::Shared(actual, false) if target == actual))
+        {
+            v.ty = ty.clone();
+            v.shared_path = true;
+        }
+        Operand::Known(v)
     }
 
     pub(super) fn match_statement(&mut self, span: Span, subject: &Expr, arms: &[Arm<Block>]) {
@@ -102,17 +215,21 @@ impl<'a> Checker<'a, '_> {
         });
     }
 
-    pub(super) fn match_expr(
-        &mut self,
-        span: Span,
-        subject: &Expr,
-        arms: &[Arm<Expr>],
-        expected: Option<&Ty>,
-    ) -> Value {
-        let values = self.match_arms(span, subject, arms, |c, e| {
-            Some((e.span, c.result_operand(e, expected)))
-        });
-        self.join_values(values)
+    fn complete_result(&mut self, at: Span, operand: Operand, expected: Option<&Ty>) -> Value {
+        match operand {
+            Operand::Known(v) => v,
+            Operand::Literal(expr) => self.expr_expected(&expr, expected),
+            Operand::Group { live, dead } => {
+                let v = self.complete_result_group(live, dead, expected);
+                self.facts.types.insert(at, v.ty.clone());
+                if let Some(ty) = expected
+                    && *ty != Ty::Error
+                {
+                    self.facts.expected.insert(at, ty.clone());
+                }
+                v
+            }
+        }
     }
 
     fn match_arms<T>(
@@ -120,8 +237,8 @@ impl<'a> Checker<'a, '_> {
         span: Span,
         subject: &Expr,
         arms: &[Arm<T>],
-        body: impl Fn(&mut Self, &T) -> Option<(Span, Value)>,
-    ) -> Vec<(Span, Value)> {
+        body: impl Fn(&mut Self, &T) -> Option<(Span, Operand)>,
+    ) -> Vec<(Span, Operand)> {
         let (value, error) = self.handled_operand(subject);
         if value.ty == Ty::Error {
             return vec![];
@@ -269,12 +386,15 @@ impl<'a> Checker<'a, '_> {
                 );
             }
             if let Some((at, v)) = body(self, &arm.body) {
-                if v.origin.is_some_and(|o| o.required > self.scope) {
-                    self.view_escape(at, &v);
+                if let Operand::Known(value) = &v
+                    && value.origin.is_some_and(|o| o.required > self.scope)
+                {
+                    self.view_escape(at, value);
                 } else {
                     results.push((at, v));
                 }
             }
+            self.cleanup_exit(arm.span, "arm", self.scope, self.loans.len());
             self.locals.truncate(self.scope);
             self.scope = previous;
             self.flow.jump(done);
@@ -294,9 +414,13 @@ impl<'a> Checker<'a, '_> {
         results
     }
 
-    fn join_values(&mut self, values: impl IntoIterator<Item = (Span, Value)>) -> Value {
+    fn join_values(&mut self, values: Vec<(Span, Value)>) -> Value {
         let mut result: Option<(Span, Value)> = None;
+        let numeric_target = values.iter().any(|(_, v)| v.ty == Ty::Int);
         for (at, v) in values {
+            if numeric_target && v.ty == Ty::Byte {
+                self.facts.expected.insert(at, Ty::Int);
+            }
             match v.ty {
                 Ty::Error => continue,
                 Ty::Void => {
@@ -322,6 +446,7 @@ impl<'a> Checker<'a, '_> {
                 }
                 joined.ty = Ty::Int;
             } else if joined.ty != v.ty {
+                self.facts.expected.insert(at, joined.ty.clone());
                 self.errors.push(
                     mismatch("E0703", at, &joined.ty, &v.ty).related(*first, "previous_result"),
                 );

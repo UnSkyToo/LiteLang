@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod diff;
+mod evidence;
 mod paths;
 mod source;
 #[cfg(test)]
@@ -17,7 +18,14 @@ pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
     if q.apply || q.allow_public || q.to.is_some() || q.plan_id.is_some() {
         return Err("impact 只读，不接受写入或改名选项".into());
     }
-    if q.cursor.is_some() || q.intent.is_some() || q.level.is_some() || q.name.is_some() {
+    if (q.cursor.is_some() && q.json_version != Some(2))
+        || q.intent.is_some()
+        || q.level.is_some()
+        || q.name.is_some()
+        || q.diagnostic.is_some()
+        || q.why
+        || q.span.is_some()
+    {
         return Err("impact 不支持游标、上下文或名称筛选选项".into());
     }
     let mut out = query::envelope(a, q);
@@ -43,10 +51,35 @@ pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
         let disk = workspace::snapshot(&a.snapshot.request, &Default::default())?;
         if disk.fingerprint != a.snapshot.fingerprint
             || disk.root != a.snapshot.root
+            || after.snapshot.root != a.snapshot.root
             || after.snapshot.selected != a.snapshot.selected
             || after.snapshot.manifest != a.snapshot.manifest
+            || after.snapshot.files.iter().any(|f| {
+                a.snapshot.file(&f.path).is_some_and(|id| {
+                    &f.bytes != overlay.get(&f.path).unwrap_or(&a.snapshot.files[id].bytes)
+                })
+            })
         {
             return Err("候选复查期间基准快照已变更".into());
+        }
+        // A changed import can bring new inputs into the candidate which
+        // are not covered by the original snapshot's fingerprint.
+        if after
+            .snapshot
+            .files
+            .iter()
+            .any(|f| a.snapshot.file(&f.path).is_none())
+        {
+            let active = overlay
+                .iter()
+                .filter(|(k, _)| after.snapshot.file(k).is_some())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if workspace::snapshot(&a.snapshot.request, &active)?.fingerprint
+                != after.snapshot.fingerprint
+            {
+                return Err("候选复查期间新增依赖已变更".into());
+            }
         }
         if out.get("symbol").is_some() {
             out["potential_calls"] = out["actual_calls"].take();
@@ -57,7 +90,9 @@ pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
         out["mode"] = json!("potential");
     }
     out["page"] = json!({"total":count,"returned":count,"truncated":false});
-    if let Some(limit) = q.max_bytes {
+    if q.json_version != Some(2)
+        && let Some(limit) = q.max_bytes
+    {
         let required = out.to_string().len() + 1;
         if limit < required {
             return Err(format!(
@@ -65,7 +100,9 @@ pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
             ));
         }
     }
-    let complete = out["coverage"]["complete"] == true
+    let complete = a.ok()
+        && out["after_ok"] != false
+        && out["coverage"]["complete"] == true
         && (out.get("resolution").is_none() || out["resolution"] == "resolved");
     Ok((u8::from(!complete), out))
 }
@@ -129,8 +166,15 @@ fn compare(
 ) -> usize {
     let edits = diff::Edits::new(patch);
     let mut candidate = query::envelope(after, q);
+    if q.json_version == Some(2) {
+        out["diagnostics"] = lite::report::diagnostics_v2(before);
+        candidate["diagnostics"] = lite::report::diagnostics_v2(after);
+    }
     let delta = edits.diagnostics(&out["diagnostics"], &candidate["diagnostics"]);
     out["diagnostic_changes"] = delta;
+    out["diagnostic_changes"]["complete"] = json!(!before.truncated && !after.truncated);
+    out["before_ok"] = json!(before.ok());
+    out["after_ok"] = json!(after.ok());
     out["before_diagnostics"] = out["diagnostics"].take();
     out["diagnostics"] = candidate["diagnostics"].take();
     out["after_snapshot"] = candidate["snapshot"].take();
@@ -168,12 +212,28 @@ fn compare(
     let mut calls = vec![];
     let mut unknown = vec![];
     let mut compared = vec![];
+    let mut checks = vec![];
+    let mut instances = vec![];
+    let mut known_calls = vec![];
+    let old_members = source::members_at_calls(&before.snapshot);
+    let new_members = source::members_at_calls(&after.snapshot);
+    for key in ["types", "permissions", "costs"] {
+        out[key] = json!([]);
+    }
     if after.diagnostics.iter().any(|d| d.code == "E0501") {
         retest.insert("gc");
     }
     for name in &before.snapshot.selected {
         let old = before.checked.get(name);
         let new = after.checked.get(name);
+        let check = |a: &Analysis| {
+            json!({
+                "checked":a.checked.contains_key(name),
+                "diagnostics":a.target_diagnostics.get(name).map(Vec::len),
+                "partial":a.partial.contains_key(name)
+            })
+        };
+        checks.push(json!({"target":name,"before":check(before),"after":check(after)}));
         let changed = [before, after].iter().any(|a| {
             a.snapshot
                 .files
@@ -190,15 +250,38 @@ fn compare(
             }) {
                 retest.insert("output_protocol");
             }
+        } else if old.is_some() && new.is_some() {
+            // No edit was reachable from this target in either graph.
+            compared.push(name);
+            continue;
         }
-        let (Some(b), Some(c)) = (old, new) else {
+        let left = old.map(|p| typed::ProgramFacts::new(&before.snapshot, name, p, &old_members));
+        let right = new.map(|p| typed::ProgramFacts::new(&after.snapshot, name, p, &new_members));
+        let previous = evidence::Evidence::new(before, name, &old_members);
+        let current = evidence::Evidence::new(after, name, &new_members);
+        count += previous.compare(&current, &edits, out);
+        let (Some(left), Some(right)) = (&left, &right) else {
+            // Expose concrete instances on a successful side without ever
+            // claiming that they were added to or removed from an empty set.
+            for (valid, missing, known) in [("before", "after", left), ("after", "before", right)] {
+                if let Some(known) = known {
+                    let one_side = |item: Value| {
+                        json!({
+                            (valid):item, (missing):{"target":name,"status":"blocked","reason":"check_failed"}
+                        })
+                    };
+                    instances.extend(known.instances().into_iter().map(one_side));
+                    known_calls.extend(known.calls().into_iter().map(one_side));
+                }
+            }
             let summary = |p: &lite::CheckedProgram| {
                 p.roots
                     .iter()
                     .map(|name| {
                         json!({
                             "entry":name,"effects":p.deps.effects(name),"io":p.deps.io(name),
-                            "requires_gc":p.deps.requires_gc(name)
+                            "requires_gc":if p.deps.requires_gc(name) {Some(true)} else {p.deps.unknown_indirect(name).is_none().then_some(false)},
+                            "status":if p.deps.unknown_indirect(name).is_some() {"blocked"} else {"known"}
                         })
                     })
                     .collect::<Vec<_>>()
@@ -212,8 +295,7 @@ fn compare(
             continue;
         };
         compared.push(name);
-        let left = typed::ProgramFacts::new(&before.snapshot, name, b);
-        let right = typed::ProgramFacts::new(&after.snapshot, name, c);
+        instances.extend(edits.compare(left.instances(), right.instances()));
         effects.extend(edits.compare(left.summaries(), right.summaries()));
         capabilities.extend(edits.compare(left.capabilities(), right.capabilities()));
         calls.extend(edits.compare(left.calls(), right.calls()));
@@ -252,9 +334,23 @@ fn compare(
         };
     }
     out["checked_targets"] = json!(compared);
+    if out["costs"].as_array().is_some_and(|rows| !rows.is_empty()) {
+        retest.insert("allocation_and_copy");
+    }
+    if out["permissions"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        retest.insert("ownership");
+    }
+    count += instances.len() + known_calls.len();
+    out["checks"] = Value::Array(checks);
+    out["instances"] = Value::Array(instances);
+    out["known_calls"] = Value::Array(known_calls);
     out["unknown"] = Value::Array(unknown);
     out["affected_targets"] = json!(targets);
     out["behavior_verified"] = json!(false);
+    out["execution"] = json!("not_run");
     out["retest"] = json!(retest);
     count
         + out["diagnostic_changes"]["added"].as_array().unwrap().len()

@@ -1,0 +1,3 @@
+{"event":"Call","file":"main.lite","start":599,"end":651,"declaration":{"file":"main.lite","start":222,"end":230,"kind":"method"},"receiver_type":"Batch<int>","receiver_mode":"read","result_type":"void","valid":false,"type_arguments":["Total"]}
+{"event":"Diagnostic","file":"main.lite","start":599,"end":651,"code":"E1502","$within":true}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

@@ -18,7 +18,14 @@ use std::collections::BTreeSet;
 const STALE: &str = "改名计划已过期或与请求不符，请重新预览";
 
 pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
-    if q.patch.is_some() || q.intent.is_some() || q.level.is_some() || q.name.is_some() {
+    if q.patch.is_some()
+        || q.intent.is_some()
+        || q.level.is_some()
+        || q.name.is_some()
+        || q.diagnostic.is_some()
+        || q.span.is_some()
+        || q.why
+    {
         return Err("rename 不接受外部补丁或其他查询的专用参数".into());
     }
     if q.apply != q.plan_id.is_some() || q.plan_id.as_deref() == Some("") {
@@ -81,7 +88,7 @@ pub fn run(a: &Analysis, q: &Query) -> Result<(u8, Value), String> {
     let request = &s.request;
     let key = json!([
         "rename",
-        1,
+        q.json_version.unwrap_or(1),
         env!("CARGO_PKG_VERSION"),
         s.root,
         s.selected,

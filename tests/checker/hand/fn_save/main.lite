@@ -1,0 +1,2 @@
+void Save(borrow fn() -> void visit) { let local = visit; }
+int Main() { return 0; }

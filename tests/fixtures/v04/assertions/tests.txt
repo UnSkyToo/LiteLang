@@ -1,0 +1,45 @@
+#[test]
+fn damaged_contracts_and_initializers_keep_later_declarations() {
+    let source = "import broken as ; import ok as name;
+        interface I { void X(int a; int Field; void Y(); }
+        void F() { let d = Dictionary { key: , ..other, }; return Set { ..items; }
+        key type After {}";
+    let result = recover(source, 2);
+    assert!(!result.stopped);
+    assert_eq!(result.diagnostics.len(), 5, "{:?}", result.diagnostics);
+    assert!(result.diagnostics.iter().all(|d| d.fixes.is_empty()));
+    let p = result.program;
+    assert_eq!(p.aliases.len(), 1);
+    assert_eq!(p.aliases[&p.imports[0].span].text, "name");
+    assert_eq!(p.interfaces[0].methods[1].name.text, "Y");
+    assert_eq!(p.functions[0].body.len(), 2);
+    assert_eq!(p.types[0].name.text, "After");
+    let missing = recover("interface I { int Size(); int After() { return 1; }", 0);
+    assert_eq!(missing.diagnostics.len(), 1);
+    assert_eq!(missing.diagnostics[0].expected, ["}"]);
+    assert_eq!(missing.program.functions[0].name.text, "After");
+    let stray = recover("int F() { let xs = Set { key: F(1, 2), 3 }; return 1; }", 0);
+    assert_eq!(stray.diagnostics.len(), 1);
+    assert_eq!(stray.program.functions[0].body.len(), 2);
+    for invalid in [
+        "interface I { void Run() {} }",
+        "interface I { void Run<T>(T x); }",
+        "interface I { pub void Run(); }",
+        "interface I<T> {}",
+        "key mutable type A {}",
+        "unique key type A {}",
+        "void F() { return ..items; }",
+    ] {
+        let result = recover(&format!("{invalid} void After() {{}}"), 0);
+        assert!(!result.diagnostics.is_empty(), "{invalid}");
+        assert_eq!(
+            result.program.functions.last().unwrap().name.text,
+            "After",
+            "{invalid}"
+        );
+    }
+    let source = "type Bad<borrow S> { S Item; }";
+    let error = parse(source).unwrap_err().remove(0);
+    assert_eq!(error.code, "E1503");
+    assert_eq!(&source[error.primary.start..error.primary.end], "borrow");
+}

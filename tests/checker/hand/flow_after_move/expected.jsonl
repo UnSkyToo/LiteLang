@@ -1,0 +1,2 @@
+{"event":"Diagnostic","file":"main.lite","start":153,"end":154,"code":"E0205","related":[{"file":"main.lite","start":145,"end":146}]}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

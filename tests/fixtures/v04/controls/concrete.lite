@@ -1,0 +1,1 @@
+type Wrong<T> { T Item; U Convert<U>(U x) { return x; } } int Main() { return 0; }

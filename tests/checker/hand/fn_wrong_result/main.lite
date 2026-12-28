@@ -1,0 +1,1 @@
+int Main() { let f: fn(int) -> int = x => true; return f(42); }

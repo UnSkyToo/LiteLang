@@ -195,6 +195,7 @@ impl Input {
 pub(crate) enum Step {
     Snapshot,
     Writing(usize),
+    Readback(usize),
     Replaced(usize),
     FinalCheck,
     Rollback(usize),
@@ -202,9 +203,17 @@ pub(crate) enum Step {
 
 fn overwrite(
     file: &mut File,
+    expected: &Identity,
     bytes: &[u8],
-    during: impl FnOnce() -> io::Result<()>,
+    mut during: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<()> {
+    let validate = |file: &File| {
+        if identity(file)? != *expected {
+            return Err(io::Error::other("写入期间文件身份已变更"));
+        }
+        Ok(())
+    };
+    validate(file)?;
     file.rewind()?;
     // Exercise a real partial write in tests, without splitting normal I/O.
     let split = if cfg!(test) {
@@ -213,10 +222,13 @@ fn overwrite(
         0
     };
     file.write_all(&bytes[..split])?;
-    during()?;
+    during(false)?;
+    validate(file)?;
     file.write_all(&bytes[split..])?;
     file.set_len(bytes.len() as u64)?;
     file.sync_all()?;
+    during(true)?;
+    validate(file)?;
     if read(file)? != bytes {
         return Err(io::Error::other("写入后字节不符"));
     }
@@ -326,11 +338,17 @@ fn replace(
             Ok(file) => file,
             Err(e) => return Err(input.failure("failed", e)),
         };
-        if let Err(write_error) = overwrite(&mut file, bytes, || hook(Step::Writing(index))) {
+        if let Err(write_error) = overwrite(&mut file, &input.id, bytes, |reading| {
+            hook(if reading {
+                Step::Readback(index)
+            } else {
+                Step::Writing(index)
+            })
+        }) {
             // A failed write can leave an arbitrary prefix. Restore while
             // the same exclusive handle still rules out an external update.
             if let Err(e) = hook(Step::Rollback(index))
-                .and_then(|_| overwrite(&mut file, &input.original, || Ok(())))
+                .and_then(|_| overwrite(&mut file, &input.id, &input.original, |_| Ok(())))
             {
                 return Err(input.failure(
                     "rollback_failed",
@@ -362,6 +380,7 @@ fn replace(
     check(true)
 }
 
+#[cfg(test)]
 pub(super) fn commit(inputs: &mut [Input], hook: &mut Hook) -> Result<(), String> {
     commit_checked(inputs, hook, |_| Ok(()))
 }
@@ -380,7 +399,7 @@ pub(crate) fn commit_checked(
             }
             let result = hook(Step::Rollback(index))
                 .and_then(|_| input.verify(input.result(), true))
-                .and_then(|mut f| overwrite(&mut f, &input.original, || Ok(())));
+                .and_then(|mut f| overwrite(&mut f, &input.id, &input.original, |_| Ok(())));
             match result {
                 Ok(()) => input.status = "rolled_back",
                 Err(e) => errors.push(input.failure("rollback_failed", e)),

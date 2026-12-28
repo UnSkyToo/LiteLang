@@ -1,3 +1,5 @@
+import semantics.merge;
+
 // Sort a projection only. The forward and reverse binding tables keep their
 // original rows. Row is a payload and never participates in comparison.
 type Order {
@@ -33,39 +35,11 @@ bool Before(Order a, Order b) {
     return Earlier(a.Name, b.Name);
 }
 
-void Sort(mut ListBuilder<Order> rows, mut ListBuilder<Order> left, int first, int limit) {
-    if (limit - first < 2) { return; }
-    let middle = first + (limit - first) / 2;
-    Sort(mut rows, mut left, first, middle);
-    Sort(mut rows, mut left, middle, limit);
-    if (!Before(rows[middle], rows[middle - 1])) { return; }
-    left.Clear();
-    var i = first;
-    while (i < middle) {
-        left.Add(rows[i]);
-        i += 1;
-    }
-    var a = 0;
-    var b = middle;
-    var at = first;
-    while (a < left.Count) {
-        if (b < limit && Before(rows[b], left[a])) {
-            let next = rows[b];
-            rows[at] = next;
-            b += 1;
-        } else {
-            rows[at] = left[a];
-            a += 1;
-        }
-        at += 1;
-    }
-}
-
 List<Order> Ordered(move ListBuilder<Order> items) {
     var rows = move items;
     var left = ListBuilder<Order>();
     let count = rows.Count;
-    Sort(mut rows, mut left, 0, count);
+    merge.Sort(mut rows, mut left, 0, count, Before);
     return List<Order>.From(move rows);
 }
 

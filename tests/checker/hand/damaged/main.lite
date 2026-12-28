@@ -1,0 +1,11 @@
+// 留出样例：两个无关错误
+int ParseBad() { return 17 }
+int Wrong() { return false; }
+type Pair<T> {
+    T Right;
+    T Last() { return this.Right; }
+}
+int Main() {
+    let p = Pair<byte>(b'*');
+    return p.Last();
+}

@@ -1,0 +1,205 @@
+import semantics.names;
+import syntax.ast;
+import syntax.scanner;
+
+string DeclarationKind(string kind, bool member) {
+    if (kind == "Function") {
+        if (member) { return "method"; }
+        return "function";
+    }
+    if (kind == "TypeDecl") { return "type"; }
+    if (kind == "EnumDecl") { return "enum"; }
+    if (kind == "Interface") { return "interface"; }
+    if (kind == "Variant") { return "variant"; }
+    if (kind == "Field") { return "field"; }
+    return "";
+}
+
+bool Public(string flags) {
+    return flags == "pub" || (flags.ByteLength > 3 && flags.ViewBytes(0, 4).Equals("pub,"));
+}
+
+string Conflict(string kind, string prior) {
+    if (prior == "alias" || kind == "alias") { return "E0602"; }
+    if (prior == "local" || prior == "parameter") { return "E1401"; }
+    if (prior == "type_parameter") { return "E0101"; }
+    return "";
+}
+
+// Each declaration owns a row, even when it cannot enter the lookup table.
+// Invalid bindings never intercept later references to an outer declaration.
+names.SymbolId Declare(mut Index index, names.ScopeId scope, Site at,
+                       string text, string kind, bool exported) {
+    let id = index.Pool.Symbol(index.Declarations.Count);
+    let word = index.Pool.Intern(text);
+    index.Declarations.Add(Declaration(at, word, kind, exported, scope));
+    let member = kind == "variant" || kind == "field" || kind == "method";
+    if (!member && Builtin(text)) {
+        if (kind == "alias") { index.Error(at, "E0602", None); }
+        else { index.Error(at, "E0101", None); }
+        return id;
+    }
+    let frame = index.Region(scope);
+    if (let parent = frame.Parent) {
+        if (let outer = index.Find(parent, word)) {
+            let previous = index.Symbol(outer);
+            let code = Conflict(kind, previous.Kind);
+            if (code != "") {
+                index.Error(at, code, Some(previous.At));
+                return id;
+            }
+        }
+    }
+    match (index.Bindings.Insert(names.LookupKey(scope, word), id)) {
+        InsertResult<names.SymbolId>.Inserted => { return id; }
+        InsertResult<names.SymbolId>.Existing(first) => {
+            let prior = index.Symbol(first).At;
+            if (kind == "alias") { index.Error(at, "E0602", Some(prior)); }
+            else { index.Error(at, "E0101", Some(prior)); }
+            return id;
+        }
+    }
+}
+
+void BindName(mut Index index, names.ScopeId scope, ast.Node node, string kind) {
+    if (node.Kind != "Name" || node.Data == "_" || node.Data == "") { return; }
+    let file = index.Region(scope).At.File;
+    // A borrow parameter's range includes its modifier, ending at the name.
+    let at = Site(file, node.Location.End - node.Data.ByteLength, node.Location.End);
+    Declare(mut index, scope, at, node.Data, kind, false);
+}
+
+void Register(mut Index index, names.ScopeId scope, names.FileId file, ast.Tree tree,
+              ast.Node node, string container) {
+    let kind = DeclarationKind(node.Kind, container != "");
+    if (kind == "") { return; }
+    if (let name = Part(tree, node, "name")) {
+        if (name.Kind != "Name" || name.Data == "_" || name.Data == "") { return; }
+        let at = Location(file, name.Location);
+        let exported = kind == "variant" || container == "interface" || Public(node.Flags);
+        let id = Declare(mut index, scope, at, name.Data, kind, exported);
+        index.Headers.Add(at, id);
+        if (kind == "type" || kind == "interface" || kind == "enum") {
+            let members = index.Open("members", Location(file, node.Location), None, Some(id));
+            index.Members.Add(id, members);
+            foreach (let edge in node.Children) {
+                if (edge.Role == "member" || edge.Role == "variant") {
+                    let child = Child(tree, edge.Child);
+                    if (child.Kind == "Constructor") { index.Constructors.Add(id); }
+                    Register(mut index, members, file, tree, child, kind);
+                }
+            }
+        }
+    }
+}
+
+// When recovery discards a production, a tentative missing-expression
+// marker at that same token is superseded by the synchronization error.
+bool Superseded(ast.Diagnostic issue, List<ast.Diagnostic> diagnostics) {
+    if (issue.Recovery != "error_node") { return false; }
+    foreach (let other in diagnostics) {
+        if (other.Recovery == "synchronize" && other.Code == issue.Code &&
+            other.Location.Start == issue.Location.Start && other.Location.End == issue.Location.End) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An unterminated interpolation discards the declaration, so there may
+// be no surviving Interpolate node or Link. Recover just the opening
+// delimiter at the offending code token. EOF and stray braces in string
+// text have no secondary location. Never derive a binding from this walk.
+scanner.Span? HoleAt(string text, mut scanner.Cursor cursor, int target,
+                     scanner.Span opening, int depth) throws scanner.Diagnostic {
+    var braces = 0;
+    while (scanner.Offset(cursor) <= target && depth <= 64) {
+        match (scanner.Next(text, mut cursor)?) {
+            scanner.LexStep.End(_) => { return None; }
+            scanner.LexStep.Found(token) => {
+                let start = token.Location.Start;
+                if (start == target && depth > 0) { return Some(opening); }
+                if (start >= target) { return None; }
+                let b = text.ByteAt(start);
+                if (b == b'{') { braces += 1; }
+                if (b == b'}' && depth > 0) {
+                    if (braces == 0) { return None; }
+                    braces -= 1;
+                }
+                if (b == b'"' || b == b'$') {
+                    while (scanner.Offset(cursor) <= target) {
+                        let part = scanner.NextStringPart(text, mut cursor, token)?;
+                        if (part.End == scanner.PartEnd.Quote || part.Delimiter.Start >= target) { break; }
+                        let result = HoleAt(text, mut cursor, target, part.Delimiter, depth + 1)?;
+                        if (let found = result) { return Some(found); }
+                    }
+                }
+            }
+        }
+    }
+    return None;
+}
+
+void ParseProblems(mut Index index, names.FileId file, ast.Tree tree) {
+    if (tree.Truncated) { index.Truncated = true; }
+    foreach (let issue in tree.Diagnostics) {
+        if (Superseded(issue, tree.Diagnostics)) { continue; }
+        var links = ListBuilder<Site>();
+        if (issue.Recovery == "insert_missing_token") {
+            links.Add(Location(file, issue.Detail));
+        }
+        foreach (let link in tree.Links) {
+            if (link.Primary.Start == issue.Location.Start && link.Primary.End == issue.Location.End) {
+                links.Add(Location(file, link.Related));
+            }
+        }
+        if (issue.Code == "E0003" && links.Count == 0) {
+            var cursor = scanner.CreateCursor();
+            match (HoleAt(tree.Source, mut cursor, issue.Location.Start, scanner.Span(0, 0), 0)) {
+                Ok(result) => {
+                    if (let hole = result) { links.Add(Location(file, hole)); }
+                }
+                Err(_) => {}
+            }
+        }
+        index.Problems.Add(Problem(Location(file, issue.Location), issue.Code,
+                                   List<Site>.From(move links), issue.Recovery));
+    }
+}
+
+// Files have already been ordered by module, then relative path. Register
+// complete module tables before resolving the first file-local import.
+void Headers(mut Index index) {
+    let files = index.Project.Files;
+    var i = 0;
+    while (i < files.Count) {
+        let first = i;
+        let path = files[first].Module;
+        let module = index.Pool.Module(index.Modules.Count);
+        let start = Site(index.Pool.File(first), 0, 0);
+        let scope = index.Open("module", start, None, None);
+        var damaged = false;
+        while (i < files.Count && files[i].Module == path) {
+            let file = index.Pool.File(i);
+            let tree = files[i].Tree;
+            let extent = Site(file, 0, files[i].Text.ByteLength);
+            let local = index.Open("file", extent, Some(scope), None);
+            index.FileScopes.Add(local);
+            if (let bad = files[i].Invalid) {
+                damaged = true;
+                index.Problems.Add(Problem(Site(file, bad.Start, bad.End), "E0000", List<Site>(), "stop"));
+            }
+            if (tree.Truncated || tree.Diagnostics.Count != 0) { damaged = true; }
+            ParseProblems(mut index, file, tree);
+            let root = Child(tree, tree.Root);
+            foreach (let edge in root.Children) {
+                if (edge.Role == "decl") {
+                    Register(mut index, scope, file, tree, Child(tree, edge.Child), "");
+                }
+            }
+            i += 1;
+        }
+        index.ByPath.Add(path, module);
+        index.Modules.Add(Module(scope, first, i, damaged));
+    }
+}

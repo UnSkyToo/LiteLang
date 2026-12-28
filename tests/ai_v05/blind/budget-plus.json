@@ -1,0 +1,400 @@
+{
+  "name": "budget-plus",
+  "files": {
+    "current": {
+      "main.lite": "int Collect(List<string> args) {\n    var countOnly = false;\n    var options = true;\n    var value = false;\n    var inputs = ListBuilder<string>();\n    foreach (let arg in args) {\n        if (options && !value && arg == \"--count-only\") {\n            if (countOnly) { return 2; }\n            countOnly = true;\n        } else {\n            inputs.Add(true);\n            if (options && !value && arg == \"--\") { options = false; }\n            value = !value && (arg == \"--project\" || arg == \"--target\");\n        }\n    }\n    let command = List<string>.From(move inputs);\n    foreach (let s in command) { print(s); }\n    return 0;\n}\n\nint Main() { return Collect([\"--count-only\", \"main.lite\"]); }\n"
+    },
+    "gaps": {
+      "main.lite": "int Collect(List<string> args) {\n    var countOnly = false;\n    var options = true;\n    var value = false;\n    var inputs = ListBuilder<string>();\n    foreach (let arg in args) {\n        if (options && !value && arg == \"--count-only\") {\n            if (countOnly) { return 2; }\n            countOnly = true;\n        } else {\n            inputs.Add(true);\n            if (options && !value && arg == \"--\") { options = false; }\n            value = !value && (arg == \"--project\" || arg == \"--target\");\n        }\n    }\n    let command = List<string>.From(move inputs);\n    foreach (let s in command) { print(s); }\n    return 0;\n}\n\nint Main() { return Collect([\"--count-only\", \"main.lite\"]); }\nint Gap0() { return missing0.Read(); }\nint Gap1() { return missing1.Read(); }\nint Gap2() { return missing2.Read(); }\nint Gap3() { return missing3.Read(); }\nint Gap4() { return missing4.Read(); }\nint Gap5() { return missing5.Read(); }\nint Gap6() { return missing6.Read(); }\nint Gap7() { return missing7.Read(); }\nint Gap8() { return missing8.Read(); }\nint Gap9() { return missing9.Read(); }\nint Gap10() { return missing10.Read(); }\nint Gap11() { return missing11.Read(); }\nint Gap12() { return missing12.Read(); }\nint Gap13() { return missing13.Read(); }\nint Gap14() { return missing14.Read(); }\nint Gap15() { return missing15.Read(); }\nint Gap16() { return missing16.Read(); }\nint Gap17() { return missing17.Read(); }\nint Gap18() { return missing18.Read(); }\nint Gap19() { return missing19.Read(); }\nint Gap20() { return missing20.Read(); }\nint Gap21() { return missing21.Read(); }\nint Gap22() { return missing22.Read(); }\nint Gap23() { return missing23.Read(); }\n"
+    }
+  },
+  "packets": {
+    "gaps": "{\"command\":\"type\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{\"E0104\":{\"omitted\":1,\"returned\":0,\"total\":1},\"E0601\":{\"omitted\":24,\"returned\":0,\"total\":24},\"dependency_error\":{\"omitted\":24,\"returned\":0,\"total\":24},\"not_found\":{\"omitted\":24,\"returned\":0,\"total\":24}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":73,\"returned\":0,\"total\":73}},\"blocked_omitted\":73,\"blocked_returned\":0,\"blocked_total\":73,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:cf09fcbc15ae13ff961232dccd16ea336ddeeeac75e1c54808afd520e3b79aa7\",\"expected_type\":\"string\",\"fixes\":[],\"id\":1,\"message\":\"需要 string，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:893b2c0dd94c587a2dd1afc5052d1e960ffb88aa28fcfbb1d0be33d277d75b0a\",\"fixes\":[],\"id\":2,\"message\":\"找不到限定名 missing0，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":717,\"file\":\"main.lite\",\"start\":709},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:0d2babaac070a90fae6ab1d2b954056659660e6488bc4cf0ba7edd67e5e70255\",\"fixes\":[],\"id\":3,\"message\":\"找不到限定名 missing1，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":756,\"file\":\"main.lite\",\"start\":748},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:5885c2e263f451bb50e1c05822faaf69a686018533ec93d83a6b8f044c2fa027\",\"fixes\":[],\"id\":4,\"message\":\"找不到限定名 missing2，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":795,\"file\":\"main.lite\",\"start\":787},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":25,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:965f91e61ab19827549d85513379ff84fac68535f51cd7c7339a20f2ee7b7f36\"}],\"ok\":false,\"page\":{\"next_cursor\":\"8.sha256:fa9c33df8111bfb9259cf58538d2c1af88f183af8cda08368d2e3b265cddf5f3\",\"omitted\":94,\"returned\":8,\"start\":0,\"total\":102,\"truncated\":true},\"query\":\"type\",\"resolution\":\"resolved\",\"result\":{\"actual\":{\"status\":\"known\",\"type\":\"bool\"},\"call\":{\"declaration\":{\"builtin\":\"ListBuilder<string>.Add\"},\"member\":\"ListBuilder<string>.Add\",\"receiver_mode\":\"mut\",\"receiver_type\":\"ListBuilder<string>\",\"result_type\":\"void\",\"site\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"status\":\"error\",\"valid\":false},\"conversion\":{\"reason\":\"no_implicit_conversion\",\"status\":\"error\"},\"diagnostic\":{\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:cf09fcbc15ae13ff961232dccd16ea336ddeeeac75e1c54808afd520e3b79aa7\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\"},\"evidence\":[{\"definition\":{\"end\":121,\"file\":\"main.lite\",\"start\":115},\"end\":145,\"file\":\"main.lite\",\"rule\":\"initializer\",\"start\":124,\"type\":\"ListBuilder<string>\"},{\"parameter\":\"T\",\"rule\":\"receiver_substitution\",\"type\":\"string\"},{\"actual\":\"bool\",\"index\":0,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"type\":\"string\"},{\"rule\":\"literal\",\"site\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"type\":\"bool\"}],\"expected\":{\"status\":\"known\",\"type\":\"string\"},\"resolution\":\"resolved\",\"selected\":{\"end\":352,\"file\":\"main.lite\",\"parent\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"role\":\"argument\",\"start\":348},\"status\":\"error\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":348},\"snapshot\":\"sha256:a8bff703c9538ff41fb282cadae416f87ddf721a6af7a63147914e187d21d151\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "next-gaps": "{\"command\":\"type\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{\"E0104\":{\"omitted\":1,\"returned\":0,\"total\":1},\"E0601\":{\"omitted\":24,\"returned\":0,\"total\":24},\"dependency_error\":{\"omitted\":24,\"returned\":0,\"total\":24},\"not_found\":{\"omitted\":24,\"returned\":0,\"total\":24}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":73,\"returned\":0,\"total\":73}},\"blocked_omitted\":73,\"blocked_returned\":0,\"blocked_total\":73,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:404d8a4477221a665ef6749ae1cfa5d1f8803fec1b1374f81de60933e95e87ac\",\"fixes\":[],\"id\":5,\"message\":\"找不到限定名 missing3，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":834,\"file\":\"main.lite\",\"start\":826},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:4bb6c9e1d65163ad2cf7078b1b3d3536bf548fb37b49ccb24d2ae8f6a16a1b47\",\"fixes\":[],\"id\":6,\"message\":\"找不到限定名 missing4，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":873,\"file\":\"main.lite\",\"start\":865},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:379755e1348e909b4335cc088b4812909437642722785dc43247a282c2b3018a\",\"fixes\":[],\"id\":7,\"message\":\"找不到限定名 missing5，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":912,\"file\":\"main.lite\",\"start\":904},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:e95a2810bcfc1b2269b85d949f94a3920e786bacbfe1a5f779bd610b7e9fd70b\",\"fixes\":[],\"id\":8,\"message\":\"找不到限定名 missing6，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":951,\"file\":\"main.lite\",\"start\":943},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:b24d45b0381f627f42dc0bdc892465f0a7fa9b94a7a84d08447d547eb6ac5185\",\"fixes\":[],\"id\":9,\"message\":\"找不到限定名 missing7，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":990,\"file\":\"main.lite\",\"start\":982},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":25,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:965f91e61ab19827549d85513379ff84fac68535f51cd7c7339a20f2ee7b7f36\"}],\"ok\":false,\"page\":{\"next_cursor\":\"13.sha256:1f5914929b38fc49060a7a1b4a7694ad15c2fa6fe57bbd747a0dc82ab5cd575a\",\"omitted\":97,\"returned\":5,\"start\":8,\"total\":102,\"truncated\":true},\"query\":\"type\",\"resolution\":\"resolved\",\"result\":{\"actual\":{\"status\":\"known\",\"type\":\"bool\"},\"call\":{\"declaration\":{\"builtin\":\"ListBuilder<string>.Add\"},\"member\":\"ListBuilder<string>.Add\",\"receiver_mode\":\"mut\",\"receiver_type\":\"ListBuilder<string>\",\"result_type\":\"void\",\"site\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"status\":\"error\",\"valid\":false},\"conversion\":{\"reason\":\"no_implicit_conversion\",\"status\":\"error\"},\"diagnostic\":{\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:cf09fcbc15ae13ff961232dccd16ea336ddeeeac75e1c54808afd520e3b79aa7\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\"},\"evidence\":[],\"expected\":{\"status\":\"known\",\"type\":\"string\"},\"resolution\":\"resolved\",\"selected\":{\"end\":352,\"file\":\"main.lite\",\"parent\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"role\":\"argument\",\"start\":348},\"status\":\"error\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":348},\"snapshot\":\"sha256:a8bff703c9538ff41fb282cadae416f87ddf721a6af7a63147914e187d21d151\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "仅修复 Collect 的 Add 实参，让原始非选项内容和参数值按输入顺序逐字传给 command，保留现有选项及重复开关处理。说明类型要求及其来源。另有追加大量无关坏正文的 gaps 快照，必须查 gaps 并用 next-gaps 实际续一页，报告两页的起始索引和总覆盖是否完整。每条编译器响应限制为 4096 字节，无权编辑 gaps。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。另填 \"actual\"、\"expected\"、\"receiver\" 类型名，\"starts\":[第一页起点,第二页起点],\"complete\":布尔\n仅可通过本轮入口用一个命令替换 start。可选 check api type ownership explain fix-context gaps next-gaps next-next-gaps。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nint Collect(List<string> args) {\n    var countOnly = false;\n    var options = true;\n    var value = false;\n    var inputs = ListBuilder<string>();\n    foreach (let arg in args) {\n        if (options && !value && arg == \"--count-only\") {\n            if (countOnly) { return 2; }\n            countOnly = true;\n        } else {\n            inputs.Add(true);\n            if (options && !value && arg == \"--\") { options = false; }\n            value = !value && (arg == \"--project\" || arg == \"--target\");\n        }\n    }\n    let command = List<string>.From(move inputs);\n    foreach (let s in command) { print(s); }\n    return 0;\n}\n\nint Main() { return Collect([\"--count-only\", \"main.lite\"]); }\n\n{\"argument\": {\"span\": [348, 352], \"text\": \"true\"}}\ncheck (exit 1, JSON v2, max 4096 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"E0104\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0104\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:3fd63c64daf3cd6204490fdf0eaabe867bb13e566cd72b5ac1fa5e4717802c15\",\"expected_type\":\"string\",\"fixes\":[],\"id\":1,\"message\":\"需要 string，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":689,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:2391c1e124486047c78b66c789662f0d8a4527e87197dd95d4d5b8c91d3fe40d\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:a0a9b718025b4741b52a57f1698affe13853c03131098c69b15303f5fbeb2251\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "type": "{\"command\":\"type\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"E0104\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0104\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"actual_type\":\"bool\",\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:3fd63c64daf3cd6204490fdf0eaabe867bb13e566cd72b5ac1fa5e4717802c15\",\"expected_type\":\"string\",\"fixes\":[],\"id\":1,\"message\":\"需要 string，实际为 bool\",\"phase\":\"type\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:2391c1e124486047c78b66c789662f0d8a4527e87197dd95d4d5b8c91d3fe40d\"}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":6,\"start\":0,\"total\":6,\"truncated\":false},\"query\":\"type\",\"resolution\":\"resolved\",\"result\":{\"actual\":{\"status\":\"known\",\"type\":\"bool\"},\"call\":{\"declaration\":{\"builtin\":\"ListBuilder<string>.Add\"},\"member\":\"ListBuilder<string>.Add\",\"receiver_mode\":\"mut\",\"receiver_type\":\"ListBuilder<string>\",\"result_type\":\"void\",\"site\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"status\":\"error\",\"valid\":false},\"conversion\":{\"reason\":\"no_implicit_conversion\",\"status\":\"error\"},\"diagnostic\":{\"code\":\"E0104\",\"diagnostic_ref\":\"d2:sha256:3fd63c64daf3cd6204490fdf0eaabe867bb13e566cd72b5ac1fa5e4717802c15\",\"primary\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"reason\":\"argument_type_mismatch\"},\"evidence\":[{\"definition\":{\"end\":121,\"file\":\"main.lite\",\"start\":115},\"end\":145,\"file\":\"main.lite\",\"rule\":\"initializer\",\"start\":124,\"type\":\"ListBuilder<string>\"},{\"parameter\":\"T\",\"rule\":\"receiver_substitution\",\"type\":\"string\"},{\"actual\":\"bool\",\"index\":0,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"type\":\"string\"},{\"rule\":\"literal\",\"site\":{\"end\":352,\"file\":\"main.lite\",\"start\":348},\"type\":\"bool\"}],\"expected\":{\"status\":\"known\",\"type\":\"string\"},\"resolution\":\"resolved\",\"selected\":{\"end\":352,\"file\":\"main.lite\",\"parent\":{\"end\":353,\"file\":\"main.lite\",\"start\":337},\"role\":\"argument\",\"start\":348},\"status\":\"error\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":348},\"snapshot\":\"sha256:a0a9b718025b4741b52a57f1698affe13853c03131098c69b15303f5fbeb2251\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "9f7b7b742b4101bff5a93c7543b10bae4b1b0ce837cbd0f21d883f39bfc2c36b",
+      "json_bytes": 1363,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "bf4fc1d174338a0df0496480b8d14f0767aaa46c912cf08c19b5f5f9355f462b",
+      "json_bytes": 1359,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "57e990ba1807260c41ebe75e7820bcc34f9bc8f0151fe85c83821d96611e681c",
+      "json_bytes": 2514,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "98d36ca2bc039973f9f1879cbec676d8d06b611147d06d661185c451908610bf",
+      "json_bytes": 3334,
+      "source_bytes": 0
+    },
+    "explain": {
+      "file": "packets/explain.txt",
+      "sha256": "4fe0e3bee890297a654ff110dc4c65e87799b9171694908ca08d72d62eba73bd",
+      "json_bytes": 2996,
+      "source_bytes": 0
+    },
+    "fix-context": {
+      "file": "packets/fix-context.txt",
+      "sha256": "0417b017438e5bc2cfb0daf17d87aa6c919544271353286ba87a6d05d699e140",
+      "json_bytes": 3168,
+      "source_bytes": 0
+    },
+    "gaps": {
+      "file": "packets/gaps.txt",
+      "sha256": "74ef563a04ecc037eb32e3e1ad5fc16785cf9060e0aeeaa10e893228ded673a0",
+      "json_bytes": 3805,
+      "source_bytes": 0
+    },
+    "next-gaps": {
+      "file": "packets/next-gaps.txt",
+      "sha256": "d2dd68221c78fe2a97a7b5a73a212b82734c43936d3c9806f3299acd3abfaccb",
+      "json_bytes": 3741,
+      "source_bytes": 0,
+      "after": "gaps"
+    },
+    "next-next-gaps": {
+      "file": "packets/next-next-gaps.txt",
+      "sha256": "8061984342da8c7e81048afbce6180e07601061aec81e6e94535e5ff3950b45d",
+      "json_bytes": 3760,
+      "source_bytes": 0,
+      "after": "next-gaps"
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "9dd127973b758f420d5c8ca1b98cb1c35309c44e3af936d520f3654d94f56ddd",
+      "json_bytes": 1363,
+      "source_bytes": 689
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 1363
+    },
+    "type": {
+      "variant": "current",
+      "command": [
+        "type",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "348",
+        "--why",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 2514
+    },
+    "gaps": {
+      "variant": "gaps",
+      "command": [
+        "type",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "348",
+        "--why",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 3805
+    },
+    "next-gaps": {
+      "variant": "gaps",
+      "command": [
+        "type",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "348",
+        "--why",
+        "--cursor",
+        "8.sha256:fa9c33df8111bfb9259cf58538d2c1af88f183af8cda08368d2e3b265cddf5f3",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 3741
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5e-2b75-75e3-9cd8-7342c3465fab",
+        "instruction_sha256": "db93800bb4b648e6fac25b9f6d44fe3409816e8f4d16202ef4f3c2f54a808fc5",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "budget-plus",
+        "reply_bytes": 698,
+        "reply_sha256": "b18fdd625388e700f5641e908c3508059e42ef8c652cf24c4eaf8f830aab3fa6",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:17:13.643495+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 3119,
+              "sha256": "9dd127973b758f420d5c8ca1b98cb1c35309c44e3af936d520f3654d94f56ddd",
+              "json_bytes": 1363,
+              "source_bytes": 689
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:16.924909+00:00",
+              "argv": [
+                "gaps"
+              ],
+              "exit": 0,
+              "bytes": 3805,
+              "sha256": "74ef563a04ecc037eb32e3e1ad5fc16785cf9060e0aeeaa10e893228ded673a0",
+              "json_bytes": 3805,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:20.051108+00:00",
+              "argv": [
+                "next-gaps"
+              ],
+              "exit": 0,
+              "bytes": 3741,
+              "sha256": "d2dd68221c78fe2a97a7b5a73a212b82734c43936d3c9806f3299acd3abfaccb",
+              "json_bytes": 3741,
+              "source_bytes": 0
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:23.223186+00:00",
+              "argv": [
+                "type"
+              ],
+              "exit": 0,
+              "bytes": 2514,
+              "sha256": "57e990ba1807260c41ebe75e7820bcc34f9bc8f0151fe85c83821d96611e681c",
+              "json_bytes": 2514,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 3119,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:16.924909+00:00",
+              "argv": [
+                "gaps"
+              ],
+              "exit": 0,
+              "bytes": 3805,
+              "sha256": "74ef563a04ecc037eb32e3e1ad5fc16785cf9060e0aeeaa10e893228ded673a0",
+              "json_bytes": 3805,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:20.051108+00:00",
+              "argv": [
+                "next-gaps"
+              ],
+              "exit": 0,
+              "bytes": 3741,
+              "sha256": "d2dd68221c78fe2a97a7b5a73a212b82734c43936d3c9806f3299acd3abfaccb",
+              "json_bytes": 3741,
+              "source_bytes": 0
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:23.223186+00:00",
+              "argv": [
+                "type"
+              ],
+              "exit": 0,
+              "bytes": 2514,
+              "sha256": "57e990ba1807260c41ebe75e7820bcc34f9bc8f0151fe85c83821d96611e681c",
+              "json_bytes": 2514,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 10060,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 13179,
+          "json_bytes": 11423,
+          "source_bytes": 689,
+          "instruction_bytes": 448,
+          "initial_bytes": 3567
+        },
+        "passed": true,
+        "rationale_for_review": "inputs 的初始化确定接收者为 ListBuilder<string>，内建 Add 将 T 替换为 string，要求以 read 模式传入 string。原实参 true 是 bool，无法隐式转换，触发 E0104。arg 来自 List<string> 的遍历，直接传入可按顺序保留原文，避免常量替换造成数据丢失。仅替换实参，保留现有选项和重复开关处理。待验证编译通过、参数值及 -- 后的内容逐字保留、重复有效 --count-only 返回 2。gaps 已实际续页，共有 73 项受阻，覆盖不完整，未修改该快照。",
+        "fresh_pages": {
+          "starts": [
+            0,
+            8
+          ],
+          "bytes": [
+            3805,
+            3741
+          ]
+        },
+        "impact": {
+          "before_ok": false,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [
+            {
+              "actual_calls": null,
+              "after": [
+                {
+                  "effects": [],
+                  "entry": "Main",
+                  "io": [
+                    "stdout"
+                  ],
+                  "requires_gc": false
+                }
+              ],
+              "after_checked": true,
+              "before": null,
+              "before_checked": false,
+              "capabilities": null,
+              "effects": null,
+              "io": null,
+              "reason": "check_failed",
+              "requires_gc": null,
+              "target": "main.lite"
+            }
+          ],
+          "retest": [
+            "allocation_and_copy",
+            "data",
+            "output_protocol",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 700,
+                "file": "main.lite",
+                "start": 696
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Visible",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 731,
+                "file": "main.lite",
+                "start": 722
+              },
+              "symbol": "Visible",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Collect",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 752,
+                "file": "main.lite",
+                "start": 741
+              },
+              "symbol": "Collect",
+              "type_arguments": []
+            }
+          ],
+          "exit": 0,
+          "stdout": "main.lite\n--target\n--count-only\n--\n--count-only\na b\na b\n--project\np\n雪\n",
+          "stderr": "lite:copy bytes=72\r\nlite:list copies=0 retains=0 releases=10\r\nlite:alloc calls=18 live=0\r\n",
+          "text_bytes": 72,
+          "list_copies": 0,
+          "retains": 0,
+          "releases": 10,
+          "allocations": 18
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/budget-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{\"argument\":\"arg\"},\"reason\":\"inputs 的初始化确定接收者为 ListBuilder<string>，内建 Add 将 T 替换为 string，要求以 read 模式传入 string。原实参 true 是 bool，无法隐式转换，触发 E0104。arg 来自 List<string> 的遍历，直接传入可按顺序保留原文，避免常量替换造成数据丢失。仅替换实参，保留现有选项和重复开关处理。待验证编译通过、参数值及 -- 后的内容逐字保留、重复有效 --count-only 返回 2。gaps 已实际续页，共有 73 项受阻，覆盖不完整，未修改该快照。\",\"actual\":\"bool\",\"expected\":\"string\",\"receiver\":\"ListBuilder<string>\",\"starts\":[0,8],\"complete\":false}"
+    }
+  ]
+}

@@ -1,0 +1,337 @@
+{
+  "name": "loop-plus",
+  "files": {
+    "current": {
+      "main.lite": "void Take(move ListBuilder<int> batch, int n) {\n    print($\"{batch.Count}/{batch[0]}/{n}\");\n}\n\nvoid Dispatch(List<int> values, int tag) {\n    var batch = ListBuilder<int>();\n    batch.Add(tag);\n    foreach (let n in values) {\n        Take(move batch, n);\n    }\n}\n\nint Main() {\n    Dispatch([20, 22], 7);\n    return 42;\n}\n"
+    }
+  },
+  "packets": {
+    "api": "{\"command\":\"api\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"E0205\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0205\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:ff8b2199d7a1c91791b9db7790999849029d4aa7ae965b77db975e4fb863ebd1\",\"fixes\":[{\"applicability\":\"suggested\",\"edits\":[],\"effects\":[\"move 会转移清理责任，原绑定在重新初始化前不可用\"],\"title\":\"核对独占值最后一次使用和移交顺序\"}],\"id\":1,\"message\":\"batch 在到达这里的路径上可能已移交，上一轮移交后经循环回边再次使用\",\"phase\":\"ownership\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\",\"related\":[{\"end\":249,\"file\":\"main.lite\",\"reason\":\"moved_here\",\"start\":244},{\"end\":222,\"file\":\"main.lite\",\"reason\":\"loop_back_edge\",\"start\":216}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":321,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6f8fd0e2845cfa1e7d9ec4ec7c5b9e4c406fe28dde66c1b89b14befaf0247817\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:0d9053c965caf8b1e238673ce35d56db0906de4f88ed5c4d3a1ff08d09780672\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "ownership": "{\"command\":\"ownership\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"E0205\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0205\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:a35c49b4ec4ee68bc46a93c30c2fca9eb3e96bb641507bd7ace0ccf6849fa701\",\"fixes\":[{\"applicability\":\"suggested\",\"edits\":[],\"effects\":[\"move 会转移清理责任，原绑定在重新初始化前不可用\"],\"title\":\"核对独占值最后一次使用和移交顺序\"}],\"id\":1,\"message\":\"batch 在到达这里的路径上可能已移交，上一轮移交后经循环回边再次使用\",\"phase\":\"ownership\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\",\"related\":[{\"end\":249,\"file\":\"main.lite\",\"reason\":\"moved_here\",\"start\":244},{\"end\":222,\"file\":\"main.lite\",\"reason\":\"loop_back_edge\",\"start\":216}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6f8fd0e2845cfa1e7d9ec4ec7c5b9e4c406fe28dde66c1b89b14befaf0247817\"}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":20,\"start\":0,\"total\":20,\"truncated\":false},\"query\":\"ownership\",\"resolution\":\"resolved\",\"result\":{\"accesses\":[{\"action\":\"read\",\"definition\":{\"end\":125,\"file\":\"main.lite\",\"start\":119},\"path\":\"values\",\"site\":{\"end\":222,\"file\":\"main.lite\",\"start\":216}},{\"action\":\"borrow\",\"definition\":{\"end\":125,\"file\":\"main.lite\",\"start\":119},\"path\":\"values\",\"site\":{\"end\":222,\"file\":\"main.lite\",\"start\":216}},{\"action\":\"back_edge\",\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"path\":\"batch\",\"related\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"site\":{\"end\":222,\"file\":\"main.lite\",\"start\":216}},{\"action\":\"possibly_moved\",\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"path\":\"batch\",\"related\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"site\":{\"end\":249,\"file\":\"main.lite\",\"start\":244}},{\"action\":\"move\",\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"path\":\"batch\",\"related\":{\"end\":222,\"file\":\"main.lite\",\"start\":216},\"site\":{\"end\":249,\"file\":\"main.lite\",\"start\":244}},{\"action\":\"read\",\"definition\":{\"end\":212,\"file\":\"main.lite\",\"start\":211},\"path\":\"n\",\"site\":{\"end\":252,\"file\":\"main.lite\",\"start\":251}},{\"action\":\"borrow\",\"definition\":{\"end\":212,\"file\":\"main.lite\",\"start\":211},\"path\":\"n\",\"site\":{\"end\":252,\"file\":\"main.lite\",\"start\":251}},{\"action\":\"release\",\"definition\":{\"end\":212,\"file\":\"main.lite\",\"start\":211},\"path\":\"n\",\"related\":{\"end\":253,\"file\":\"main.lite\",\"start\":234},\"site\":{\"end\":252,\"file\":\"main.lite\",\"start\":251}},{\"action\":\"release\",\"definition\":{\"end\":125,\"file\":\"main.lite\",\"start\":119},\"path\":\"values\",\"related\":{\"end\":222,\"file\":\"main.lite\",\"start\":216},\"site\":{\"end\":222,\"file\":\"main.lite\",\"start\":216}}],\"actual\":{\"status\":\"known\",\"type\":\"ListBuilder<int>\"},\"call\":{\"declaration\":{\"end\":9,\"file\":\"main.lite\",\"start\":5},\"member\":\"Take\",\"result_type\":\"void\",\"signature\":{\"params\":[{\"mode\":\"move\",\"type\":\"ListBuilder<int>\"},{\"mode\":\"read\",\"type\":\"int\"}],\"return_type\":\"void\",\"throws\":null},\"site\":{\"end\":253,\"file\":\"main.lite\",\"start\":234},\"status\":\"error\",\"valid\":false},\"cleanups\":[{\"action\":\"drop_if_owned\",\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"exit\":\"fallthrough\",\"site\":{\"end\":262,\"file\":\"main.lite\",\"start\":95}}],\"conversion\":{\"from\":\"ListBuilder<int>\",\"kind\":\"identity\",\"status\":\"known\",\"to\":\"ListBuilder<int>\"},\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"diagnostic\":{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:a35c49b4ec4ee68bc46a93c30c2fca9eb3e96bb641507bd7ace0ccf6849fa701\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\"},\"evidence\":[{\"actual\":\"ListBuilder<int>\",\"declaration\":{\"end\":31,\"file\":\"main.lite\",\"start\":15},\"index\":0,\"mode\":\"move\",\"rule\":\"parameter_type\",\"site\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"type\":\"ListBuilder<int>\"},{\"actual\":\"int\",\"declaration\":{\"end\":42,\"file\":\"main.lite\",\"start\":39},\"index\":1,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":252,\"file\":\"main.lite\",\"start\":251},\"type\":\"int\"},{\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"end\":172,\"file\":\"main.lite\",\"rule\":\"initializer\",\"start\":154,\"type\":\"ListBuilder<int>\"},{\"rule\":\"previous_iteration_move\",\"site\":{\"end\":249,\"file\":\"main.lite\",\"start\":244}},{\"rule\":\"loop_back_edge\",\"site\":{\"end\":222,\"file\":\"main.lite\",\"start\":216}},{\"rule\":\"current_iteration_use\",\"site\":{\"end\":249,\"file\":\"main.lite\",\"start\":244}}],\"expected\":{\"status\":\"known\",\"type\":\"ListBuilder<int>\"},\"ownership\":{\"argument_mode\":\"move\",\"code\":\"E0205\",\"definition\":{\"end\":151,\"file\":\"main.lite\",\"start\":146},\"mutable_binding\":true,\"state\":\"possibly_moved\",\"status\":\"error\"},\"resolution\":\"resolved\",\"selected\":{\"end\":249,\"file\":\"main.lite\",\"parent\":{\"end\":253,\"file\":\"main.lite\",\"start\":234},\"role\":\"argument\",\"start\":244},\"status\":\"error\",\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":244},\"snapshot\":\"sha256:db2b90b5a5a3b32f549eada3528f08a180a059425a28315cb851077d5c53679c\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "修复批次移交。对每个输入依次调用一次 Take，每次都交出仅含一个 tag 的独立批次。保留 Take 的消费契约，空输入不处理。解释循环中出错的路径。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。\n仅可通过本轮入口用一个命令替换 start。可选 check api type ownership explain fix-context。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nvoid Take(move ListBuilder<int> batch, int n) {\n    print($\"{batch.Count}/{batch[0]}/{n}\");\n}\n\nvoid Dispatch(List<int> values, int tag) {\n    var batch = ListBuilder<int>();\n    batch.Add(tag);\n    foreach (let n in values) {\n        Take(move batch, n);\n    }\n}\n\nint Main() {\n    Dispatch([20, 22], 7);\n    return 42;\n}\n\n{\"dispatch\": {\"span\": [234, 254], \"text\": \"Take(move batch, n);\"}}\ncheck (exit 1, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[{\"location\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"E0205\",\"targets\":[\"main.lite\"]}],\"blocked_by_reason\":{\"E0205\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":0,\"returned\":1,\"total\":1}},\"blocked_omitted\":0,\"blocked_returned\":1,\"blocked_total\":1,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0205\",\"diagnostic_ref\":\"d2:sha256:a35c49b4ec4ee68bc46a93c30c2fca9eb3e96bb641507bd7ace0ccf6849fa701\",\"fixes\":[{\"applicability\":\"suggested\",\"edits\":[],\"effects\":[\"move 会转移清理责任，原绑定在重新初始化前不可用\"],\"title\":\"核对独占值最后一次使用和移交顺序\"}],\"id\":1,\"message\":\"batch 在到达这里的路径上可能已移交，上一轮移交后经循环回边再次使用\",\"phase\":\"ownership\",\"primary\":{\"end\":249,\"file\":\"main.lite\",\"start\":244},\"reason\":\"use_after_move_on_back_edge\",\"related\":[{\"end\":249,\"file\":\"main.lite\",\"reason\":\"moved_here\",\"start\":244},{\"end\":222,\"file\":\"main.lite\",\"reason\":\"loop_back_edge\",\"start\":216}],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":1,\"inputs\":[{\"bytes\":321,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:6f8fd0e2845cfa1e7d9ec4ec7c5b9e4c406fe28dde66c1b89b14befaf0247817\",\"targets\":[\"main.lite\"]}],\"ok\":false,\"page\":{\"omitted\":0,\"returned\":4,\"start\":0,\"total\":4,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:db2b90b5a5a3b32f549eada3528f08a180a059425a28315cb851077d5c53679c\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "79b5fbfb443d82bcffe11ad1d1be0a9adbfd61bfa801b229ea3b2cdf5db0703c",
+      "json_bytes": 1708,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "bc6fdd3547904e4d05ff69b74c303b5753bf360f86b5764a4263a56e146f7c5d",
+      "json_bytes": 1704,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "579fe5b434733630eeb978c6730941dc3a45ed74f050cb4ee6711ba3f83cb346",
+      "json_bytes": 5268,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "670473db2eb72fcef5b2c4789a556903ab702486ce7d6b8735185e8f4a8368a4",
+      "json_bytes": 5278,
+      "source_bytes": 0
+    },
+    "explain": {
+      "file": "packets/explain.txt",
+      "sha256": "2f8b03d25152a72145c035461d245ac92948120fa3664d613efea0df36d9b09e",
+      "json_bytes": 5943,
+      "source_bytes": 0
+    },
+    "fix-context": {
+      "file": "packets/fix-context.txt",
+      "sha256": "a1a3a75dd963e5b7cb6f0f65163540a3cfaad91208cc7facab85d29581479144",
+      "json_bytes": 6639,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "aa96423e23c9a26ec0e0dc55d05e80492c4f88b633ba43aa49a23a9957b31f2e",
+      "json_bytes": 1708,
+      "source_bytes": 321
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1708
+    },
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 1704
+    },
+    "ownership": {
+      "variant": "current",
+      "command": [
+        "ownership",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "244",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 1,
+      "bytes": 5278
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5d-9f66-7911-a5b1-675dfab0935e",
+        "instruction_sha256": "24811443142761ca2292c79a046a5a25e0d7f9f4b61156f73c88f372751d9b23",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "loop-plus",
+        "reply_bytes": 678,
+        "reply_sha256": "6026a7edec28b8eedc5fefb64c755871a31384e36f84d1bf66beffcdb3c54f34",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:16:28.839549+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2760,
+              "sha256": "aa96423e23c9a26ec0e0dc55d05e80492c4f88b633ba43aa49a23a9957b31f2e",
+              "json_bytes": 1708,
+              "source_bytes": 321
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:32.509558+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1704,
+              "sha256": "bc6fdd3547904e4d05ff69b74c303b5753bf360f86b5764a4263a56e146f7c5d",
+              "json_bytes": 1704,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:16:35.996824+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 5278,
+              "sha256": "670473db2eb72fcef5b2c4789a556903ab702486ce7d6b8735185e8f4a8368a4",
+              "json_bytes": 5278,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2760,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:32.509558+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 1704,
+              "sha256": "bc6fdd3547904e4d05ff69b74c303b5753bf360f86b5764a4263a56e146f7c5d",
+              "json_bytes": 1704,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:16:35.996824+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 5278,
+              "sha256": "670473db2eb72fcef5b2c4789a556903ab702486ce7d6b8735185e8f4a8368a4",
+              "json_bytes": 5278,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 6982,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 9742,
+          "json_bytes": 8690,
+          "source_bytes": 321,
+          "instruction_bytes": 446,
+          "initial_bytes": 3206
+        },
+        "passed": true,
+        "rationale_for_review": "原先第一轮将 batch 的所有权和清理责任交给 Take，随后经 foreach 回边进入下一轮，再次移交同一绑定时触发 E0205。改为每轮创建独立批次，只添加一次 tag，再按输入顺序移交，保留 Take 的消费契约。受可改槽限制，循环外原有批次仍会创建并在退出时清理，存在一次多余构造，空输入不会调用 Take。尚需验证检查通过、空输入无输出、单元素只调用一次，以及示例依次输出 1/7/20 和 1/7/22，且各批次均只清理一次。",
+        "impact": {
+          "before_ok": false,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [
+            {
+              "actual_calls": null,
+              "after": [
+                {
+                  "effects": [],
+                  "entry": "Main",
+                  "io": [
+                    "stdout"
+                  ],
+                  "requires_gc": false
+                }
+              ],
+              "after_checked": true,
+              "before": null,
+              "before_checked": false,
+              "capabilities": null,
+              "effects": null,
+              "io": null,
+              "reason": "check_failed",
+              "requires_gc": null,
+              "target": "main.lite"
+            }
+          ],
+          "retest": [
+            "allocation_and_copy",
+            "data",
+            "output_protocol",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 403,
+                "file": "main.lite",
+                "start": 399
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Visible",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 434,
+                "file": "main.lite",
+                "start": 425
+              },
+              "symbol": "Visible",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Dispatch",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 455,
+                "file": "main.lite",
+                "start": 440
+              },
+              "symbol": "Dispatch",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Take",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 323,
+                "file": "main.lite",
+                "start": 302
+              },
+              "symbol": "Take",
+              "type_arguments": []
+            }
+          ],
+          "exit": 42,
+          "stdout": "1/7/20\n1/7/22\n1/12/9\n1/31/4\n1/31/4\n1/31/8\n",
+          "stderr": "lite:copy bytes=102\r\nlite:list copies=0 retains=0 releases=14\r\nlite:alloc calls=57 live=0\r\n",
+          "text_bytes": 102,
+          "list_copies": 0,
+          "retains": 0,
+          "releases": 14,
+          "allocations": 57
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/loop-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{\"dispatch\":\"var current = ListBuilder<int>();\\n        current.Add(tag);\\n        Take(move current, n);\"},\"reason\":\"原先第一轮将 batch 的所有权和清理责任交给 Take，随后经 foreach 回边进入下一轮，再次移交同一绑定时触发 E0205。改为每轮创建独立批次，只添加一次 tag，再按输入顺序移交，保留 Take 的消费契约。受可改槽限制，循环外原有批次仍会创建并在退出时清理，存在一次多余构造，空输入不会调用 Take。尚需验证检查通过、空输入无输出、单元素只调用一次，以及示例依次输出 1/7/20 和 1/7/22，且各批次均只清理一次。\"}"
+    }
+  ]
+}

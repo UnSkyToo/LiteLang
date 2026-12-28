@@ -1,0 +1,5 @@
+interface A { int Read(); }
+interface B { int Read(); }
+type X : A, B { pub int Read() { return 42; } }
+int Run<T>(T x) where T : A, B { return x.Read(); }
+int Main() { return Run(X()); }

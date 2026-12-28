@@ -1,0 +1,17 @@
+enum Fault { Bad }
+string Make(int i) throws Fault {
+    print($"{i}");
+    if (i == 2) { throw Fault.Bad; }
+    return $"value {i}";
+}
+int Collect() throws Fault {
+    let xs = [Make(1)?, Make(2)?, Make(3)?];
+    return xs.Count;
+}
+int Main() {
+    match (Collect()) {
+        Ok(_) => { return 1; }
+        Err(_) => { print("caught"); }
+    }
+    return 42;
+}

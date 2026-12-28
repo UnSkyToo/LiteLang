@@ -1,0 +1,6 @@
+void Push(mut ListBuilder<int> b, int n) { b.Add(n); }
+int Main() {
+    var b = ListBuilder<int>();
+    Push(mut b, b.Count);
+    return 28;
+}

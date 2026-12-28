@@ -1,0 +1,40 @@
+    #[test]
+    fn collection_signatures_and_loans() {
+        for (body, code) in [
+            ("let a = ListView<int>();", "E1301"),
+            ("let a = [1]; let n = a.Capacity;", "E1301"),
+            ("let a = [1]; let v = a[..]; v.Slice(0,1);", "E1301"),
+            ("let a = [1]; a.Get();", "E0109"),
+            ("let a = [1]; a.Get(false);", "E0104"),
+            ("let b = ListBuilder<int>(); b.Add(1);", "E0202"),
+            ("var b = ListBuilder<int>(); b.Add(b.Count);", "E0204"),
+            (
+                "var b = ListBuilder<int>(); b.Add(0); b[0] = b[0];",
+                "E0204",
+            ),
+            (
+                "var b = ListBuilder<int>(); let l = List<int>.From(b);",
+                "E0206",
+            ),
+            (
+                "var b = ListBuilder<int>(); let l = List<bool>.From(move b);",
+                "E0104",
+            ),
+        ] {
+            reject(&main(body), code);
+        }
+        let source = main("var a = [1]; let v = a.View(0,1);");
+        let d = reject(&source, "E0901");
+        assert!(
+            d.related
+                .iter()
+                .any(|(s, _)| s.start == source.find("a =").unwrap())
+        );
+        for subscript in ["s[0]", "s[..]", "s[..1]", "s[0..]"] {
+            let source = main(&format!(
+                "let t = \"中\"; let s = t.ViewBytes(0,3); {subscript};"
+            ));
+            let d = reject(&source, "E0008");
+            assert_eq!(&source[d.primary.start..d.primary.end], "[");
+        }
+    }

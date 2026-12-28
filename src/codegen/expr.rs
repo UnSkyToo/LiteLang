@@ -72,6 +72,9 @@ impl Emitter<'_, '_> {
     // Borrow the original address if possible. A heap field address is not
     // itself a root, so pin its containing object during the whole borrow.
     pub(super) fn place(&mut self, expr: &Expr) -> IrResult<Slot> {
+        if self.module.facts.function_values.contains_key(&expr.span) {
+            return self.temp(expr);
+        }
         match &expr.kind {
             ExprKind::Name(name) => self
                 .local(name)
@@ -113,8 +116,12 @@ impl Emitter<'_, '_> {
 
     fn write_expr(&mut self, expr: &Expr, dst: &Slot) -> IrResult<()> {
         use ExprKind::*;
+        if let Some(key) = self.module.facts.function_values.get(&expr.span) {
+            return self.function_value(dst, key);
+        }
         let value = match &expr.kind {
-            Error | Generic(..) | FromEnd(_) | SharedGeneric(..) | Pair(..) | Spread(_) => {
+            Error | Lambda(_) | Generic(..) | FromEnd(_) | SharedGeneric(..) | Pair(..)
+            | Spread(_) => {
                 return Err(format!("unexpected expression at byte {}", expr.span.start));
             }
             Move(src) => return self.take(dst, src),

@@ -1,0 +1,284 @@
+import syntax.ast;
+
+CallSignature CallOperation(string builtin, Ty receiver, string mode, List<Ty> inputs, Ty result) {
+    var params = ListBuilder<ParamInfo>();
+    foreach (let input in inputs) { params.Add(ParamInfo(-1, input, "read")); }
+    return CallSignature(-1, builtin, receiver, mode, List<Ty>(), List<Ty>(),
+                         List<ParamInfo>.From(move params), result, Unknown(), List<int>(), true);
+}
+
+CallSignature CallPredefined(mut World w, CallContext ctx, ast.Node name, Ty expected) {
+    let n = name.Data;
+    if (n == "print") {
+        CallRejectTypes(mut w, ctx.Target, name);
+        let text = w.Types.Basic("string");
+        return CallOperation(n, Unknown(), "read", [text], w.Types.Basic("void"));
+    }
+    if (n == "Some") {
+        CallRejectTypes(mut w, ctx.Target, name);
+        let hint = w.Types.Get(expected);
+        var payload = Unknown();
+        if (hint.Name == "Option" && hint.Args.Count == 1) { payload = hint.Args[0]; }
+        else if (ctx.Values.Count > 0) { payload = Probe(mut w, ctx.Body, ctx.Values[0].Value); }
+        if (Known(payload) && !Storable(w, payload)) {
+            w.Error(ctx.At, "E1001", "invalid_option_payload", Absent());
+        }
+        if (ctx.Values.Count != 1) { w.Error(ctx.At, "E0109", "argument_count", Absent()); }
+        let result = w.Types.Make("Option", -1, [payload]);
+        return CallOperation("Some", Unknown(), "read", [payload], result);
+    }
+    if (n == "List" || n == "ListBuilder" || n == "StringBuilder" || n == "Set" ||
+        n == "SetBuilder" || n == "Dictionary" || n == "DictionaryBuilder" ||
+        n == "KeyValuePair" || n == "ByteError" || n == "ScalarError") {
+        let ty = ParseType(mut w, ctx.At.File, name);
+        let args = w.Types.Get(ty).Args;
+        var inputs = List<Ty>();
+        if (n == "KeyValuePair") { inputs = args; }
+        if (n == "ByteError" || n == "ScalarError") { inputs = [w.Types.Basic("int")]; }
+        let sig = CallOperation(Display(w, ty), Unknown(), "read", inputs, ty);
+        // ParseType reports the offending argument. Keep the proposed
+        // constructor signature, but do not let a missing Key proof create
+        // a value which could be used by later expressions or probes.
+        if ((CallMap(n) || CallSet(n)) && args.Count > 0 &&
+            !DeclCapability(mut w, args[0], true)) {
+            return sig with { OwnerArgs = args, Permitted = false };
+        }
+        return sig with { OwnerArgs = args };
+    }
+    // A user name absent from the index already has its resolver diagnostic.
+    if (n == "ListView") {
+        w.Error(ctx.Target, "E1301", "view_requires_source", Absent());
+    } else if (n == "None" || n == "InsertResult" || n == "Option" ||
+        n == "StringView" || n == "Shared" || n == "this" || n == "byte" || n == "char" ||
+        n == "int" || n == "bool" || n == "void" || n == "string" || n == "Key" || n == "Equatable") {
+        w.Error(ctx.Target, "E0108", "not_constructible", Absent());
+    }
+    return CallEmpty(-1);
+}
+
+CallSignature CallVariant(mut World w, Site at, Ty t, string name, bool called) {
+    if (!Known(t)) { return CallEmpty(-1); }
+    let info = w.Types.Get(t);
+    var def = -1;
+    var builtin = "";
+    var payload = Unknown();
+    if (w.Kind(info.Def) == "enum") {
+        def = w.Member(info.Def, name);
+        if (w.Kind(def) != "variant") {
+            w.Error(at, "E0103", "unknown_variant", Absent());
+            return CallEmpty(-1);
+        }
+        let variant = w.Get(def);
+        let params = w.Get(info.Def).Params;
+        payload = w.Types.Sub(variant.Type, params, info.Args);
+    } else if (info.Args.Count == 1 &&
+               ((info.Name == "Option" && (name == "Some" || name == "None")) ||
+                (info.Name == "InsertResult" && (name == "Existing" || name == "Inserted")))) {
+        builtin = Display(w, t) + "." + name;
+        if (name == "Some" || name == "Existing") { payload = info.Args[0]; }
+    } else {
+        w.Error(at, "E0103", "unknown_variant", Absent());
+        CallBlocked(mut w, at, "missing_member");
+        return CallEmpty(-1);
+    }
+    var params = List<ParamInfo>();
+    if (Known(payload)) { params = [ParamInfo(def, payload, "read")]; }
+    if (called != Known(payload)) {
+        let related = w.Location(def);
+        w.Error(at, "E0108", "variant_payload", related);
+    }
+    return CallSignature(def, builtin, Unknown(), "read", info.Args, List<Ty>(),
+                         params, t, Unknown(), List<int>(), true);
+}
+
+CallSignature CallStaticMethod(mut World w, CallContext ctx, ast.Node prefix, ast.Node name) {
+    CallRejectTypes(mut w, ctx.Target, name);
+    if (ctx.Optional) { w.Error(ctx.Target, "E1101", "optional_qualifier", Absent()); }
+    let t = ParseType(mut w, ctx.At.File, prefix);
+    let info = w.Types.Get(t);
+    let n = info.Name;
+    if (w.Kind(info.Def) == "enum" || n == "Option" || n == "InsertResult") {
+        return CallVariant(mut w, ctx.Target, t, name.Data, true);
+    }
+    if (!Known(t)) {
+        CallBlocked(mut w, ctx.Target, "receiver_type");
+        return CallEmpty(-1);
+    }
+    // Static operations have one identity across instantiations. OwnerArgs
+    // and the signature carry the particular collection types.
+    let builtin = n + "." + name.Data;
+    if (name.Data == "FromInt" && (n == "byte" || n == "char")) {
+        var error = "ByteError";
+        if (n == "char") { error = "ScalarError"; }
+        let input = w.Types.Basic("int");
+        let failure = w.Types.Basic(error);
+        CallBind(mut w, ctx.Target, -1, builtin, List<int>(), "");
+        return CallOperation(builtin, Unknown(), "read", [input], t) with { Throws = failure };
+    }
+    if (name.Data == "From" && (n == "string" || n == "List" || n == "Set" || n == "Dictionary")) {
+        var source = n + "Builder";
+        if (n == "string") { source = "StringBuilder"; }
+        let input = w.Types.Make(source, -1, info.Args);
+        CallBind(mut w, ctx.Target, -1, builtin, List<int>(), "");
+        return CallSignature(-1, builtin, Unknown(), "read", info.Args, List<Ty>(),
+                             [ParamInfo(-1, input, "move")], t, Unknown(), List<int>(), true);
+    }
+    w.Error(ctx.Target, "E0108", "unknown_static_method", Absent());
+    CallBlocked(mut w, ctx.Target, "missing_member");
+    return CallEmpty(-1);
+}
+
+bool CallList(string n) { return n == "List" || n == "ListBuilder" || n == "ListView"; }
+bool CallMap(string n) { return n == "Dictionary" || n == "DictionaryBuilder"; }
+bool CallSet(string n) { return n == "Set" || n == "SetBuilder"; }
+bool CallBuilder(string n) { return n == "ListBuilder" || n == "DictionaryBuilder" || n == "SetBuilder"; }
+
+ValueInfo CallBuiltinField(mut World w, Site at, Ty receiver, string name) {
+    let info = w.Types.Get(receiver);
+    let n = info.Name;
+    var t = Unknown();
+    if ((name == "ByteLength" && (n == "string" || n == "StringView")) ||
+        (name == "Utf8Length" && n == "char") ||
+        (name == "Value" && (n == "ByteError" || n == "ScalarError")) ||
+        (name == "Count" && (CallList(n) || CallMap(n) || CallSet(n))) ||
+        (name == "Capacity" && CallBuilder(n))) {
+        t = w.Types.Basic("int");
+    }
+    if (n == "KeyValuePair" && info.Args.Count == 2) {
+        if (name == "Key") { t = info.Args[0]; }
+        if (name == "Value") { t = info.Args[1]; }
+    }
+    if (Known(t)) {
+        var builtin = Display(w, receiver) + "." + name;
+        if (n == "KeyValuePair") { builtin = name; }
+        CallBind(mut w, at, -1, builtin, List<int>(), "");
+    } else {
+        var code = "E0108";
+        if (n == "Option") { code = "E1101"; }
+        if (CallList(n) || CallMap(n) || CallSet(n)) { code = "E1301"; }
+        w.Error(at, code, "unknown_property", Absent());
+        CallBlocked(mut w, at, "missing_member");
+    }
+    return ValueInfo(t, -1, false, false);
+}
+
+CallSignature CallBuiltinMethod(mut World w, CallContext ctx, Ty receiver, string name) {
+    let info = w.Types.Get(receiver);
+    let builtin = Display(w, receiver) + "." + name;
+    let sig = CallBuiltinSignature(mut w, receiver, info, name, builtin);
+    if (!Known(sig.Result)) {
+        var code = "E0108";
+        if (CallList(info.Name) || CallMap(info.Name) || CallSet(info.Name)) { code = "E1301"; }
+        w.Error(ctx.Target, code, "unknown_method", Absent());
+        CallBlocked(mut w, ctx.Target, "missing_member");
+        return sig;
+    }
+    CallBind(mut w, ctx.Target, -1, builtin, List<int>(), "");
+    return sig with { OwnerArgs = info.Args };
+}
+
+CallSignature CallBuiltinSignature(mut World w, Ty t, TypeInfo info, string name, string id) {
+    let n = info.Name;
+    let number = w.Types.Basic("int");
+    let nothing = w.Types.Basic("void");
+    let flag = w.Types.Basic("bool");
+    if ((n == "char" || n == "byte") && name == "ToInt") {
+        return CallOperation(id, t, "read", List<Ty>(), number);
+    }
+    if (n == "string" || n == "StringView") {
+        if (name == "ByteAt") { return CallOperation(id, t, "read", [number], w.Types.Basic("byte")); }
+        if (name == "CharAtByte") { return CallOperation(id, t, "read", [number], w.Types.Basic("char")); }
+        if (n == "string") {
+            if (name == "RuneCount") { return CallOperation(id, t, "read", List<Ty>(), number); }
+            if (name == "IsBoundary") { return CallOperation(id, t, "read", [number], flag); }
+            if (name == "ViewBytes") {
+                return CallOperation(id, t, "read", [number, number], w.Types.Basic("StringView"));
+            }
+            if (name == "SliceBytes") { return CallOperation(id, t, "read", [number, number], t); }
+        } else {
+            let text = w.Types.Basic("string");
+            if (name == "Equals") { return CallOperation(id, t, "read", [text], flag); }
+            if (name == "ToOwned") { return CallOperation(id, t, "read", List<Ty>(), text); }
+        }
+    }
+    if (n == "StringBuilder") {
+        if (name == "Append") { return CallOperation(id, t, "mut", [w.Types.Basic("string")], nothing); }
+        if (name == "AppendChar") { return CallOperation(id, t, "mut", [w.Types.Basic("char")], nothing); }
+    }
+    if (CallBuilder(n)) {
+        if (name == "Reserve") { return CallOperation(id, t, "mut", [number], nothing); }
+        if (name == "Clear") { return CallOperation(id, t, "mut", List<Ty>(), nothing); }
+    }
+    if (CallList(n) && info.Args.Count == 1) {
+        let item = info.Args[0];
+        if (name == "Get") { return CallOperation(id, t, "read", [number], item); }
+        if (name == "TryGet") {
+            return CallOperation(id, t, "read", [number], w.Types.Make("Option", -1, [item]));
+        }
+        if (name == "IsValidIndex") { return CallOperation(id, t, "read", [number], flag); }
+        if (name == "IsValidRange") { return CallOperation(id, t, "read", [number, number], flag); }
+        if (n == "ListBuilder") {
+            if (name == "Add") { return CallOperation(id, t, "mut", [item], nothing); }
+            if (name == "Set") { return CallOperation(id, t, "mut", [number, item], nothing); }
+            if (name == "RemoveLast") { return CallOperation(id, t, "mut", List<Ty>(), item); }
+            if (name == "ToList") {
+                return CallOperation(id, t, "read", List<Ty>(), w.Types.Make("List", -1, [item]));
+            }
+        } else {
+            if (name == "View") {
+                return CallOperation(id, t, "read", [number, number], w.Types.Make("ListView", -1, [item]));
+            }
+            if (n == "List" && name == "Slice") { return CallOperation(id, t, "read", [number, number], t); }
+            if (n == "ListView" && name == "ToOwned") {
+                return CallOperation(id, t, "read", List<Ty>(), w.Types.Make("List", -1, [item]));
+            }
+        }
+    }
+    if (CallSet(n) && info.Args.Count == 1) {
+        let item = info.Args[0];
+        if (name == "Contains") { return CallOperation(id, t, "read", [item], flag); }
+        if (name == "ContainsView" && w.Types.Get(item).Name == "string") {
+            return CallOperation(id, t, "read", [w.Types.Basic("StringView")], flag);
+        }
+        if (n == "SetBuilder") {
+            if (name == "Add" || name == "Remove") { return CallOperation(id, t, "mut", [item], flag); }
+            if (name == "ToSet") {
+                return CallOperation(id, t, "read", List<Ty>(), w.Types.Make("Set", -1, info.Args));
+            }
+        }
+    }
+    if (CallMap(n) && info.Args.Count == 2) {
+        let key = info.Args[0];
+        let value = info.Args[1];
+        let text = w.Types.Get(key).Name == "string";
+        if (name == "ContainsKey") { return CallOperation(id, t, "read", [key], flag); }
+        if (name == "Get") { return CallOperation(id, t, "read", [key], value); }
+        if (text && name == "ContainsView") {
+            return CallOperation(id, t, "read", [w.Types.Basic("StringView")], flag);
+        }
+        if (name == "TryGet" || (text && name == "TryGetView")) {
+            var input = key;
+            if (name == "TryGetView") { input = w.Types.Basic("StringView"); }
+            return CallOperation(id, t, "read", [input], w.Types.Make("Option", -1, [value]));
+        }
+        if (n == "DictionaryBuilder") {
+            if (name == "Add") { return CallOperation(id, t, "mut", [key, value], nothing); }
+            if (name == "TryAdd") { return CallOperation(id, t, "mut", [key, value], flag); }
+            if (name == "Insert" || (text && name == "InsertView")) {
+                var input = key;
+                if (name == "InsertView") { input = w.Types.Basic("StringView"); }
+                return CallOperation(id, t, "mut", [input, value], w.Types.Make("InsertResult", -1, [value]));
+            }
+            if (name == "Upsert") {
+                return CallOperation(id, t, "mut", [key, value], w.Types.Make("Option", -1, [value]));
+            }
+            if (name == "Remove") {
+                return CallOperation(id, t, "mut", [key], w.Types.Make("Option", -1, [value]));
+            }
+            if (name == "ToDictionary") {
+                return CallOperation(id, t, "read", List<Ty>(), w.Types.Make("Dictionary", -1, info.Args));
+            }
+        }
+    }
+    return CallEmpty(-1) with { Receiver = t };
+}

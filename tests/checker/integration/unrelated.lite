@@ -1,0 +1,9 @@
+type Cell<T> {
+    T Value;
+    T Read() { return this.Value; }
+}
+int Bad() { return true; }
+int Main() {
+    let c = Cell<byte>(b'Q');
+    return c.Read();
+}

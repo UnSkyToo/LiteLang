@@ -1,0 +1,12 @@
+interface Rank<T> { T Get(); }
+type High : Rank<int> { pub int Get() { return 22; } }
+type Low : Rank<int> { pub int Get() { return 20; } }
+type Store<T> {
+    T Value;
+    T Read<R>(R source) where R : Rank<T> { return source.Get(); }
+}
+int Main() {
+    let store = Store<int>(0);
+    if (store.Read<Low>(Low()) != 20) { return 1; }
+    return store.Read(Low()) + store.Read(High());
+}

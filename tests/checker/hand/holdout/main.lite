@@ -1,0 +1,12 @@
+// 运行次序与字节位置
+type Choose<T> {
+    T Seed;
+    U Apply<U>(U other, borrow fn(T, U) -> U pick) {
+        return pick(this.Seed, other);
+    }
+}
+int Main() {
+    let c = Choose<byte>(b'(');
+    let delta = 1;
+    return c.Apply(1, [delta] (a, b) => a + b + delta);
+}

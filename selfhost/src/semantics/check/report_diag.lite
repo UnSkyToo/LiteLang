@@ -1,0 +1,637 @@
+import syntax.ast;
+
+// Issue stores a local witness. Project the root and its evidence in the
+// original syntax, without re-running evaluation or mutating the type pool.
+type ReportDiagnostic { Site At; string Code; string Reason; List<Site> Related; }
+key type ReportTarget { Site At; string Name; }
+key type ReportCaptureKey { Site Closure; int Def; }
+type ReportBatch { List<ReportDiagnostic> Details; Dictionary<int, string> Targets; }
+
+unique mutable type ReportEvidence {
+    mut SetBuilder<Site> Wanted;
+    mut DictionaryBuilder<Site, ast.Node> Nodes;
+    mut DictionaryBuilder<Site, Site> Expected;
+    mut DictionaryBuilder<Site, Site> Closures;
+    mut DictionaryBuilder<Site, Site> Reservations;
+    mut DictionaryBuilder<Site, Site> Loops;
+    mut DictionaryBuilder<Site, Site> Transfers;
+    mut DictionaryBuilder<Site, Site> Fields;
+    mut DictionaryBuilder<Site, Site> Containers;
+    mut DictionaryBuilder<Site, Access> Operations;
+    mut DictionaryBuilder<ReportCaptureKey, Capture> Captured;
+    mut DictionaryBuilder<ReportTarget, List<Site>> Dependencies;
+}
+
+void ReportExpect(World w, mut ReportEvidence evidence, int file, ast.Node node) {
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, node);
+    if (node.Kind == "Bind") {
+        let annotation = Part(tree, node, "annotation");
+        if (annotation.Kind == "Invalid") { return; }
+        let value = At(file, Part(tree, node, "value"));
+        if (evidence.Wanted.Contains(value)) { evidence.Expected.Upsert(value, At(file, annotation)); }
+        return;
+    }
+    if (let call = w.Calls.TryGet(at)) {
+        let d = w.Get(call.Def);
+        let decl = w.Location(call.Def);
+        if (decl.File < 0 || d.Inputs.Count == 0) { return; }
+        var i = 0;
+        foreach (let edge in node.Children) {
+            if (edge.Role != "arg") { continue; }
+            if (i >= d.Inputs.Count) { break; }
+            let param = d.Inputs[i].Def;
+            i += 1;
+            let value = At(file, Part(tree, Child(tree, edge.Child), "value"));
+            if (param < 0 || !evidence.Wanted.Contains(value)) { continue; }
+            let ty = Part(w.Project.Files[decl.File].Tree, w.Get(param).Node, "type");
+            if (ty.Kind != "Invalid") { evidence.Expected.Upsert(value, At(decl.File, ty)); }
+        }
+    }
+}
+
+type ReportFrame { ast.Node Node; Site Closure; }
+
+void ReportNode(World w, mut ReportEvidence evidence, int file, ast.Node node, Site outer,
+                mut ListBuilder<ReportFrame> stack) {
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, node);
+    var closure = outer;
+    if (node.Kind == "Lambda") { closure = at; }
+    if (evidence.Wanted.Contains(at)) {
+        evidence.Nodes.Upsert(at, node);
+        if (closure.File >= 0) { evidence.Closures.Upsert(at, closure); }
+    }
+    if (node.Kind == "Call" || node.Kind == "Shared" || node.Kind == "Bind") {
+        ReportExpect(w, mut evidence, file, node);
+        if (node.Kind == "Call") {
+            let target = Part(tree, node, "target");
+            if (target.Kind == "Member" || target.Kind == "OptionalMember") {
+                let receiver = At(file, Part(tree, target, "target"));
+                if (evidence.Wanted.Contains(receiver)) {
+                    if (let call = w.Calls.TryGet(at)) {
+                        if (call.Mode == "mut") { evidence.Reservations.Upsert(receiver, at); }
+                    }
+                }
+            }
+        }
+    } else if (node.Kind == "Foreach" || node.Kind == "While") {
+        if (evidence.Wanted.Contains(at)) {
+            var role = "source";
+            if (node.Kind == "While") { role = "condition"; }
+            let cause = Part(tree, node, role);
+            if (cause.Kind != "Invalid") { evidence.Loops.Upsert(at, At(file, cause)); }
+        }
+    } else if (node.Kind == "Field" || node.Kind == "Variant") {
+        var role = "type";
+        if (node.Kind == "Variant") { role = "payload"; }
+        let ty = Part(tree, node, role);
+        if (ty.Kind != "Invalid" && evidence.Wanted.Contains(At(file, ty))) {
+            let name = Part(tree, node, "name");
+            if (name.Kind != "Invalid") { evidence.Fields.Upsert(At(file, ty), At(file, name)); }
+        }
+    }
+    foreach (let edge in node.Children) {
+        let child = Child(tree, edge.Child);
+        if (edge.Role == "arg" && node.Kind == "Type" && evidence.Wanted.Contains(At(file, child))) {
+            evidence.Containers.Upsert(At(file, child), at);
+        }
+        stack.Add(ReportFrame(child, closure));
+    }
+}
+
+// Iterative even for long chains of operators. Keep only nodes at the
+// diagnostic sites and index the implicit relationships once per file.
+void ReportWalk(World w, mut ReportEvidence evidence, int file) {
+    let tree = w.Project.Files[file].Tree;
+    var stack = ListBuilder<ReportFrame>();
+    stack.Add(ReportFrame(Child(tree, tree.Root), Absent()));
+    while (stack.Count > 0) {
+        let frame = stack.RemoveLast();
+        ReportNode(w, mut evidence, file, frame.Node, frame.Closure, mut stack);
+    }
+}
+
+// A callback's address explains how a concrete implementation reached an
+// indirect edge. It must belong to this path, not just match its signature.
+void ReportCallbackPath(World w, Effect effect, mut ListBuilder<Site> links) {
+    var sites = SetBuilder<Site>();
+    foreach (let at in effect.Path) { sites.Add(at); }
+    let target = w.Instances[effect.Instance].Target;
+    var callbacks = SetBuilder<int>();
+    var callers = SetBuilder<int>();
+    callers.Add(effect.Instance);
+    foreach (let edge in w.Edges) {
+        if (edge.Callee < 0 || !sites.Contains(edge.At) || w.Instances[edge.Caller].Target != target) { continue; }
+        callers.Add(edge.Callee);
+        if (edge.Kind == "indirect") { callbacks.Add(edge.Callee); }
+    }
+    if (callbacks.Count == 0) { return; }
+    foreach (let edge in w.Edges) {
+        if (edge.Kind == "address" && callbacks.Contains(edge.Callee) &&
+            callers.Contains(edge.Caller) && sites.Add(edge.At)) { links.Add(edge.At); }
+    }
+}
+
+void ReportGcEvidence(World w, mut ReportEvidence evidence) {
+    foreach (let effect in w.Effects) {
+        if (effect.Path.Count == 0) { continue; }
+        let last = effect.Path[effect.Path.Count - 1];
+        if (!evidence.Wanted.Contains(last)) { continue; }
+        let item = w.Instances[effect.Instance];
+        let body = w.Bodies[item.Body];
+        let decl = w.Location(body.Def);
+        if (decl.File < 0) { continue; }
+        let module = w.Project.Files[decl.File].Module;
+        var root = false;
+        var i = 0;
+        foreach (let entry in w.Project.Entries) {
+            if (module == entry && ReportTargets(w)[i] == item.Target) { root = true; }
+            i += 1;
+        }
+        if (!root || (!w.Library && w.Name(body.Def) != "Main")) { continue; }
+        var links = ListBuilder<Site>();
+        links.Add(decl);
+        i = 0;
+        while (i + 1 < effect.Path.Count) {
+            links.Add(effect.Path[i]);
+            i += 1;
+        }
+        ReportCallbackPath(w, effect, mut links);
+        evidence.Dependencies.TryAdd(ReportTarget(last, item.Target), List<Site>.From(move links));
+    }
+    foreach (let edge in w.Edges) {
+        if (edge.Callee >= 0 || !evidence.Wanted.Contains(edge.At)) { continue; }
+        let caller = w.Instances[edge.Caller];
+        let body = w.Bodies[caller.Body];
+        var origin = body.At;
+        if (body.Def >= 0) { origin = w.Location(body.Def); }
+        evidence.Dependencies.TryAdd(ReportTarget(edge.At, caller.Target), [origin, edge.At]);
+    }
+}
+
+ReportEvidence ReportCollect(World w) {
+    var evidence = ReportEvidence(SetBuilder<Site>(), DictionaryBuilder<Site, ast.Node>(),
+        DictionaryBuilder<Site, Site>(), DictionaryBuilder<Site, Site>(), DictionaryBuilder<Site, Site>(),
+        DictionaryBuilder<Site, Site>(), DictionaryBuilder<Site, Site>(), DictionaryBuilder<Site, Site>(),
+        DictionaryBuilder<Site, Site>(), DictionaryBuilder<Site, Access>(),
+        DictionaryBuilder<ReportCaptureKey, Capture>(), DictionaryBuilder<ReportTarget, List<Site>>());
+    var files = SetBuilder<int>();
+    var gc = false;
+    var flow = false;
+    foreach (let issue in w.Errors) {
+        evidence.Wanted.Add(issue.At);
+        files.Add(issue.At.File);
+        if (issue.Related.File >= 0) {
+            evidence.Wanted.Add(issue.Related);
+            files.Add(issue.Related.File);
+        }
+        if (issue.Code == "E0501" || issue.Reason == "unknown_target") { gc = true; }
+        if (issue.Code == "E0205" || issue.Code == "E0203" ||
+            issue.Code == "E0202" || issue.Code == "E1702") { flow = true; }
+    }
+    if (flow) {
+        foreach (let capture in w.Captures) {
+            let scope = w.Bodies[capture.Body].At;
+            evidence.Captured.TryAdd(ReportCaptureKey(scope, capture.Def), capture);
+        }
+        foreach (let item in w.Accesses) {
+            if (!evidence.Wanted.Contains(item.At) || item.Action == "activate" ||
+                item.Action == "cancel" || item.Action == "release") { continue; }
+            evidence.Operations.Upsert(item.At, item);
+            if (item.Related.File >= 0) {
+                evidence.Transfers.TryAdd(item.At, item.Related);
+                evidence.Wanted.Add(item.Related);
+            }
+        }
+    }
+    if (gc) { ReportGcEvidence(w, mut evidence); }
+    foreach (let file in files) { ReportWalk(w, mut evidence, file); }
+    return move evidence;
+}
+
+List<Site> ReportLink(Site at) {
+    if (at.File < 0) { return List<Site>(); }
+    return [at];
+}
+
+ReportDiagnostic ReportSource(World w, Issue issue) {
+    let at = issue.At;
+    let tree = w.Project.Files[at.File].Tree;
+    var code = issue.Code;
+    var reason = issue.Reason;
+    var related = ReportLink(issue.Related);
+    if (code == "E0000") { reason = "invalid_utf8"; }
+    if (code == "E0001") { reason = "unexpected_character"; }
+    if (code == "E0002") { reason = "unterminated_string"; }
+    if (code == "E0003") { reason = "invalid_interpolation"; }
+    if (code == "E0004") { reason = "invalid_escape"; }
+    if (code == "E0005") { reason = "unexpected_token"; }
+    if (code == "E0006") { reason = "nesting_limit"; }
+    if (code == "E0007") { reason = "integer_range"; }
+    if (code == "E0103") { reason = "unresolved_name"; }
+    if (code == "E0101") {
+        reason = "duplicate_declaration";
+        let id = w.Lookup(at);
+        if (w.Kind(id) == "type_parameter") {
+            let owner = w.Get(id).Owner;
+            let enclosing = w.Get(owner).Owner;
+            foreach (let prior in w.Get(enclosing).Params) {
+                if (w.Name(prior) == w.Name(id)) {
+                    return ReportDiagnostic(at, "E1001", "invalid_type_argument", [w.Location(prior)]);
+                }
+            }
+        }
+    }
+    if (code == "E0601") { reason = "missing_module"; }
+    if (code == "E0602") { reason = "duplicate_import"; }
+    if (code == "E0603") { reason = "import_cycle"; }
+    if (code == "E0604") {
+        let def = w.Lookup(at);
+        if (def >= 0) { reason = "private_declaration"; related = [w.Location(def)]; }
+        else { reason = "unresolved_name"; }
+    }
+    if (code == "E1401") { reason = "shadowed_binding"; }
+    foreach (let detail in tree.Diagnostics) {
+        if (detail.Code != code || detail.Location.Start != at.Start || detail.Location.End != at.End) { continue; }
+        if (detail.Recovery == "insert_missing_token") {
+            reason = "missing_token";
+            related = [Site(at.File, detail.Detail.Start, detail.Detail.End)];
+        }
+    }
+    foreach (let link in tree.Links) {
+        if (link.Primary.Start == at.Start && link.Primary.End == at.End) {
+            related = [..related, Site(at.File, link.Related.Start, link.Related.End)];
+        }
+    }
+    return ReportDiagnostic(at, code, reason, related);
+}
+
+string ReportReason(string code, string reason) {
+    if (code == "E0102" && reason == "missing_entry") { return "invalid_entry_point"; }
+    if (code == "E0201") { return "write_permission"; }
+    if (code == "E0202" && reason == "readonly_access") { return "readonly_path"; }
+    if (code == "E0203") { return "invalid_move"; }
+    if (code == "E0205") {
+        if (reason == "moved_on_backedge" || reason == "use_after_move_on_back_edge") {
+            return "use_after_move_on_back_edge";
+        }
+        return "use_after_move";
+    }
+    if (code == "E0107" && reason == "missing_return") { return "invalid_return"; }
+    if (code == "E0604") { return "private_declaration"; }
+    if (code == "E0704") { return "invalid_yield"; }
+    if (code == "E1001") { return "invalid_type_argument"; }
+    if (code == "E1002") {
+        if (reason == "conflicting_type_arguments") { return "inference_conflict"; }
+        if (reason == "missing_type_argument") { return "missing_inference"; }
+    }
+    if (code == "E1003") { return "type_expansion_limit"; }
+    if (code == "E1101" && reason == "option_context_required") { return "optional_type"; }
+    if (code == "E1301") { return "invalid_list_operation"; }
+    if (code == "E1303") { return "loop_target"; }
+    if (code == "E1501") { return "missing_capability"; }
+    if (code == "E1502" && reason == "method_contract") { return "interface_method_mismatch"; }
+    if (code == "E1502" && reason == "duplicate_interface") { return "duplicate_constraint"; }
+    if (code == "E1701") { return "function_signature"; }
+    if (code == "E1702" && reason == "capture_not_writable") { return "invalid_capture_mode"; }
+    if (code == "E1703" && reason != "capturing_lambda_escape") { return "callback_escape"; }
+    return reason;
+}
+
+// A well-formed capture lends storage to the callback. An attempted
+// operation on that loan is a different failure from a bad capture list.
+ReportDiagnostic ReportCaptureFailure(World w, ReportEvidence evidence, Issue issue, string reason) {
+    let at = issue.At;
+    var related = ReportLink(issue.Related);
+    if (let closure = evidence.Closures.TryGet(at)) {
+        if (reason == "missing_capture" || reason == "invalid_capture_mode") {
+            related = [..related, closure];
+        } else if (issue.Code != "E1702" && issue.Related.File >= 0) {
+            let def = w.Lookup(issue.Related);
+            if (let capture = evidence.Captured.TryGet(ReportCaptureKey(closure, def))) {
+                let origin = w.Location(def);
+                related = [origin, capture.At];
+            }
+        }
+    }
+    return ReportDiagnostic(at, issue.Code, reason, related);
+}
+
+// Function compatibility includes the error channel, argument modes and
+// environment lifetime. Retain both ends of a rejected reborrow in order.
+ReportDiagnostic ReportFunctionFailure(World w, ReportEvidence evidence, Issue issue) {
+    var links = ReportLink(issue.Related);
+    if (issue.Code == "E1703" && links.Count == 0) {
+        let source = w.Location(w.Lookup(issue.At));
+        if (source.File >= 0) { links = [source]; }
+    }
+    if (let ty = evidence.Expected.TryGet(issue.At)) {
+        if (issue.Related != ty) { links = [..links, ty]; }
+    }
+    return ReportDiagnostic(issue.At, issue.Code, ReportReason(issue.Code, issue.Reason), links);
+}
+
+ReportDiagnostic ReportDetail(World w, ReportEvidence evidence, Issue issue) {
+    if (issue.Reason == "source") { return ReportSource(w, issue); }
+    let at = issue.At;
+    let code = issue.Code;
+    let reason = ReportReason(code, issue.Reason);
+    var related = ReportLink(issue.Related);
+    // Enclosing syntax and the ordinary declaration of a selected target
+    // already have Body, Access and Call rows. A diagnostic link identifies
+    // an independent witness, such as a conflicting use or required type.
+    if (issue.Reason == "missing_return" && issue.Related.File == at.File &&
+        issue.Related.Start >= at.Start && issue.Related.End <= at.End) { related = List<Site>(); }
+    if (issue.Reason == "lambda_parameter_mode") {
+        if (let lambda = evidence.Closures.TryGet(at)) {
+            if (lambda == issue.Related) { related = List<Site>(); }
+        }
+    }
+    if (issue.Reason == "partial_move") {
+        if (let access = evidence.Operations.TryGet(at)) {
+            if (w.Location(access.Def) == issue.Related) { related = List<Site>(); }
+        }
+    }
+    if (code == "E1003" && issue.Reason == "instance_growth") {
+        if (let call = w.Calls.TryGet(at)) {
+            if (w.Location(call.Def) == issue.Related) { related = List<Site>(); }
+        }
+    }
+    if (code == "E1502") { return ReportInterface(w, evidence, issue, reason); }
+    if (code == "E1501" && issue.Reason == "key_required") {
+        let param = w.Lookup(issue.Related);
+        if (w.Kind(param) == "type_parameter") {
+            foreach (let req in w.Get(w.Get(param).Owner).Bounds) {
+                if (req.Param == param && w.Types.Get(req.Bound).Name == "Equatable") {
+                    related = [req.At];
+                }
+            }
+        }
+    }
+    if (code == "E1001" && issue.Reason == "invalid_type_argument") {
+        if (let container = evidence.Containers.TryGet(at)) {
+            if (let child = evidence.Nodes.TryGet(at)) {
+                if (child.Data == "Shared") { return ReportDiagnostic(container, code, reason, related); }
+            }
+        }
+    }
+    if ((code == "E1703" && issue.Reason == "borrowed_callback_escape") ||
+        (code == "E1701" && issue.Reason == "function_signature")) {
+        return ReportFunctionFailure(w, evidence, issue);
+    }
+    if (code == "E0104") {
+        if (let expr = w.Expressions.TryGet(at)) {
+            if (expr.Role == "argument" && (issue.Reason == "argument_type_mismatch" ||
+                issue.Reason == "exact_argument_type")) {
+                if (let ty = evidence.Expected.TryGet(at)) { related = [ty]; }
+                return ReportDiagnostic(at, "E0104", "argument_type_mismatch", related);
+            }
+            if (expr.Role == "initializer" && issue.Reason == "type_mismatch") {
+                if (let ty = evidence.Expected.TryGet(at)) { related = [ty]; }
+                return ReportDiagnostic(at, code, "initializer_type_mismatch", related);
+            }
+        }
+    }
+    if (code == "E0105" && reason == "recursive_layout") {
+        if (let field = evidence.Fields.TryGet(at)) { related = [field]; }
+    }
+    if (code == "E1702" || code == "E0203" || code == "E0202") {
+        if (issue.Reason != "partial_move") { return ReportCaptureFailure(w, evidence, issue, reason); }
+    }
+    if (code == "E0204") {
+        if (let end = evidence.Reservations.TryGet(issue.Related)) { related = [..related, end]; }
+    }
+    if (code == "E0205") {
+        if (let loop = evidence.Transfers.TryGet(at)) {
+            if (let source = evidence.Loops.TryGet(loop)) { related = [..related, source]; }
+        }
+    }
+    if (code == "E0501") {
+        if (let call = w.Calls.TryGet(at)) {
+            let root = w.Location(w.Bodies[call.Body].Def);
+            if (root.File >= 0) { related = [root, at]; }
+        }
+        return ReportDiagnostic(at, code, "gc_dependency", related);
+    }
+    return ReportDiagnostic(at, code, reason, related);
+}
+
+List<ReportDiagnostic> ReportDiagnose(World w) { return ReportAnalyzeIssues(w).Details; }
+
+// The same module may be the entry of one target and a dependency of
+// another. A Main here is legal only in the former role. The resolver's
+// file memberships and the selected entries determine both directions.
+void ReportEntryIssue(World w, Issue issue, mut ListBuilder<ReportDiagnostic> result,
+                      mut DictionaryBuilder<int, string> targets) {
+    let file = w.Project.Files[issue.At.File];
+    let dependency = issue.Reason == "dependency_entry";
+    var index = 0;
+    foreach (let target in w.Project.Targets) {
+        let entry = w.Project.Entries[index];
+        index += 1;
+        if (dependency == (file.Module == entry)) { continue; }
+        if (dependency) {
+            var selected = false;
+            foreach (let name in file.Targets) { if (name == target) { selected = true; } }
+            if (!selected) { continue; }
+        }
+        var witness = issue.Related;
+        if (dependency) {
+            var i = 0;
+            while (i < w.Project.Files.Count) {
+                if (w.Project.Files[i].Module == entry) { witness = Site(i, 0, 0); break; }
+                i += 1;
+            }
+        }
+        targets.Add(result.Count, target);
+        result.Add(ReportDiagnostic(issue.At, issue.Code, ReportReason(issue.Code, issue.Reason), ReportLink(witness)));
+    }
+}
+
+ReportBatch ReportAnalyzeIssues(World w) {
+    if (w.Errors.Count == 0) { return ReportBatch(List<ReportDiagnostic>(), Dictionary<int, string>()); }
+    let evidence = ReportCollect(w);
+    var result = ListBuilder<ReportDiagnostic>();
+    var targets = DictionaryBuilder<int, string>();
+    foreach (let issue in w.Errors) {
+        // A shared definition can be reachable from just one selected
+        // entry, or have a different GC path from each. Never transfer
+        // evidence from the first failing target to another one.
+        let before = result.Count;
+        if (issue.Code == "E0102" && w.Project.Targets.Count > 1) {
+            ReportEntryIssue(w, issue, mut result, mut targets);
+        } else if (issue.Code == "E0501" || issue.Reason == "unknown_target") {
+            foreach (let name in ReportTargets(w)) {
+                if (let path = evidence.Dependencies.TryGet(ReportTarget(issue.At, name))) {
+                    if (w.Project.Targets.Count > 1) { targets.Add(result.Count, name); }
+                    var reason = issue.Reason;
+                    if (issue.Code == "E0501") { reason = "gc_dependency"; }
+                    result.Add(ReportDiagnostic(issue.At, issue.Code, reason, path));
+                }
+            }
+        }
+        if (result.Count == before) { result.Add(ReportDetail(w, evidence, issue)); }
+    }
+    return ReportBatch(List<ReportDiagnostic>.From(move result), Dictionary<int, string>.From(move targets));
+}
+
+// Match constraint witnesses by declaration identity. The owner and method
+// substitutions have separate parameter lists, even at the same call site.
+Site ReportImplementation(World w, int owner, int contract) {
+    let file = w.Location(owner).File;
+    if (file < 0 || contract < 0) { return Absent(); }
+    let tree = w.Project.Files[file].Tree;
+    foreach (let edge in w.Get(owner).Node.Children) {
+        if (edge.Role == "implements") {
+            let node = Child(tree, edge.Child);
+            if (w.Lookup(DeclToken(file, tree, node)) == contract) { return At(file, node); }
+        }
+    }
+    return Absent();
+}
+
+Site ReportSubstitution(World w, ast.Node node, Invocation call, int pos, int param) {
+    let file = call.At.File;
+    let tree = w.Project.Files[file].Tree;
+    let target = CallLeaf(tree, Part(tree, node, "target"));
+    var index = 0;
+    foreach (let edge in target.Children) {
+        if (edge.Role == "arg" || edge.Role == "type_arg") {
+            if (index == pos) { return At(file, Child(tree, edge.Child)); }
+            index += 1;
+        }
+    }
+    let inputs = w.Get(call.Def).Inputs;
+    index = 0;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arg") { continue; }
+        if (index >= inputs.Count) { break; }
+        if (w.Types.Get(inputs[index].Type).Def == param) {
+            return At(file, Part(tree, Child(tree, edge.Child), "value"));
+        }
+        index += 1;
+    }
+    return Absent();
+}
+
+// A failed proof can mean that the receiver names the right interface
+// with different arguments, or that its implementation is invalid. Only
+// report the former when the existing pool proves a different substitution.
+Ty ReportSpecialization(World w, Ty t, List<int> params, List<Ty> values) {
+    if (!Known(t) || params.Count == 0) { return t; }
+    let info = w.Types.Get(t);
+    let pos = CallPosition(params, info.Def);
+    if (pos >= 0) { return values.TryGet(pos) ?? Unknown(); }
+    if (info.Args.Count == 0) { return t; }
+    var args = ListBuilder<Ty>();
+    foreach (let arg in info.Args) {
+        let item = ReportSpecialization(w, arg, params, values);
+        if (Known(arg) && !Known(item)) { return Unknown(); }
+        args.Add(item);
+    }
+    return w.Types.Find(info with { Args = List<Ty>.From(move args) });
+}
+
+bool ReportMismatch(World w, Invocation call, Requirement req, Ty actual) {
+    let d = w.Get(call.Def);
+    let required = ReportSpecialization(w, req.Bound, [..w.Get(d.Owner).Params, ..d.Params],
+                                        [..call.OwnerArgs, ..call.Args]);
+    if (!Known(required)) { return false; }
+    let contract = w.Types.Get(required);
+    if (contract.Args.Count == 0) { return false; }
+    let info = w.Types.Get(actual);
+    let owner = w.Get(info.Def);
+    foreach (let bound in owner.Implements) {
+        if (w.Types.Get(bound).Def != contract.Def) { continue; }
+        let candidate = ReportSpecialization(w, bound, owner.Params, info.Args);
+        if (Known(candidate) && candidate != required) { return true; }
+    }
+    return false;
+}
+
+ReportDiagnostic ReportConstraint(World w, ReportEvidence evidence, Issue issue, Invocation call) {
+    let d = w.Get(call.Def);
+    foreach (let req in d.Bounds) {
+        if (req.At != issue.Related) { continue; }
+        let pos = CallPosition(d.Params, req.Param);
+        if (!call.Args.IsValidIndex(pos)) { break; }
+        let contract = w.Types.Get(req.Bound).Def;
+        let owner = w.Types.Get(call.Args[pos]).Def;
+        let node = evidence.Nodes.TryGet(call.At) ?? Missing();
+        let source = ReportSubstitution(w, node, call, pos, req.Param);
+        let impl = ReportImplementation(w, owner, contract);
+        var reason = "unsatisfied_interface";
+        var primary = call.At;
+        var links = ReportLink(w.Location(contract));
+        if (impl.File >= 0) {
+            if (ReportMismatch(w, call, req, call.Args[pos])) { reason = "interface_argument_mismatch"; }
+            links = [..links, impl];
+        } else if (owner >= 0) {
+            if (w.Kind(owner) == "type_parameter") {
+                // A forwarded parameter may already prove a different
+                // capability. Point to those actual bounds before the
+                // parameter and the requirement at the called declaration.
+                let generic = w.Get(w.Get(owner).Owner);
+                foreach (let available in generic.Bounds) {
+                    if (available.Param == owner) { links = [..links, available.At]; }
+                }
+            }
+            links = [..links, w.Location(owner)];
+        }
+        links = [..links, req.At];
+        if (source.File >= 0) {
+            if (w.Kind(owner) == "type_parameter") { links = [..links, source]; }
+            else { primary = source; }
+        }
+        links = [..links, w.Location(call.Def)];
+        return ReportDiagnostic(primary, issue.Code, reason, links);
+    }
+    return ReportDiagnostic(issue.At, issue.Code, "unsatisfied_interface", ReportLink(issue.Related));
+}
+
+Site ReportTypeToken(World w, ReportEvidence evidence, Site at) {
+    if (let node = evidence.Nodes.TryGet(at)) {
+        let token = DeclToken(at.File, w.Project.Files[at.File].Tree, node);
+        if (token.File >= 0) { return token; }
+    }
+    return at;
+}
+
+ReportDiagnostic ReportInterface(World w, ReportEvidence evidence, Issue issue, string reason) {
+    let at = issue.At;
+    let prior = issue.Related;
+    var links = ReportLink(prior);
+    if (reason == "unsatisfied_constraint") {
+        if (let call = w.Calls.TryGet(at)) { return ReportConstraint(w, evidence, issue, call); }
+        return ReportDiagnostic(at, issue.Code, "unsatisfied_interface", links);
+    }
+    if (reason == "duplicate_constraint" && prior.File >= 0) {
+        return ReportDiagnostic(ReportTypeToken(w, evidence, at), issue.Code, reason,
+                                [ReportTypeToken(w, evidence, prior)]);
+    }
+    if (reason == "interface_method_mismatch") {
+        let owner = w.Get(w.Lookup(at)).Owner;
+        let contract = w.Get(w.Lookup(prior)).Owner;
+        let impl = ReportImplementation(w, owner, contract);
+        if (impl.File >= 0) { links = [prior, w.Location(contract), w.Location(owner), impl]; }
+    }
+    if (reason == "conflicting_contracts") {
+        // The two signatures conflict at the second interface name. Its
+        // qualifier and argument list do not name the offending contract.
+        let token = ReportTypeToken(w, evidence, at);
+        let other = w.Lookup(token);
+        let name = w.Name(w.Lookup(prior));
+        let member = w.Member(other, name);
+        if (w.Kind(other) == "interface" && w.Kind(member) == "method") {
+            return ReportDiagnostic(token, issue.Code, reason, [..links, w.Location(member)]);
+        }
+        if (let binding = w.Bindings.TryGet(at)) {
+            foreach (let id in binding.Contracts) {
+                let site = w.Location(id);
+                if (site != prior) { links = [..links, site]; }
+            }
+        }
+    }
+    return ReportDiagnostic(at, issue.Code, reason, links);
+}

@@ -1,0 +1,57 @@
+v1   Child order is normative. Repeated members, declarations and fields follow source order.
+Kinds below are followed by roles. Parent roles use role:Kind where helpful. Braces denote properties on the node itself, never extra children.
+File(root) import:(Import|ErrorDecl)* decl*
+Import {text=path}                         includes import keyword and semicolon
+TypeDecl {flags} name:Name type_param:Name* member*   members Field,Constructor,Function
+EnumDecl {flags} name:Name type_param:Name* variant:Variant*
+Variant name:Name payload:Type?
+Field {flags} type:Type name:Name
+Constructor {flags=pub}
+Function {flags} return:Type name:Name type_param:Name* param:(Parameter|ErrorType)* throws:Type? body:Block?
+Parameter {mode} type:Type name:Name
+Type {text=path} arg:Type*
+OptionalType inner:Type
+Block stmt*
+Bind {op=let|var} name:Name value
+Destructure type:Type field:FieldBind* value
+FieldBind name:Name binding:Name
+Assign {op} target value
+ExprStmt value
+Return value?
+Throw value
+Yield value
+If binding:Name? condition then:Block else:(Block|If)?
+While condition body:Block
+Foreach binding:Name source body:Block
+Break
+Continue
+MatchStmt subject arm:Arm*
+MatchExpr subject arm:Arm*
+Arm pattern:Pattern binding:Name? body
+Pattern {text=combined.path.Variant} arg:Type*         generic pattern omits angle args from text
+Name {text} arg:Type*                         F<T> spans F through >, simple F spans F
+Integer {text=raw decimal}
+Boolean {value=bool}
+Char {value=number}
+Byte {value=number}
+String {value=decoded}
+Null
+Interpolate part*            raw text segments as String on raw nonempty span without delimiters, holes as normal expr
+Unary {op} operand                      includes move in bindings/assign/return/destructure, op=move
+Binary {op} left right
+Call target arg:Argument*
+Argument {mode} value                  mode=read|move|mut, no Unary for move argument
+Member target name:Name
+OptionalMember target name:Name
+Propagate target mapping:Name?
+Shared type:Type arg:Argument*
+With target field:FieldUpdate*
+FieldUpdate name:Name value
+List item*
+Index target index
+Slice target start? end?
+FromEnd value
+BlockExpr stmt*                       braces included, no extra Block
+ErrorExpr/ErrorStmt/ErrorDecl/ErrorType {code}
+Rules: expressions include grouping parentheses in overall span (Name.text retains identifier spelling); Member uses Name for segment with generic args if present; dotted types and patterns have path text without whitespace. Flag arrays in pub,unique,mutable,mut order, omitted if empty. No other properties. No optional empty children. Arms span pattern start through body end, excluding trailing commas. Pattern span ends before binding parentheses, binding is a separate Name. Statements include final semicolon. No EOF node. File always covers all source bytes.
+E0005 missing expression: primary found token, expected=["expression"],found=raw token or "EOF",recovery="error_node"; ErrorExpr zero width at found.start, leave delimiter. For insertion expected=[symbol], found=raw token or "EOF", recovery="insert_missing_token", inserted={"text":symbol,"start":previous_end,"end":previous_end}. Synchronize expected=["declaration"|"statement"|"type"|...],found=raw token, recovery="synchronize", skipped={"start":start,"end":end}, Error* covers skipped range. Fatal diagnostic: code/start/end/recovery="stop", no other keys. Fatal current declaration discarded, preserve earlier complete declarations and File, except invalid UTF8: no File. Diagnostic cap 100 per file (on 101st stop, truncated=true). E0006 on >64 active nested productions or expression height, preserve File and previous declarations; no EOF. Case-specific extensions only when documented in protocol.md.

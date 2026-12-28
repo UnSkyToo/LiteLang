@@ -81,6 +81,7 @@ struct Batch {
     validation: Option<Check>,
     failed_input: Option<String>,
     snapshot: Option<String>,
+    request: Option<Request>,
     _directory: Option<std::fs::File>,
 }
 
@@ -159,6 +160,7 @@ impl Batch {
             return Err("修复期间的源码输入与工作区快照不一致".into());
         }
         self.snapshot = Some(snapshot.fingerprint);
+        self.request = Some(request);
         Ok(())
     }
 
@@ -210,7 +212,24 @@ impl Batch {
             return Err("复查时模块图发生变化".into());
         }
         self.plan.verify(&before.errors, &after.errors)?;
-        transaction::commit(&mut self.files, &mut |_| Ok(()))
+        // Match the project writer: revalidate the graph and identities at
+        // both transaction boundaries. Final reads hold the edited files
+        // open, so restore only their intentional bytes in the digest.
+        let request = self.request.as_ref().ok_or("缺少修复入口")?;
+        let originals: Overlay = self
+            .files
+            .iter()
+            .filter(|i| i.updated.is_some())
+            .map(|i| (i.name().to_owned(), i.original.clone()))
+            .collect();
+        let empty = Overlay::new();
+        transaction::commit_checked(&mut self.files, &mut |_| Ok(()), |written| {
+            let current = workspace::snapshot(request, if written { &originals } else { &empty })?;
+            if self.snapshot.as_ref() != Some(&current.fingerprint) {
+                return Err("修复期间文件身份或输入发生变化".into());
+            }
+            Ok(())
+        })
     }
 }
 

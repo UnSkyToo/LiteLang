@@ -1,0 +1,8 @@
+mutable type Sum { mut int Value; }
+void Run(borrow fn(mut Sum) -> void f, mut Sum s) { f(mut s); }
+int Main() {
+    var sum = Sum(0);
+    let limit = 42;
+    Run([limit] (mut s) => { s.Value += limit; }, mut sum);
+    return sum.Value;
+}

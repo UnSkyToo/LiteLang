@@ -1,0 +1,268 @@
+import syntax.ast;
+
+bool DeclShared(TypeInfo info) {
+    return info.Def < 0 && (info.Name == "Shared" || info.Name == "Shared?");
+}
+
+bool DeclSharedOnly(World w, int def) {
+    if (w.Kind(def) != "type") { return false; }
+    foreach (let member in w.Get(def).Members) {
+        if (w.Kind(member) == "field" && DeclShared(w.Types.Get(w.Get(member).Type))) { return true; }
+    }
+    return false;
+}
+
+bool DeclView(TypeInfo info) {
+    return info.Def < 0 && (info.Name == "StringView" || info.Name == "ListView");
+}
+
+// Report a non-storable generic argument at the innermost offending
+// argument, not again for every outer list, field and enum payload.
+bool DeclValidArgs(World w, TypeInfo info) {
+    if (DeclShared(info) || info.Mode != "") { return true; }
+    foreach (let arg in info.Args) {
+        if (!Storable(w, arg)) { return false; }
+    }
+    return true;
+}
+
+void DeclPosition(mut World w, Site at, Ty t, string role, string mode) {
+    if (!Known(t)) { return; }
+    let info = w.Types.Get(t);
+    let related = w.Location(info.Def);
+    let d = w.Get(info.Def);
+    let input = role == "param";
+    if (role == "throws") {
+        if (!DeclValidArgs(w, info)) { return; }
+        let kind = w.Kind(info.Def);
+        if (!Storable(w, t) || (kind != "type" && kind != "enum" &&
+            info.Name != "ByteError" && info.Name != "ScalarError")) {
+            w.Error(at, "E0802", "invalid_error_type", related);
+        }
+    } else if (info.Name == "void" && role != "return") {
+        w.Error(at, "E0104", "void_value", related);
+    } else if (d.Borrowed && (!input || mode == "move")) {
+        w.Error(at, "E1503", "borrowed_type_escape", related);
+    } else if (DeclView(info) && (!input || mode != "read")) {
+        w.Error(at, "E0902", "view_escape", related);
+    } else if (info.Mode != "" && mode != "read") {
+        w.Error(at, "E1701", "callback_mode", related);
+    } else if (info.Mode != "" && info.Mode != "plain" && !input) {
+        w.Error(at, "E1703", "callback_escape", related);
+    } else if (DeclShared(info) || DeclSharedOnly(w, info.Def)) {
+        w.Error(at, "E0104", "shared_signature", related);
+    } else if (mode == "move" && !Unique(w, t)) {
+        w.Error(at, "E0203", "move_requires_unique", related);
+    }
+}
+
+void DeclCheckFunction(mut World w, int file, ast.Node node, TypeInfo info, bool visible) {
+    let tree = w.Project.Files[file].Tree;
+    var i = 0;
+    foreach (let edge in node.Children) {
+        let part = Child(tree, edge.Child);
+        var ty = part;
+        var mode = "read";
+        if (edge.Role == "param") {
+            mode = part.Data;
+            ty = Part(tree, part, "type");
+        }
+        if (!info.Args.IsValidIndex(i)) { return; }
+        let arg = info.Args[i];
+        DeclCheckType(mut w, file, ty, arg, visible);
+        DeclPosition(mut w, At(file, ty), arg, edge.Role, mode);
+        i += 1;
+    }
+}
+
+void DeclRequire(mut World w, TypeInfo info, int pos, Site at) {
+    let d = w.Get(info.Def);
+    if (!d.Params.IsValidIndex(pos)) { return; }
+    let actual = info.Args[pos];
+    foreach (let req in d.Bounds) {
+        if (req.Param != d.Params[pos]) { continue; }
+        let bound = w.Types.Sub(req.Bound, d.Params, info.Args);
+        if (!Known(bound)) {
+            w.Error(at, "E1003", "constraint_limit", req.At);
+        } else if (!Satisfies(mut w, actual, bound)) {
+            var code = "E1502";
+            if (w.Types.Get(bound).Def < 0) { code = "E1501"; }
+            w.Error(at, code, "unsatisfied_constraint", req.At);
+        }
+    }
+}
+
+void DeclCheckArg(mut World w, TypeInfo info, int pos, Site at) {
+    let arg = info.Args[pos];
+    let inner = w.Types.Get(arg);
+    let d = w.Get(inner.Def);
+    let related = w.Location(inner.Def);
+    if (DeclShared(info)) {
+        if (w.Kind(inner.Def) != "type" || !d.Mutable || d.Unique) {
+            w.Error(at, "E0104", "shared_target", related);
+        }
+        return;
+    }
+    if (!Storable(w, arg)) {
+        if (!DeclValidArgs(w, inner)) { return; }
+        if (d.Borrowed) { w.Error(at, "E1503", "borrowed_type_escape", related); }
+        else if (inner.Mode != "") { w.Error(at, "E1703", "callback_storage", related); }
+        else { w.Error(at, "E1001", "invalid_type_argument", related); }
+        return;
+    }
+    if (info.Def >= 0) {
+        DeclRequire(mut w, info, pos, at);
+    } else if (pos == 0 && (info.Name == "Set" || info.Name == "SetBuilder" ||
+               info.Name == "Dictionary" || info.Name == "DictionaryBuilder")) {
+        if (!DeclCapability(mut w, arg, true)) { w.Error(at, "E1501", "key_required", related); }
+    }
+}
+
+// Run only after all bounds and fields have been recorded. Follow the
+// original syntax so nested leaks and failed arguments have their own spans.
+void DeclCheckType(mut World w, int file, ast.Node node, Ty ty, bool visible) {
+    let tree = w.Project.Files[file].Tree;
+    if (!Known(ty)) {
+        // An unknown constituent prevents interning its enclosing type.
+        // Still validate independent callback slots and generic arguments.
+        foreach (let edge in node.Children) {
+            let part = Child(tree, edge.Child);
+            var child = part;
+            if (edge.Role == "param") { child = Part(tree, part, "type"); }
+            let nested = DeclRead(mut w, file, child, false);
+            DeclCheckType(mut w, file, child, nested, visible);
+            if (node.Kind == "FunctionType") {
+                var mode = "read";
+                if (edge.Role == "param") { mode = part.Data; }
+                DeclPosition(mut w, At(file, child), nested, edge.Role, mode);
+            }
+        }
+        return;
+    }
+    let info = w.Types.Get(ty);
+    if (node.Kind == "FunctionType") {
+        DeclCheckFunction(mut w, file, node, info, visible);
+        return;
+    }
+    if (node.Kind == "OptionalType") {
+        let child = Part(tree, node, "inner");
+        if (DeclShared(info)) {
+            let handle = w.Types.Make("Shared", -1, info.Args);
+            DeclCheckType(mut w, file, child, handle, visible);
+        } else if (info.Args.Count == 1) {
+            DeclCheckType(mut w, file, child, info.Args[0], visible);
+            DeclCheckArg(mut w, info, 0, At(file, child));
+        }
+        return;
+    }
+    if (visible && info.Def >= 0 && w.Kind(info.Def) != "type_parameter" &&
+        !w.Index.SymbolAt(info.Def).Public) {
+        let related = w.Location(info.Def);
+        w.Error(DeclToken(file, tree, node), "E0604", "private_signature", related);
+    }
+    var i = 0;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arg" || !info.Args.IsValidIndex(i)) { continue; }
+        let child = Child(tree, edge.Child);
+        DeclCheckType(mut w, file, child, info.Args[i], visible);
+        DeclCheckArg(mut w, info, i, At(file, child));
+        i += 1;
+    }
+}
+
+void DeclField(mut World w, Site at, Decl d) {
+    if (!Known(d.Type)) { return; }
+    let info = w.Types.Get(d.Type);
+    if (!DeclValidArgs(w, info)) { return; }
+    let owner = w.Get(d.Owner);
+    let related = w.Location(info.Def);
+    let variant = d.Node.Kind == "Variant";
+    if (info.Mode != "") {
+        w.Error(at, "E1703", "callback_storage", related);
+    } else if (DeclView(info)) {
+        w.Error(at, "E0902", "view_escape", related);
+    } else if (info.Name == "void") {
+        w.Error(at, "E0104", "void_value", related);
+    } else if (variant && !Storable(w, d.Type)) {
+        w.Error(at, "E0104", "invalid_payload", related);
+    } else if (DeclShared(info)) {
+        if (!owner.Mutable || owner.Unique) { w.Error(at, "E0104", "shared_field", related); }
+    } else if (DeclSharedOnly(w, info.Def)) {
+        w.Error(at, "E0104", "embedded_shared_object", related);
+    } else if (Unique(w, d.Type)) {
+        if (!owner.Unique) { w.Error(at, "E0203", "unique_field", related); }
+    } else if (!owner.Mutable && !Storable(w, d.Type)) {
+        w.Error(at, "E0104", "mutable_field_type", related);
+    }
+    if (owner.IsKey && !DeclCapability(mut w, d.Type, true)) {
+        w.Error(at, "E1501", "non_key_field", related);
+    }
+}
+
+void DeclConstructor(mut World w, int def, Decl d, Site at) {
+    if (!w.Index.SymbolAt(def).Public) {
+        let owner = w.Location(def);
+        w.Error(at, "E1201", "private_constructor_owner", owner);
+        return;
+    }
+    foreach (let id in d.Members) {
+        if (w.Kind(id) == "field" && !w.Index.SymbolAt(id).Public) {
+            let related = w.Location(id);
+            w.Error(at, "E1201", "private_constructor_field", related);
+            return;
+        }
+    }
+}
+
+void DeclValidate(mut World w, int def, Decl d) {
+    let file = w.Location(def).File;
+    let unit = w.Project.Files[file];
+    let tree = unit.Tree;
+    let visible = w.Index.SymbolAt(def).Public && (d.Owner < 0 || w.Index.SymbolAt(d.Owner).Public);
+    let at = w.Location(def);
+    if (d.IsKey && (d.Mutable || d.Unique)) { w.Error(at, "E1501", "invalid_key_type", Absent()); }
+    if (d.Mode == "mut" && w.Kind(d.Owner) == "type" && !w.Get(d.Owner).Mutable) {
+        let related = w.Location(d.Owner);
+        w.Error(at, "E0202", "immutable_owner", related);
+    }
+    if (d.Node.Kind == "Function" && d.Owner < 0 && Part(tree, d.Node, "body").Kind == "Invalid") {
+        // Only the loader can introduce a trusted standard module.
+        let path = unit.Module;
+        if (path.ByteLength < 4 || !path.ViewBytes(0, 4).Equals("std.") ||
+            unit.Path != path || visible) {
+            w.Error(at, "E0104", "missing_body", Absent());
+        }
+    }
+    var i = 0;
+    foreach (let edge in d.Node.Children) {
+        let node = Child(tree, edge.Child);
+        let role = edge.Role;
+        if (node.Kind == "Constructor") { DeclConstructor(mut w, def, d, At(file, node)); }
+        if (role == "type" || role == "payload") {
+            DeclCheckType(mut w, file, node, d.Type, visible);
+            DeclField(mut w, At(file, node), d);
+        } else if (role == "param") {
+            let param = d.Inputs[i];
+            let ty = Part(tree, node, "type");
+            DeclCheckType(mut w, file, ty, param.Type, visible);
+            DeclPosition(mut w, At(file, ty), param.Type, role, param.Mode);
+            i += 1;
+        } else if (role == "throws" || role == "return") {
+            var ty = d.Type;
+            if (role == "throws") { ty = d.Throws; }
+            DeclCheckType(mut w, file, node, ty, visible);
+            DeclPosition(mut w, At(file, node), ty, role, "read");
+        } else if (role == "implements") {
+            let ty = DeclRead(mut w, file, node, true);
+            DeclCheckType(mut w, file, node, ty, visible);
+        } else if (role == "constraint") {
+            foreach (let part in node.Children) {
+                if (part.Role == "bound") {
+                    let bound = Child(tree, part.Child);
+                    let ty = DeclRead(mut w, file, bound, true);
+                    DeclCheckType(mut w, file, bound, ty, visible);
+                }
+            }
+        }
+    }
+}

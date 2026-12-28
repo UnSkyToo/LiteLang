@@ -1,0 +1,31 @@
+// Sort [first, limit) in place. The caller supplies a distinct scratch
+// builder, reused for each left run. Equal keys keep their input order
+// because the right run wins only on a strict comparison.
+pub void Sort<T>(mut ListBuilder<T> rows, mut ListBuilder<T> left,
+                 int first, int limit, borrow fn(T, T) -> bool less) {
+    if (limit - first < 2) { return; }
+    let middle = first + (limit - first) / 2;
+    Sort(mut rows, mut left, first, middle, less);
+    Sort(mut rows, mut left, middle, limit, less);
+    if (!less(rows[middle], rows[middle - 1])) { return; }
+    left.Clear();
+    var i = first;
+    while (i < middle) {
+        left.Add(rows[i]);
+        i += 1;
+    }
+    var a = 0;
+    var b = middle;
+    var at = first;
+    while (a < left.Count) {
+        if (b < limit && less(rows[b], left[a])) {
+            let next = rows[b];
+            rows[at] = next;
+            b += 1;
+        } else {
+            rows[at] = left[a];
+            a += 1;
+        }
+        at += 1;
+    }
+}

@@ -6,25 +6,110 @@ LiteLang 是一门原生编译型语言。目标是让 AI 能在有限上下文�
 
 LiteLang 编译器将成为这门语言的第一个大型项目。我们会沿着[自举路线](docs/design/self-hosting.md)逐步用 LiteLang 重写编译器，用实际开发中遇到的问题决定优先加入哪些语言特性。
 
-## 运行 v0.4.0
+## 运行 v0.5.0
 
-[v0.4.0](docs/design/v0.4.0/README.md) 提供 Windows x64 原生编译器、可独立运行的词法器、解析器和名称解析器。三个程序都用 LiteLang 编写，按[同一份清单](selfhost/lite.toml)分别构建。Rust 种子继续负责类型、权限、调用图和 LLVM 原生生成。
+[v0.5.0](docs/design/v0.5.0/README.md) 已实现。见[验收与复测记录](docs/experiments/v0.5.0-windows-x64.md)。本版给 [v0.4.0](docs/design/v0.4.0/README.md) 的独立词法器、解析器和名称解析器增加第四个自举目标 `checker`，用 LiteLang 检查包括自身在内的四个入口。Rust 种子 `lite.exe` 继续负责默认检查、语义查询、源码修改和 LLVM 原生生成。
 
-在 PowerShell 7 中准备 Rust MSVC 工具链、x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。第一条命令将固定版本的 LLVM 安装在 `target/llvm`。已解压工具包时，可直接按包内 README 操作。
+从源码构建时，在 Windows x64 上准备 PowerShell 7、Rust MSVC 工具链、x64 CPython 3.11 和 pip、MSVC x64 Build Tools 和 Windows SDK。以下命令从仓库根目录执行。第一条将固定版本的 LLVM 安装在 `target/llvm`。使用开发包时，改从解压根目录按[包内 README](tools/USAGE.md) 操作，无需 Cargo。
 
 ```powershell
 .\tools\setup-llvm.ps1
 cargo build --locked --release --bins
+if ($LASTEXITCODE) { throw "seed build failed" }
 $lite = ".\target\release\lite.exe"
-& $lite check --project selfhost/lite.toml --all-targets --no-gc --json
-foreach ($name in "lexer","parser","resolver") {
-    & $lite build --project selfhost/lite.toml --target $name --no-gc
-    if ($LASTEXITCODE) { throw "build failed" }
-}
-.\selfhost\.lite\resolver\resolver.exe --project selfhost/lite.toml --all-targets --count-only
+& $lite --version
+& $lite check examples/batch.lite --no-gc --json
+& $lite build examples/batch.lite --no-gc
+if ($LASTEXITCODE) { throw "batch build failed" }
+.\examples\batch.exe
+$LASTEXITCODE
 ```
 
-去掉 `--count-only` 会输出[名称绑定事件](docs/design/v0.4.0/events.md)。程序读取实际清单和可达的目录成员，从嵌入的同版标准库原文加载所需模块。它会标出等待类型检查的成员，完整语义检查使用 `lite check`。无 GC 程序仍会为列表、字典和字符串分配内存。
+### 从一次调用看类型与权限
+
+[batch.lite](examples/batch.lite) 的预期退出码是 **42**。回调依次检查 1、20、22，只把后两项加到 `total.Sum`。把 `>=` 换成 `>` 仍能通过类型检查，退出码却变为 22。
+
+```csharp
+interface Sink<T> {
+    mut void Report(T item);
+}
+
+mutable type Total : Sink<int> {
+    mut int Sum;
+
+    pub mut void Report(int item) {
+        this.Sum += item;
+    }
+}
+
+type Batch<T> {
+    List<T> Items;
+
+    void ReportTo<borrow S>(mut S sink, borrow fn(T) -> bool include)
+        where S : Sink<T>
+    {
+        foreach (let item in this.Items) {
+            if (include(item)) {
+                sink.Report(item);
+            }
+        }
+    }
+}
+
+int Main() {
+    let values: List<int> = [1, 20, 22];
+    let limit = 20;
+    let batch = Batch<int>(values);
+    var total = Total(0);
+    batch.ReportTo(mut total, [limit] (x) => x >= limit);
+    return total.Sum;
+}
+```
+
+```powershell
+& $lite type examples/batch.lite --span 596..648 --why --max-bytes 4096 --json
+& $lite ownership examples/batch.lite --offset 615 --json
+& $lite rename examples/batch.lite --offset 518 --to minimum --json
+```
+
+1. `type --why` 选中整个调用。`Batch<int>` 给出 `T = int`，实参 `total` 给出方法形参 `S = Total`。实例中 `sink.Report` 静态调用 `Total.Report`。传入只实现 `Sink<string>` 的接收者会触发 `E1502`，因为此处需要 `Sink<int>`。
+2. `ownership` 选中 `mut total` 中的名字。调用期间 `total` 独占可写，`limit` 只读借用，回调不得保存或返回。列表可分配内存，借用环境本身无需堆分配。将 `var total` 改成 `let total` 会触发 `E0201`，漏写 `[limit]` 会触发 `E1702`。
+3. `rename` 预览阈值改名，需同时覆盖声明、捕获列表和回调体。
+
+### 构建四个自举目标
+
+```powershell
+& $lite check --project selfhost/lite.toml --all-targets --no-gc --json
+if ($LASTEXITCODE) { throw "project check failed" }
+foreach ($name in "lexer","parser","resolver","checker") {
+    & $lite build --project selfhost/lite.toml --target $name --no-gc
+    if ($LASTEXITCODE) { throw "$name build failed" }
+}
+.\selfhost\.lite\resolver\resolver.exe --project selfhost/lite.toml --all-targets --count-only
+$checker = ".\selfhost\.lite\checker\checker.exe"
+& $checker examples/batch.lite --no-gc
+& $checker --project selfhost/lite.toml --target checker --no-gc --count-only
+& $checker --project selfhost/lite.toml --all-targets --no-gc --count-only
+```
+
+[自举清单](selfhost/lite.toml) 按目标单独构建。`resolver` 输出[名称事件 v1](docs/design/v0.4.0/events.md)，需要类型才能确定的成员保留为 `deferred`。`checker` 从原始文件或清单、可达源码及内嵌的同版标准库直接分析类型、调用、借用、控制流和实例，输出[类型事件 v1](tests/checker/protocol.md)。两者默认输出 UTF-8 JSON Lines，`--count-only` 只保留末行 `Summary`，不减少检查。检查器本身用 `--no-gc` 构建，执行时再加此选项才要求被检查的目标也不依赖追踪 GC。无 GC 程序仍会为列表、字典和字符串分配内存。
+
+[独立检查器](docs/design/v0.5.0/checker.md) 无需其他前端、预生成分析结果或开发工具。`lite check` 和查询共用 Rust 分析，运行时无需 `checker.exe`。`checker-reference.exe` 仅用于开发对照，两端分别读取同一批源码。
+
+### 从诊断查到原因
+
+```powershell
+& $lite explain E0501
+$report = & $lite check examples/cycle.lite --no-gc --json --json-version 2 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $report.diagnostics[0].code -ne "E0501") { throw "expected E0501" }
+$ref = $report.diagnostics[0].diagnostic_ref
+& $lite explain examples/cycle.lite --no-gc --diagnostic $ref --json
+& $lite context examples/cycle.lite --no-gc --intent fix --diagnostic $ref --max-bytes 8192 --json
+```
+
+通用规则可离线查看。后三条故意要求共享环程序禁用 GC，预期都退出 1。`diagnostic_ref` 指向这次检查的具体诊断。工具版本、输入、目标或 `--no-gc` 改变后应重新检查，不能按旧数字 `id` 继续。`type`、`ownership`、`explain`、`context --intent fix` 的 JSON 使用 v2，旧入口 `--json` 默认 v1，显式加 `--json-version 2` 切换。
+
+[查询 v2](docs/design/v0.5.0/type-queries.md) 分开报告选中结果 `resolution`、分析范围 `coverage`、单项事实 `known / error / blocked / unchecked` 和本页展示量 `page`。按原始 UTF-8 字节从 0 定位，`--span` 左闭右开，与 `--offset` 互斥。`--max-bytes` 含输出末尾 LF。有 `page.next_cursor` 时保留原命令、预算与输入，追加 `--cursor` 和该值续查。正常分页不改变退出码。完整成功退出 0，源码错误或所需事实不完整退出 1，参数、陈旧引用、预算不足或工具故障退出 2。
 
 ### 找到一个声明和所有调用
 
@@ -36,9 +121,9 @@ foreach ($name in "lexer","parser","resolver") {
 & $lite rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
 ```
 
-第一条从词法器的调用找到[扫描器声明](selfhost/src/syntax/scanner/scan.lite)。按项目查询能看到三个调用点，分别负责词法错误映射、语法错误区间和损坏插值的关联位置。仅选 lexer 会遗漏后两处。以上命令可只用 `lite.exe` 离线运行。更多用法见[九个语义命令](docs/design/v0.4.0/queries.md)。
+`--file` 相对于清单所在目录。第一条从词法器的调用找到[扫描器声明](selfhost/src/syntax/scanner/scan.lite)。四目标合并后有三个不同的源码调用点，分别负责词法错误映射、语法错误区间和损坏插值的关联位置。仅选 lexer 会遗漏后两处。以上命令可只用 `lite.exe` 离线运行。更多用法见[原有九个语义命令](docs/design/v0.4.0/queries.md)。
 
-改名默认预览。先复核 `coverage`、完整编辑列表和仓库外的公开调用者，再用同一组选项加上 `--apply --plan-id <预览标识>`。改公开函数还需 `--allow-public`。依赖、目录成员或清单改变后必须重新查询。将新名换成已占用的 `Offset` 会报错并保留原文件。项目 `fix --apply` 写入前也会复查全部目标。见[写入保护与边界](docs/design/v0.4.0/context.md)。
+改名默认预览。先复核 `coverage`、完整编辑列表和仓库外的公开调用者，再用同一组选项加上 `--apply --plan-id <预览标识>`。改公开函数还需 `--allow-public`。依赖、目录成员、清单或协议版本改变后必须重新预览。将新名换成已占用的 `Offset` 会报错并保留原文件。项目 `fix --apply` 写入前也会复查全部目标。`impact --patch` 只在内存中对比 ChangeSet v1 前后的检查状态、类型、权限、成本和未知差异。候选通过检查后仍需运行行为测试。分页结果与外部补丁均无写权限。见[写入保护与边界](docs/design/v0.4.0/context.md)。
 
 ### 处理原始字节
 
@@ -49,14 +134,24 @@ cmd.exe /d /c "selfhost\.lite\parser\parser.exe < selfhost\src\cmd\parser\main.l
 Get-Content target\parser.jsonl -Tail 1
 ```
 
-用文件重定向保留原始字节。词法器成功时以 v1 `Eof` 结束，解析器以 v2 `Summary` 结束。标准输入最多 64 MiB，名称解析器对每个源码文件采用相同上限。源码错误退出 1，命令、读取、容量或刷新失败退出 2。使用期间无需安装编译器、Python 或 LLVM。
+用文件重定向保留原始字节。词法器成功时以 v1 `Eof` 结束，相邻 `->` 是一个符号。解析器以 v3 `Summary` 结束，新增节点见[语法事件表](tests/v03_protocol/nodes-v3.txt)，旧 [v2](tests/v03_protocol/nodes-v2.txt) 保留作回归对照。标准输入最多 64 MiB，名称解析器与检查器对每个源码文件采用相同上限。源码错误退出 1，命令、读取、容量或刷新失败退出 2。工具故障时丢弃未完成的输出。使用期间无需安装编译器、Python 或 LLVM。
 
 ### 从旧版迁移
 
-文件模式继续使用 `lite check main.lite`，不搜索相邻清单。多文件目录模块须显式使用 `--project`。局部变量不能与可见的参数或局部变量同名。`lite fix main.lite --json` 只预览，`--apply` 可应用已验证的分号等修复，无法替你选择新的绑定。参见[迁移清单](docs/design/v0.4.0/migration.md)、[接口与借用泛型](docs/design/v0.4.0/language.md)和[有序集合](docs/design/v0.4.0/collections.md)。
+参见 [v0.5.0 迁移清单](docs/design/v0.5.0/migration.md)和[语言整合规则](docs/design/v0.5.0/language.md)。用户清单无需添加 `checker`。
+
+| v0.4.0 写法 | v0.5.0 的调用约定 |
+| --- | --- |
+| `let xs = List<int>();` | 仍可用，也可写 `let xs: List<int> = [];`。不从后续语句推导孤立的 `[]`。`fn` 仍可作变量名 |
+| `Pick(b'A', 66)` | 仍因 `byte` 与 `int` 推导冲突报 `E1002`。显式选 `Pick<int>` 后才允许提升 |
+| `b.Add(b.Count)` | 稳定的隐式可写接收者可先预留，读完长度再激活写入。显式 `mut` 实参后读取同一路径、准备时移交接收者仍拒绝 |
+| 具体接口和借用泛型函数 | 接口和具体方法可各带类型参数，接口成员暂不自带方法形参。约束只验证已确定的实参。同契约保留全部来源，具体调用边去重 |
+
+文件模式如 `& $lite check examples/add.lite`，不搜索相邻清单。多文件目录模块须显式使用 `--project`。局部变量不能与可见的参数或局部变量同名。`& $lite fix examples/batch.lite --json` 只预览，`--apply` 可应用已验证的分号等修复，无法替你选择新的绑定。参见[上版迁移清单](docs/design/v0.4.0/migration.md)、[接口与借用泛型](docs/design/v0.4.0/language.md)和[有序集合](docs/design/v0.4.0/collections.md)。
 
 ```powershell
 & $lite build tests/v04_language/lookup.lite --no-gc
+if ($LASTEXITCODE) { throw "lookup build failed" }
 .\tests\v04_language\lookup.exe
 $LASTEXITCODE
 ```
@@ -71,11 +166,13 @@ $LASTEXITCODE
 
 ```powershell
 cargo build --locked --release
+if ($LASTEXITCODE) { throw "seed build failed" }
 $lite = "$PWD\target\release\lite.exe"
 & $lite check examples\player.lite --json
 & $lite api examples\player.lite --json
 .\tools\setup-llvm.ps1
 & $lite build examples\player.lite --no-gc
+if ($LASTEXITCODE) { throw "player build failed" }
 .\examples\player.exe
 ```
 
@@ -93,12 +190,20 @@ $lite = "$PWD\target\release\lite.exe"
 ## 验证与历史基线
 
 ```powershell
+$env:CARGO_BUILD_JOBS = "2"
+$env:RUST_TEST_THREADS = "2"
 cargo test --locked
 cargo test --locked --test native -- --ignored
+cargo test --locked --all-targets -- --include-ignored
 .\tools\verify.ps1 -Release
+python -I tools/check_delivery.py --packages
 ```
 
-第一条命令可在没有 LLVM 的环境运行。第二条显式运行首版 Windows 原生测试。最后一条验证当前版本。需要 Rust 的 rustfmt、Clippy 和 rust-docs 组件、本地 Git 历史中的 `df1bae6` 及创建临时硬链接与目录连接的权限。验证包含故障注入、三组独立协议、修改重放、离线构建和两个包的解压复测。工具包、七个独立原生样例及分项报告在 `dist/`，见[本版实测](docs/experiments/v0.4.0-windows-x64.md)。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
+常规测试无需 LLVM。第二条 Cargo 命令单跑首版 Windows 原生测试，第三条包含全部原生测试。发布验证脚本会重跑测试，需要 rustfmt、Clippy、rust-docs、已缓存的 Cargo 依赖、已安装的 LLVM、本地 Git 历史中的 `df1bae6` 和 `dd9983c`、历史包与基线，以及创建临时硬链接和目录连接的权限。
+
+v0.5.0 验收包括故障注入、四组独立协议、历史重放、干净构建和两个包的解压复测。发布脚本生成 `dist/lite-0.5.0-windows-x64.zip` 和 `dist/lite-samples-0.5.0-windows-x64.zip`。后者包含 add、player、builder、cycle 和四个自举程序。`check_delivery.py --packages` 核对源码、链接、包内校验单和报告副本。旧工具包、七个原生样例及三组独立协议的结果见 [v0.4.0 实测](docs/experiments/v0.4.0-windows-x64.md)。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
+
+审查前用 `git status --short --untracked-files=all` 清点新增文件，分别查看 `git diff` 与 `git diff --cached`，运行 `git diff --check`、`git diff --cached --check` 和 `python -I tools/check_delivery.py`。两次 Git 检查均不覆盖未跟踪文件。按[提交规范](docs/git-commit-convention.md)准备英文主题与正文，提交、标签和推送另行安排。
 
 ## 从哪里开始
 

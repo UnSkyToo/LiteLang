@@ -1,0 +1,2 @@
+{"event":"Diagnostic","file":"main.lite","start":41,"end":50,"code":"E1501","$within":true}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

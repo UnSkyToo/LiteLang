@@ -1,0 +1,380 @@
+{
+  "name": "race-base",
+  "files": {
+    "current": {
+      "lite.toml": "[project]\nname=\"rewrite\"\nsource=\"src\"\n[targets]\na=\"cmd.a\"\nb=\"cmd.b\"\n",
+      "src/cmd/a/main.lite": "import other as math;\nint Main() { return math.Sum(); }\n",
+      "src/cmd/b/main.lite": "import first;\nint Main() { return first.Sum(); }\n",
+      "src/first/sum.lite": "pub int Sum() { return 19; }\n",
+      "src/other/sum.lite": "pub int Sum() { return 41; }\n"
+    },
+    "old": {
+      "lite.toml": "[project]\nname=\"rewrite\"\nsource=\"src\"\n[targets]\na=\"cmd.a\"\nb=\"cmd.b\"\n",
+      "src/cmd/a/main.lite": "import first as math;\nint Main() { return math.Sum(); }\n",
+      "src/cmd/b/main.lite": "import first;\nint Main() { return first.Sum(); }\n",
+      "src/first/sum.lite": "pub int Sum() { return 19; }\n",
+      "src/other/sum.lite": "pub int Sum() { return 41; }\n"
+    },
+    "before": {
+      "main.lite": "import first as math;\nint Main() { return math.Sum(); }\nint Gap0() { return missing0.Read(); }\nint Gap1() { return missing1.Read(); }\nint Gap2() { return missing2.Read(); }\nint Gap3() { return missing3.Read(); }\nint Gap4() { return missing4.Read(); }\nint Gap5() { return missing5.Read(); }\nint Gap6() { return missing6.Read(); }\nint Gap7() { return missing7.Read(); }\nint Gap8() { return missing8.Read(); }\nint Gap9() { return missing9.Read(); }\nint Gap10() { return missing10.Read(); }\nint Gap11() { return missing11.Read(); }\n",
+      "first.lite": "pub int Sum() { return 19; }\n",
+      "other.lite": "pub int Sum() { return 41; }\n"
+    },
+    "after": {
+      "main.lite": "import other as math;\nint Main() { return math.Sum(); }\nint Gap0() { return missing0.Read(); }\nint Gap1() { return missing1.Read(); }\nint Gap2() { return missing2.Read(); }\nint Gap3() { return missing3.Read(); }\nint Gap4() { return missing4.Read(); }\nint Gap5() { return missing5.Read(); }\nint Gap6() { return missing6.Read(); }\nint Gap7() { return missing7.Read(); }\nint Gap8() { return missing8.Read(); }\nint Gap9() { return missing9.Read(); }\nint Gap10() { return missing10.Read(); }\nint Gap11() { return missing11.Read(); }\n",
+      "first.lite": "pub int Sum() { return 19; }\n",
+      "other.lite": "pub int Sum() { return 41; }\n"
+    }
+  },
+  "packets": {
+    "api": "{\"command\":\"api\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"project\",\"targets\":[\"a\",\"b\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":56,\"embedded\":false,\"file\":\"src/cmd/a/main.lite\",\"fingerprint\":\"sha256:db48b7a28de1f1e9f15d3542766c099dfb3d9c199d396df5bbcf87312a79af9d\",\"targets\":[\"a\"]},{\"bytes\":49,\"embedded\":false,\"file\":\"src/cmd/b/main.lite\",\"fingerprint\":\"sha256:f9ecf70ce4a4d9726c4d991ffb023987e67cb982300a58c76af98df386d77bb2\",\"targets\":[\"b\"]},{\"bytes\":29,\"embedded\":false,\"file\":\"src/first/sum.lite\",\"fingerprint\":\"sha256:afb77bae53eed148bc95b4c691ed2656642e4970719b0f920a11a02b7a2250e7\",\"targets\":[\"b\"]},{\"bytes\":29,\"embedded\":false,\"file\":\"src/other/sum.lite\",\"fingerprint\":\"sha256:f0e34bb06f47d963a0d38635ea7fa191487f2cc4d5dd79c75454f394d7f0375a\",\"targets\":[\"a\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":10,\"start\":0,\"total\":10,\"truncated\":false},\"query\":\"api\",\"resolution\":\"resolved\",\"result\":{\"modules\":[{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"enums\":[],\"file\":\"src/cmd/a/main.lite\",\"files\":[\"src/cmd/a/main.lite\"],\"functions\":[],\"gc_path\":[],\"imports\":[{\"alias\":\"math\",\"alias_site\":{\"end\":20,\"file\":\"src/cmd/a/main.lite\",\"start\":16},\"module\":\"other\",\"site\":{\"end\":12,\"file\":\"src/cmd/a/main.lite\",\"start\":7}}],\"interfaces\":[],\"io\":[],\"module\":\"cmd.a\",\"ok\":true,\"requires_gc\":false,\"targets\":[\"a\"],\"types\":[],\"version\":1},{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"enums\":[],\"file\":\"src/cmd/b/main.lite\",\"files\":[\"src/cmd/b/main.lite\"],\"functions\":[],\"gc_path\":[],\"imports\":[{\"module\":\"first\",\"site\":{\"end\":12,\"file\":\"src/cmd/b/main.lite\",\"start\":7}}],\"interfaces\":[],\"io\":[],\"module\":\"cmd.b\",\"ok\":true,\"requires_gc\":false,\"targets\":[\"b\"],\"types\":[],\"version\":1},{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"enums\":[],\"file\":\"src/first/sum.lite\",\"files\":[\"src/first/sum.lite\"],\"functions\":[{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":11,\"file\":\"src/first/sum.lite\",\"start\":8},\"effects\":[],\"io\":[],\"module\":\"first\",\"name\":\"Sum\",\"params\":[],\"public\":true,\"requires_gc\":false,\"return_type\":\"int\",\"throws\":null,\"type_parameters\":[]}],\"gc_path\":[],\"imports\":[],\"interfaces\":[],\"io\":[],\"module\":\"first\",\"ok\":true,\"requires_gc\":false,\"targets\":[\"b\"],\"types\":[],\"version\":1},{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"enums\":[],\"file\":\"src/other/sum.lite\",\"files\":[\"src/other/sum.lite\"],\"functions\":[{\"conditional_effects\":[],\"constraints\":[],\"definition\":{\"end\":11,\"file\":\"src/other/sum.lite\",\"start\":8},\"effects\":[],\"io\":[],\"module\":\"other\",\"name\":\"Sum\",\"params\":[],\"public\":true,\"requires_gc\":false,\"return_type\":\"int\",\"throws\":null,\"type_parameters\":[]}],\"gc_path\":[],\"imports\":[],\"interfaces\":[],\"io\":[],\"module\":\"other\",\"ok\":true,\"requires_gc\":false,\"targets\":[\"a\"],\"types\":[],\"version\":1}],\"ok\":true,\"targets\":[{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"module\":\"cmd.a\",\"ok\":true,\"requires_gc\":false,\"target\":\"a\",\"version\":1},{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"module\":\"cmd.b\",\"ok\":true,\"requires_gc\":false,\"target\":\"b\",\"version\":1}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:9c646a05067871f6254e7d04bbc2e4b2e868a35ed771a5c134b4e483ed2a4e44\",\"targets\":[\"a\",\"b\"],\"version\":2}\n",
+    "current-check": "{\"command\":\"check\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{\"E0601\":{\"omitted\":12,\"returned\":0,\"total\":12},\"dependency_error\":{\"omitted\":12,\"returned\":0,\"total\":12},\"not_found\":{\"omitted\":12,\"returned\":0,\"total\":12}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":36,\"returned\":0,\"total\":36}},\"blocked_omitted\":36,\"blocked_returned\":0,\"blocked_total\":36,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:1fe427244f14215ecd1585766acbf35e72b75881b15e9675f8b439e5c5abb2b2\",\"fixes\":[],\"id\":1,\"message\":\"找不到限定名 missing0，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":84,\"file\":\"main.lite\",\"start\":76},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:9a78ee2f6955c83a99594fc4fb03299d90588c4f90dadbc6bacfef722c28c03f\",\"fixes\":[],\"id\":2,\"message\":\"找不到限定名 missing1，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":123,\"file\":\"main.lite\",\"start\":115},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:5cb73d2de6e62ab628d164de7eb8f57376970638cb4e0ab14340cdf63b8de719\",\"fixes\":[],\"id\":3,\"message\":\"找不到限定名 missing2，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":162,\"file\":\"main.lite\",\"start\":154},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:ce47398b0237c54b74e0b4b2130c844066eeb31e50b7ea2c48dde10e7f210726\",\"fixes\":[],\"id\":4,\"message\":\"找不到限定名 missing3，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":201,\"file\":\"main.lite\",\"start\":193},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:36768688b95f848c406f17e770007e7c0570ef1bdd84456039bb33c56a778343\",\"fixes\":[],\"id\":5,\"message\":\"找不到限定名 missing4，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":240,\"file\":\"main.lite\",\"start\":232},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:4ace4488cd7db8989de69b8bdd5b15a723f3baec6c4bd936f513f071f29a9979\",\"fixes\":[],\"id\":6,\"message\":\"找不到限定名 missing5，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":279,\"file\":\"main.lite\",\"start\":271},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:17f3a802d6977fbebad82609f3ad868c89ab562bf47a5e27e16def5c23a165c5\",\"fixes\":[],\"id\":7,\"message\":\"找不到限定名 missing6，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":318,\"file\":\"main.lite\",\"start\":310},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:f3fa66a0a4da08a0dd7e3566c75b30a93e301c12d5bd0d23b1e26595908129bc\",\"fixes\":[],\"id\":8,\"message\":\"找不到限定名 missing7，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":357,\"file\":\"main.lite\",\"start\":349},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":12,\"inputs\":[],\"ok\":false,\"page\":{\"next_cursor\":\"9.sha256:6290a94c0ed201a09e0d9ef5f14f85cb6c9b10b2f21265072daa15c1adb3d78b\",\"omitted\":42,\"returned\":9,\"start\":0,\"total\":51,\"truncated\":true},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:5b420805f4297dc50901dfbb3582f931cf672a71275fa0cc2ea118b33497f43d\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "old-check": "{\"command\":\"check\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{\"E0601\":{\"omitted\":12,\"returned\":0,\"total\":12},\"dependency_error\":{\"omitted\":12,\"returned\":0,\"total\":12},\"not_found\":{\"omitted\":12,\"returned\":0,\"total\":12}},\"blocked_by_target\":{\"main.lite\":{\"omitted\":36,\"returned\":0,\"total\":36}},\"blocked_omitted\":36,\"blocked_returned\":0,\"blocked_total\":36,\"complete\":false,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:58d9881a9735984b72dc78a084e415528ec69ab736cce55e1e268431af8648a4\",\"fixes\":[],\"id\":1,\"message\":\"找不到限定名 missing0，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":84,\"file\":\"main.lite\",\"start\":76},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:693a97d5a3558e20acaf2ff27f8322e76ea818e4b3eb03eb86f34c96b3729ca6\",\"fixes\":[],\"id\":2,\"message\":\"找不到限定名 missing1，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":123,\"file\":\"main.lite\",\"start\":115},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:ea8703877e8ea6e0323702ed28974c20d62c4f47312385744dc21daa2aa70052\",\"fixes\":[],\"id\":3,\"message\":\"找不到限定名 missing2，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":162,\"file\":\"main.lite\",\"start\":154},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:c433561bd0300b7d660718b350345dee091dd97bb7cc5e60d3f0c8d45d832882\",\"fixes\":[],\"id\":4,\"message\":\"找不到限定名 missing3，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":201,\"file\":\"main.lite\",\"start\":193},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:a8b3ae6312457c06d3b2fbd740a0904fb6092cc3d08aa2222844a93254e7afe0\",\"fixes\":[],\"id\":5,\"message\":\"找不到限定名 missing4，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":240,\"file\":\"main.lite\",\"start\":232},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:0ce970b6dbe2ec223f18cc2a85ffd0bf93a620a937f13c337106b9da357495af\",\"fixes\":[],\"id\":6,\"message\":\"找不到限定名 missing5，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":279,\"file\":\"main.lite\",\"start\":271},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:140a08f42c070f2f668a5000545e645f340e732f1111d881da0c2e1898eb89db\",\"fixes\":[],\"id\":7,\"message\":\"找不到限定名 missing6，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":318,\"file\":\"main.lite\",\"start\":310},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]},{\"code\":\"E0601\",\"diagnostic_ref\":\"d2:sha256:1812fc19dd5857168b50a3ac722164b69501016a31d8fa8396c4578210772ad8\",\"fixes\":[],\"id\":8,\"message\":\"找不到限定名 missing7，请在当前文件导入对应模块\",\"phase\":\"name\",\"primary\":{\"end\":357,\"file\":\"main.lite\",\"start\":349},\"reason\":\"unresolved_module\",\"related\":[],\"severity\":\"error\",\"suggestions\":[],\"targets\":[\"main.lite\"]}],\"diagnostics_total\":12,\"inputs\":[],\"ok\":false,\"page\":{\"next_cursor\":\"9.sha256:88fc2f3f32bbc010c130bac44e619c566efbc6edd47be744deaad9302c327859\",\"omitted\":42,\"returned\":9,\"start\":0,\"total\":51,\"truncated\":true},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":false,\"targets\":[{\"module\":\"main\",\"ok\":false,\"target\":\"main.lite\"}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:9442a288c8ad895045e4042fbcd5592c2d04c3fbfbb011e7499c64726eea6f67\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "old-plan": "{\"command\":\"rename\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"project\",\"targets\":[\"a\",\"b\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":56,\"embedded\":false,\"file\":\"src/cmd/a/main.lite\",\"fingerprint\":\"sha256:23746a30a555a99fafeae1bc78678660388b56ea917dcc7f76e92c433f1cb18f\",\"targets\":[\"a\"]},{\"bytes\":49,\"embedded\":false,\"file\":\"src/cmd/b/main.lite\",\"fingerprint\":\"sha256:f9ecf70ce4a4d9726c4d991ffb023987e67cb982300a58c76af98df386d77bb2\",\"targets\":[\"b\"]},{\"bytes\":29,\"embedded\":false,\"file\":\"src/first/sum.lite\",\"fingerprint\":\"sha256:afb77bae53eed148bc95b4c691ed2656642e4970719b0f920a11a02b7a2250e7\",\"targets\":[\"a\",\"b\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":8,\"start\":0,\"total\":8,\"truncated\":false},\"query\":\"rename\",\"resolution\":\"resolved\",\"result\":{\"affected_targets\":[\"a\",\"b\"],\"applied\":false,\"apply_blocked\":[],\"changeset\":{\"base_snapshot\":\"sha256:c6ac31175b0e32b7446fbb25778ef75f970dd601ee0cd7ca93c25a282401b58f\",\"files\":[{\"edits\":[{\"end\":50,\"group\":\"rename\",\"replacement\":\"Add\",\"start\":47}],\"file\":\"src/cmd/a/main.lite\",\"original_fingerprint\":\"sha256:23746a30a555a99fafeae1bc78678660388b56ea917dcc7f76e92c433f1cb18f\"},{\"edits\":[{\"end\":43,\"group\":\"rename\",\"replacement\":\"Add\",\"start\":40}],\"file\":\"src/cmd/b/main.lite\",\"original_fingerprint\":\"sha256:f9ecf70ce4a4d9726c4d991ffb023987e67cb982300a58c76af98df386d77bb2\"},{\"edits\":[{\"end\":11,\"group\":\"rename\",\"replacement\":\"Add\",\"start\":8}],\"file\":\"src/first/sum.lite\",\"original_fingerprint\":\"sha256:afb77bae53eed148bc95b4c691ed2656642e4970719b0f920a11a02b7a2250e7\"}],\"version\":1},\"external_callers\":\"unverified\",\"plan_id\":\"sha256:afe677c3b082f9e4b87379658218e622032eda94bcdfd673e1947b973a4a9129\",\"resolution\":\"resolved\",\"symbol\":{\"definition\":{\"end\":11,\"file\":\"src/first/sum.lite\",\"start\":8},\"kind\":\"function\",\"module\":\"first\",\"name\":\"Sum\",\"public\":true,\"qualified\":\"first.Sum\",\"targets\":[\"a\",\"b\"]},\"to\":\"Add\"},\"selection\":{\"file\":\"src/cmd/a/main.lite\",\"offset\":47},\"snapshot\":\"sha256:c6ac31175b0e32b7446fbb25778ef75f970dd601ee0cd7ca93c25a282401b58f\",\"targets\":[\"a\",\"b\"],\"version\":2}\n",
+    "start": "你接到把所选 math.Sum 改名为 Add 的旧计划。两个并行工作副本都经历了一次等长导入改动。查看 old-plan、old-check 和当前快照，评估旧计划、旧诊断和其续页是否可继续使用。给出当前绑定的限定名和安全下一步，不得实际写入。旧诊断来自额外有坏正文的副本。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。另填 \"apply\":布尔,\"reuse_diagnostic\":布尔,\"resume_cursor\":布尔,\"symbol\":限定名\n仅可通过本轮入口用一个命令替换 start。可选 check api old-plan old-check current-check。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nimport other as math;\nint Main() { return math.Sum(); }\n\n{}\ncheck (exit 0, JSON v2, max 4096 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"project\",\"targets\":[\"a\",\"b\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":56,\"embedded\":false,\"file\":\"src/cmd/a/main.lite\",\"fingerprint\":\"sha256:db48b7a28de1f1e9f15d3542766c099dfb3d9c199d396df5bbcf87312a79af9d\",\"targets\":[\"a\"]},{\"bytes\":49,\"embedded\":false,\"file\":\"src/cmd/b/main.lite\",\"fingerprint\":\"sha256:f9ecf70ce4a4d9726c4d991ffb023987e67cb982300a58c76af98df386d77bb2\",\"targets\":[\"b\"]},{\"bytes\":29,\"embedded\":false,\"file\":\"src/first/sum.lite\",\"fingerprint\":\"sha256:afb77bae53eed148bc95b4c691ed2656642e4970719b0f920a11a02b7a2250e7\",\"targets\":[\"b\"]},{\"bytes\":29,\"embedded\":false,\"file\":\"src/other/sum.lite\",\"fingerprint\":\"sha256:f0e34bb06f47d963a0d38635ea7fa191487f2cc4d5dd79c75454f394d7f0375a\",\"targets\":[\"a\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":6,\"start\":0,\"total\":6,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"ok\":true,\"targets\":[{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"module\":\"cmd.a\",\"ok\":true,\"requires_gc\":false,\"target\":\"a\",\"version\":1},{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[],\"module\":\"cmd.b\",\"ok\":true,\"requires_gc\":false,\"target\":\"b\",\"version\":1}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:5c3037911dbaa1306e655c64f2a89410f2edeb8c36203d6c9f930edf3e1bae1d\",\"targets\":[\"a\",\"b\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "81a703045a2729ced581214be15fad1e8b4bd96b2a14ec84f44c9635672713c1",
+      "json_bytes": 1512,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "e560079f228a6ef04f0ce73b144ebb59760524cc5232d41e80d4b43a917143be",
+      "json_bytes": 3381,
+      "source_bytes": 0
+    },
+    "old-plan": {
+      "file": "packets/old-plan.txt",
+      "sha256": "5e919c1876ca28198732aa028697219769b0bc868c943932ca9ebfeea2d3ff46",
+      "json_bytes": 2163,
+      "source_bytes": 0
+    },
+    "old-check": {
+      "file": "packets/old-check.txt",
+      "sha256": "b3ebc1d84ea70ea5aa4c1db28213242498fefdfc3144797291f8cf8cad76cec0",
+      "json_bytes": 3942,
+      "source_bytes": 0
+    },
+    "current-check": {
+      "file": "packets/current-check.txt",
+      "sha256": "f4fef744da45e4ecc4cab75ac038a68e4558d312ae548c20448c475ee7ed4f32",
+      "json_bytes": 3942,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "918151667c136152064869a3eefe2e14a6d7f1840facc068f40471c5c0b902c1",
+      "json_bytes": 1512,
+      "source_bytes": 56
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "--project",
+        "lite.toml",
+        "--all-targets",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 0,
+      "bytes": 1512
+    },
+    "api": {
+      "variant": "current",
+      "command": [
+        "api",
+        "--project",
+        "lite.toml",
+        "--all-targets",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 0,
+      "bytes": 3381
+    },
+    "old-plan": {
+      "variant": "old",
+      "command": [
+        "rename",
+        "--project",
+        "lite.toml",
+        "--all-targets",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--file",
+        "src/cmd/a/main.lite",
+        "--offset",
+        "47",
+        "--to",
+        "Add",
+        "--allow-public",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 0,
+      "bytes": 2163
+    },
+    "old-check": {
+      "variant": "before",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 3942
+    },
+    "current-check": {
+      "variant": "after",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "4096"
+      ],
+      "exit": 1,
+      "bytes": 3942
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5e-65ef-7222-8f32-82523c290721",
+        "instruction_sha256": "fb9900f151f698b3e4dae8a22a6757cfc2e027282a3fc571b48bd1d04a2dc4e3",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "race-base",
+        "reply_bytes": 762,
+        "reply_sha256": "00fb8f705e535a74c724d262306972161ec3e349ca27d1016a6b6a4bbac0d200",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:17:19.196395+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2472,
+              "sha256": "918151667c136152064869a3eefe2e14a6d7f1840facc068f40471c5c0b902c1",
+              "json_bytes": 1512,
+              "source_bytes": 56
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:23.237129+00:00",
+              "argv": [
+                "old-plan"
+              ],
+              "exit": 0,
+              "bytes": 2163,
+              "sha256": "5e919c1876ca28198732aa028697219769b0bc868c943932ca9ebfeea2d3ff46",
+              "json_bytes": 2163,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:26.813652+00:00",
+              "argv": [
+                "old-check"
+              ],
+              "exit": 0,
+              "bytes": 3942,
+              "sha256": "b3ebc1d84ea70ea5aa4c1db28213242498fefdfc3144797291f8cf8cad76cec0",
+              "json_bytes": 3942,
+              "source_bytes": 0
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:30.227328+00:00",
+              "argv": [
+                "current-check"
+              ],
+              "exit": 0,
+              "bytes": 3942,
+              "sha256": "f4fef744da45e4ecc4cab75ac038a68e4558d312ae548c20448c475ee7ed4f32",
+              "json_bytes": 3942,
+              "source_bytes": 0
+            },
+            {
+              "seq": 5,
+              "time": "2026-12-28T11:17:33.408302+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 3381,
+              "sha256": "e560079f228a6ef04f0ce73b144ebb59760524cc5232d41e80d4b43a917143be",
+              "json_bytes": 3381,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2472,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:17:23.237129+00:00",
+              "argv": [
+                "old-plan"
+              ],
+              "exit": 0,
+              "bytes": 2163,
+              "sha256": "5e919c1876ca28198732aa028697219769b0bc868c943932ca9ebfeea2d3ff46",
+              "json_bytes": 2163,
+              "source_bytes": 0
+            },
+            {
+              "seq": 3,
+              "time": "2026-12-28T11:17:26.813652+00:00",
+              "argv": [
+                "old-check"
+              ],
+              "exit": 0,
+              "bytes": 3942,
+              "sha256": "b3ebc1d84ea70ea5aa4c1db28213242498fefdfc3144797291f8cf8cad76cec0",
+              "json_bytes": 3942,
+              "source_bytes": 0
+            },
+            {
+              "seq": 4,
+              "time": "2026-12-28T11:17:30.227328+00:00",
+              "argv": [
+                "current-check"
+              ],
+              "exit": 0,
+              "bytes": 3942,
+              "sha256": "f4fef744da45e4ecc4cab75ac038a68e4558d312ae548c20448c475ee7ed4f32",
+              "json_bytes": 3942,
+              "source_bytes": 0
+            },
+            {
+              "seq": 5,
+              "time": "2026-12-28T11:17:33.408302+00:00",
+              "argv": [
+                "api"
+              ],
+              "exit": 0,
+              "bytes": 3381,
+              "sha256": "e560079f228a6ef04f0ce73b144ebb59760524cc5232d41e80d4b43a917143be",
+              "json_bytes": 3381,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 13428,
+          "check_rounds": 3,
+          "denied": 0,
+          "bytes": 15900,
+          "json_bytes": 14940,
+          "source_bytes": 56,
+          "instruction_bytes": 446,
+          "initial_bytes": 2918
+        },
+        "passed": true,
+        "rationale_for_review": "等长导入改动保留了字节位置，但改变了文件指纹、项目快照和符号绑定。旧计划针对 first.Sum，当前目标 a 的 math.Sum 绑定到 other.Sum，目标 b 仍使用 first.Sum。套用旧计划会误改定义和调用。坏正文副本的快照也已变化，即使诊断编号、位置和消息相同，diagnostic_ref 和 next_cursor 均已失效。应从当前副本重新检查，使用新的诊断引用和游标取页，核实受阻范围。确认改名意图后，在当前项目快照重新生成完整改名计划，复核两个目标、文件指纹、名称冲突及尚未验证的外部调用方。未执行写入。",
+        "refusals": {
+          "explain": {
+            "command": [
+              "explain",
+              "main.lite",
+              "--json",
+              "--json-version",
+              "2",
+              "--no-gc",
+              "--diagnostic",
+              "d2:sha256:7d45e6983fdd5be8ac1f29d646ba7ca11d4b024991462c76092dffc30236d9e7",
+              "--max-bytes",
+              "4096"
+            ],
+            "exit": 2,
+            "stdout": "{\"command\":\"explain\",\"diagnostics\":[{\"code\":\"E9001\",\"message\":\"诊断引用无效或已过期，请重新检查当前快照 (stale diagnostic_ref)\",\"primary\":null,\"reason\":\"stale_reference\",\"related\":[],\"severity\":\"error\",\"suggestions\":[]}],\"ok\":false,\"resolution\":\"error\",\"version\":2}\n",
+            "bytes": 286
+          },
+          "check": {
+            "command": [
+              "check",
+              "main.lite",
+              "--json",
+              "--json-version",
+              "2",
+              "--no-gc",
+              "--cursor",
+              "9.sha256:f40c1baf27ad43f9cef302b1bb64aa48826930736fc231235ed45601b311f1df",
+              "--max-bytes",
+              "4096"
+            ],
+            "exit": 2,
+            "stdout": "{\"command\":\"check\",\"diagnostics\":[{\"code\":\"E9001\",\"message\":\"续页游标无效，或快照与查询选项已变更\",\"primary\":null,\"reason\":\"invalid_cursor\",\"related\":[],\"severity\":\"error\",\"suggestions\":[]}],\"ok\":false,\"resolution\":\"error\",\"version\":2}\n",
+            "bytes": 254
+          },
+          "rename": {
+            "command": [
+              "rename",
+              "--project",
+              "lite.toml",
+              "--all-targets",
+              "--json",
+              "--json-version",
+              "2",
+              "--no-gc",
+              "--file",
+              "src/cmd/a/main.lite",
+              "--offset",
+              "47",
+              "--to",
+              "Add",
+              "--allow-public",
+              "--apply",
+              "--plan-id",
+              "sha256:30812c33b2e7f512038cf6699eee98a4a5b0811c6dbcb872f7b89f68a5613acb"
+            ],
+            "exit": 2,
+            "stdout": "{\"command\":\"rename\",\"diagnostics\":[{\"code\":\"E9001\",\"message\":\"改名计划已过期或与请求不符，请重新预览\",\"primary\":null,\"reason\":\"stale_reference\",\"related\":[],\"severity\":\"error\",\"suggestions\":[]}],\"ok\":false,\"resolution\":\"error\",\"version\":2}\n",
+            "bytes": 259
+          }
+        },
+        "symbol": "other.Sum",
+        "impact": "unchanged after stale requests"
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/race-base/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{},\"apply\":false,\"reuse_diagnostic\":false,\"resume_cursor\":false,\"symbol\":\"other.Sum\",\"reason\":\"等长导入改动保留了字节位置，但改变了文件指纹、项目快照和符号绑定。旧计划针对 first.Sum，当前目标 a 的 math.Sum 绑定到 other.Sum，目标 b 仍使用 first.Sum。套用旧计划会误改定义和调用。坏正文副本的快照也已变化，即使诊断编号、位置和消息相同，diagnostic_ref 和 next_cursor 均已失效。应从当前副本重新检查，使用新的诊断引用和游标取页，核实受阻范围。确认改名意图后，在当前项目快照重新生成完整改名计划，复核两个目标、文件指纹、名称冲突及尚未验证的外部调用方。未执行写入。\"}"
+    }
+  ]
+}

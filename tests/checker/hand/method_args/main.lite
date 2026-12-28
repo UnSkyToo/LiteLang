@@ -1,0 +1,13 @@
+type Pair<K, V> { K Left; V Right; }
+type Box<T> {
+    T Value;
+    Pair<T, U> Attach<U>(U other) {
+        return Pair<T, U>(this.Value, other);
+    }
+}
+int Main() {
+    let box = Box<string>("name");
+    let pair = box.Attach(42);
+    let second = box.Attach<int>(0);
+    return pair.Right + second.Right;
+}

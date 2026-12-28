@@ -1,0 +1,6 @@
+int Main() {
+    let x: int? = None;
+    let y: int? = Some(7);
+    if (None == x && y != None) { return 37; }
+    return 5;
+}

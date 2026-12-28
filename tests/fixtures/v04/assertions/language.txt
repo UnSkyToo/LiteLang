@@ -1,0 +1,16 @@
+#[test]
+fn a04_unused_bodies_are_checked_for_arbitrary_values() {
+    for (expr, code) in [("x.ByteLength", "E0108"), ("x + x", "E0104")] {
+        let src = format!("T Bad<T>(T x) {{ return {expr}; }} int Main() {{ return 0; }}");
+        Case::new(&src).error("main.lite", &["E1001", code], expr);
+    }
+    for decl in [
+        "type Pair<T, T> { T Item; }",
+        "type Bad<int> { int Item; }",
+        "type Missing { Box<int, int> Item; }",
+        "type Wrong<T> { T Item; U Convert<U>(U x) { return x; } }",
+    ] {
+        let src = format!("type Box<T> {{ T Value; }} {decl} int Main() {{ return 0; }}");
+        reject(&src, "E1001", decl);
+    }
+}

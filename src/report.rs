@@ -7,12 +7,17 @@ use std::{
 };
 
 mod api;
+mod diagnostics;
+mod rules;
 pub use api::{api, module_api, project_api};
+pub use diagnostics::diagnostics_v2;
+pub use rules::explain;
 
 // The single-file adapters can also receive raw, invalid UTF-8.
 enum Files<'a> {
     Single(&'a str, &'a [u8]),
     Project(&'a Sources),
+    Snapshot(&'a crate::workspace::Snapshot),
 }
 
 fn phase(d: &Diagnostic) -> &'static str {
@@ -21,7 +26,9 @@ fn phase(d: &Diagnostic) -> &'static str {
         "E0005" | "E0006" => "parser",
         _ if d.recovery.is_some() => "parser",
         "E0101" | "E0103" | "E0601" | "E0602" | "E0603" | "E0604" | "E1201" | "E1401" => "name",
-        "E0404" | "E0405" | "E0901" | "E0902" | "E1202" | "E1503" => "ownership",
+        "E0404" | "E0405" | "E0901" | "E0902" | "E1202" | "E1503" | "E1702" | "E1703" => {
+            "ownership"
+        }
         code if code.starts_with("E02") => "ownership",
         "E0501" => "codegen",
         "E9001" | "E9002" => "toolchain",
@@ -33,6 +40,10 @@ impl Files<'_> {
     fn source(&self, id: FileId) -> (&str, &[u8]) {
         match self {
             Self::Single(file, bytes) => (file, bytes),
+            Self::Snapshot(s) => s
+                .files
+                .get(id)
+                .map_or(("<builtin>", &[][..]), |f| (&f.path, &f.bytes)),
             Self::Project(_) if id == FileId::MAX => ("<builtin>", &[]),
             Self::Project(sources) => {
                 let file = &sources.files[id];
@@ -97,7 +108,7 @@ impl Files<'_> {
                     .collect(),
             );
         }
-        if matches!(self, Self::Project(_)) {
+        if !matches!(self, Self::Single(..)) {
             result["id"] = json!(id);
             result["phase"] = json!(phase(d));
             if !d.expected.is_empty() {

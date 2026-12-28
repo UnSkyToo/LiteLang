@@ -17,14 +17,18 @@ lite fix   FILE.lite [--no-gc] [--json] [--apply]
 也可用 --project lite.toml (--target NAME | --all-targets) 替代文件入口。build 只选单个目标。
 查询命令 definition references symbols deps implementations resolve context impact rename
 定位使用 --symbol QUALIFIED 或 --file PATH --offset BYTE
+type            --offset BYTE 或 --span START..END，可用 --why 查看依据
+ownership       --offset BYTE 或 --span START..END，查看读写、借用和移交路径
+explain         错误码，或文件与 --diagnostic REF
 symbols         按 --name NAME 筛选
-context         --intent inspect|change-signature|rename|extend  --level summary|direct|expanded
+context         --intent inspect|change-signature|rename|extend|fix  --level summary|direct|expanded
 impact          可用 --patch FILE.json 只读对比候选 ChangeSet
 rename          --to NAME 预览，应用需要完整目标覆盖
 分页            --max-bytes N  --cursor TOKEN
 --apply         复查后写入。rename 还需 --plan-id ID，公开函数另需 --allow-public
 --no-gc         拒绝从 Main 或库的公开入口可达的追踪式 GC 依赖
---json          写出版本 1 的 JSON 结果，api 默认启用
+--json          输出 JSON，api 默认启用。原命令保留 v1，可用 --json-version 2
+                type、ownership、explain 和 context --intent fix 默认采用 v2
 --test-runtime  仅用于验收，强制回收并向 stderr 报告分配与存活计数";
 
 fn main() -> ExitCode {
@@ -80,12 +84,17 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         "check" | "api" | "build" | "fix" => {
-            if rest.iter().any(|s| s == "--project") {
+            if rest
+                .iter()
+                .any(|s| s == "--project" || s == "--json-version")
+            {
                 return cli::run(command, rest, json);
             }
         }
         "definition" | "references" | "symbols" | "deps" | "implementations" | "resolve"
-        | "context" | "impact" | "rename" => return cli::run(command, rest, json),
+        | "context" | "impact" | "rename" | "type" | "ownership" | "explain" => {
+            return cli::run(command, rest, json);
+        }
         _ => return Err(USAGE.into()),
     }
     let mut file = None;
@@ -127,7 +136,7 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
     let deps = &checked.deps;
     let gc = deps.requires_gc("Main");
     let output = if command == "build" {
-        let io = !deps.io("Main").is_empty();
+        let io = checked.native.link_io();
         let program = &checked.native;
         let ir = lite::codegen::emit_project(
             &program.program,

@@ -1,0 +1,3 @@
+{"event":"Capture","file":"main.lite","start":222,"end":227,"declaration":{"file":"main.lite","start":169,"end":174,"kind":"local"},"mode":"read"}
+{"event":"Diagnostic","file":"main.lite","start":233,"end":238}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

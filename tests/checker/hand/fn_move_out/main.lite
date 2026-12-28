@@ -1,0 +1,3 @@
+void Take(move ListBuilder<int> b) {}
+void Run(borrow mut fn() -> void f) { f(); f(); }
+int Main() { var b = ListBuilder<int>(); Run([mut b] () => { Take(move b); }); return 0; }

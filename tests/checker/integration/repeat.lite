@@ -1,0 +1,7 @@
+void Emit(borrow mut fn(int) -> void act) { act(9); act(6); }
+int Main() {
+    var r = 1;
+    let pad = 4;
+    Emit([pad, mut r] n => { r = (r + pad) * 2 + n; });
+    return r;
+}

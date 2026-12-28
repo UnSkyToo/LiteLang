@@ -1,0 +1,2 @@
+type Box<T> { T Value; T Echo<T>(T t) { return t; } }
+int Main() { return 0; }

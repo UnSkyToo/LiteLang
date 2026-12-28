@@ -1,0 +1,4 @@
+interface Reader<T> { T Read(); }
+type IntReader : Reader<int> { pub int Read() { return 42; } }
+T Head<borrow R, T>(R reader) where R : Reader<T> { return reader.Read(); }
+int Main() { return Head<IntReader, int>(IntReader()); }

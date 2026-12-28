@@ -1,0 +1,12 @@
+void Take(move ListBuilder<int> b, int n) {
+    print($"{n}");
+}
+
+int Main() {
+    var b = ListBuilder<int>();
+    foreach (let n in [20, 22]) {
+        Take(move b, n);
+        break;
+    }
+    return 42;
+}

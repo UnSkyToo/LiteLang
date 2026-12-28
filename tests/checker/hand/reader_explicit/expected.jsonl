@@ -1,0 +1,4 @@
+{"event":"Call","file":"main.lite","start":193,"end":226,"declaration":{"file":"main.lite","start":99,"end":103,"kind":"function"},"result_type":"int","valid":true,"type_arguments":["IntReader","int"]}
+{"event":"Call","file":"main.lite","start":156,"end":169,"declaration":{"file":"main.lite","start":24,"end":28,"kind":"method"},"receiver_type":"R","receiver_mode":"read","result_type":"T","valid":true}
+{"event":"CallEdge","file":"main.lite","start":156,"end":169,"declaration":{"file":"main.lite","start":73,"end":77,"kind":"method"}}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

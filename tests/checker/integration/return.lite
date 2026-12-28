@@ -1,0 +1,10 @@
+int Invert(int x) { return 100 - x; }
+fn(int) -> int Choose(bool flip) {
+    if (flip) { return Invert; }
+    return x => x + 1;
+}
+int Main() {
+    let fn = Choose(false);
+    let next: fn(int) -> int = Choose(true);
+    return fn(next(54));
+}

@@ -22,6 +22,11 @@ impl Emitter<'_, '_> {
         dst: &Slot,
         span: Span,
     ) -> IrResult<()> {
+        if self.module.facts.indirect.contains(&span) {
+            let call = self.indirect_call(callee, args, dst, None)?;
+            self.invoke(dst, call);
+            return Ok(());
+        }
         match &callee.kind {
             ExprKind::OptionalMember(base, name) => {
                 self.optional_member(dst, base, name, Some(args), span)?;
@@ -128,7 +133,12 @@ impl Emitter<'_, '_> {
         args: &[Arg],
         dst: &Slot,
         error: &Slot,
+        span: Span,
     ) -> IrResult<String> {
+        if self.module.facts.indirect.contains(&span) {
+            let call = self.indirect_call(callee, args, dst, Some(error))?;
+            return Ok(self.result(format!("call i32 {call}")));
+        }
         if let ExprKind::Member(base, _) = &callee.kind
             && matches!(&base.kind, ExprKind::Name(n) if matches!(n.text.as_str(),"byte" | "char"))
         {
@@ -178,6 +188,17 @@ impl Emitter<'_, '_> {
         Ok(self.result(format!("call i32 {call}")))
     }
 
+    pub(super) fn result_params(dst: &Slot, error: Option<&Slot>) -> Vec<String> {
+        let mut params = Vec::new();
+        if matches!(dst.ty, Ty::Named(_)) || (error.is_some() && dst.ty != Ty::Void) {
+            params.push(format!("ptr {}", dst.addr));
+        }
+        if let Some(error) = error {
+            params.push(format!("ptr {}", error.addr));
+        }
+        params
+    }
+
     fn user_call(
         &mut self,
         key: &str,
@@ -186,12 +207,9 @@ impl Emitter<'_, '_> {
         dst: &Slot,
         error: Option<&Slot>,
     ) -> IrResult<String> {
-        let mut params = Vec::new();
-        if matches!(dst.ty, Ty::Named(_)) || (error.is_some() && dst.ty != Ty::Void) {
-            params.push(format!("ptr {}", dst.addr));
-        }
-        if let Some(error) = error {
-            params.push(format!("ptr {}", error.addr));
+        let mut params = Self::result_params(dst, error);
+        if self.module.callbacks.contains_key(key) {
+            params.push("ptr null".into());
         }
         if let Some(receiver) = receiver {
             params.push(format!("ptr {}", receiver.addr));
@@ -215,12 +233,32 @@ impl Emitter<'_, '_> {
         } else {
             format!("F.{key}")
         };
+        self.call_arguments(
+            &mut params,
+            args,
+            f.params.iter().map(|p| (p.mode, &p.ty.ty)),
+        )?;
+        Ok(format!("@{name}({})", params.join(", ")))
+    }
+
+    pub(super) fn call_arguments<'p>(
+        &mut self,
+        params: &mut Vec<String>,
+        args: &[Arg],
+        signature: impl ExactSizeIterator<Item = (Mode, &'p Ty)>,
+    ) -> IrResult<()> {
+        if args.len() != signature.len() {
+            return Err("argument count differs from concrete signature".into());
+        }
         let mut moved = vec![];
-        for (arg, p) in args.iter().zip(&f.params) {
-            let param = if arg.mode == Mode::Move {
+        for (arg, (mode, ty)) in args.iter().zip(signature) {
+            if arg.mode != mode {
+                return Err(format!("invalid argument mode at byte {}", arg.span.start));
+            }
+            let param = if mode == Mode::Move {
                 // Ownership has left the binding but the callee has not
                 // started. A failing later argument must drop this value.
-                let pending = self.slot(p.ty.ty.clone());
+                let pending = self.slot(ty.clone());
                 self.take(&pending, &arg.expr)?;
                 let mark = self.frame.cleanups.len();
                 self.own(&pending);
@@ -230,7 +268,7 @@ impl Emitter<'_, '_> {
                 pending.addr
             } else {
                 let slot = self.place(&arg.expr)?;
-                if slot.ty == Ty::Byte && p.ty.ty == Ty::Int {
+                if slot.ty == Ty::Byte && *ty == Ty::Int {
                     let promoted = self.slot(Ty::Int);
                     self.move_to(&promoted, &slot);
                     promoted.addr
@@ -243,7 +281,7 @@ impl Emitter<'_, '_> {
         for index in moved.into_iter().rev() {
             self.frame.cleanups.remove(index);
         }
-        Ok(format!("@{name}({})", params.join(", ")))
+        Ok(())
     }
 
     fn int_arg(&mut self, arg: &Arg) -> IrResult<String> {

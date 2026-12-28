@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Boundary {
     Declaration,
-    InterfaceMember,
+    Member,
     Statement,
     Parameter,
     Type,
@@ -26,6 +26,7 @@ impl Parser<'_> {
             "expression" => "表达式",
             "statement" => "语句",
             "declaration" => "顶层声明",
+            "member" => "成员声明",
             "type" => "类型名",
             "parameter" => "参数",
             "arm" => "匹配分支",
@@ -149,12 +150,54 @@ impl Parser<'_> {
                 .is_ok_and(|t| matches!(t.text, "type" | "enum"))
     }
 
+    // An outer error node replaces its provisional children. Keep their
+    // first cause without touching diagnostics of earlier siblings.
+    fn take_cause(&mut self, checkpoint: usize) -> Option<Box<Diagnostic>> {
+        let index = self.diagnostics[checkpoint..].iter().position(|d| {
+            d.code == "E0005" && matches!(d.recovery, Some("error_node" | "synchronize"))
+        })?;
+        let root = checkpoint + index;
+        let error = self.diagnostics.remove(root);
+        self.diagnostics.truncate(root);
+        Some(Box::new(error))
+    }
+
+    // Match arms and interface methods require real patterns and names.
+    // If recovery rejected every item, move its first cause to the enclosing
+    // error node instead of claiming the list was intentionally empty.
+    pub(super) fn reject_empty(&mut self, checkpoint: usize) -> Result<()> {
+        if let Some(mut error) = self.take_cause(checkpoint) {
+            error.skipped = Some(self.since(error.primary.start));
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn synchronize(
+        &mut self,
+        d: Box<Diagnostic>,
+        start: usize,
+        boundary: Boundary,
+        depth: usize,
+    ) -> Result<Span> {
+        // A rejected arm may already have diagnosed type arguments in
+        // its pattern. Their nodes disappear along with the pattern.
+        let mut checkpoint = self.diagnostics.len();
+        if boundary == Boundary::Arm {
+            while checkpoint > 0 && self.diagnostics[checkpoint - 1].primary.start >= start {
+                checkpoint -= 1;
+            }
+        }
+        self.discard(d, start, boundary, depth, checkpoint)
+    }
+
+    pub(super) fn discard(
         &mut self,
         mut d: Box<Diagnostic>,
         start: usize,
         boundary: Boundary,
         depth: usize,
+        checkpoint: usize,
     ) -> Result<Span> {
         if self.diagnostics.len() == MAX_ERRORS
             || !matches!(
@@ -169,32 +212,28 @@ impl Parser<'_> {
         if d.found.is_none() && d.primary == self.current.span {
             d.found = self.expected("").found;
         }
-        self.skip(
-            boundary,
-            depth,
-            if boundary == Boundary::Statement {
-                failed_at
-            } else {
-                start
-            },
-        )?;
+        if d.skipped.is_none() {
+            self.skip(
+                boundary,
+                depth,
+                if boundary == Boundary::Statement {
+                    failed_at
+                } else {
+                    start
+                },
+            )?;
+        } else if boundary == Boundary::Statement {
+            // An already discarded match can still own its statement terminator.
+            self.eat(";")?;
+        }
         let mut span = self.since(start);
         // The offending delimiter may follow trivia and belong to the caller.
         // The skipped range then runs up to, but excludes, that delimiter.
         span.end = span.end.max(d.primary.start);
-        if matches!(boundary, Boundary::Declaration | Boundary::Statement)
-            && d.code == "E0005"
-            && let Some(root) = self.diagnostics.iter().rposition(|previous| {
-                previous.primary == d.primary
-                    && previous.code == d.code
-                    && (previous.recovery == Some("error_node")
-                        || previous.skipped.is_some_and(|s| s.start >= start))
-            })
+        if d.code == "E0005"
+            && let Some(cause) = self.take_cause(checkpoint)
         {
-            // Discarding a whole statement/declaration also discards the
-            // inner error node. Keep its cause instead of a second complaint
-            // about a missing delimiter at exactly the same token.
-            d = Box::new(self.diagnostics.remove(root));
+            d = cause;
         }
         d.recovery = Some("synchronize");
         d.skipped = Some(span);
@@ -210,7 +249,7 @@ impl Parser<'_> {
             let token = self.current;
             if level == 0 && boundary != Hole {
                 if item && matches!(token.text, "," | ")" | "]" | "}" | ";")
-                    || boundary == Type && token.text == ">"
+                    || boundary == Type && matches!(token.text, ">" | "=" | "{")
                     || token.text == "}" && boundary != Declaration
                     || token.span.start > start
                         && match boundary {
@@ -252,7 +291,7 @@ impl Parser<'_> {
             self.advance()?;
             if level == 0
                 && token.text == "}"
-                && matches!(boundary, Declaration | InterfaceMember | Statement | Arm)
+                && matches!(boundary, Declaration | Member | Statement | Arm)
             {
                 return Ok(());
             }

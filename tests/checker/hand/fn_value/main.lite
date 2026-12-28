@@ -1,0 +1,12 @@
+T Identity<T>(T value) { return value; }
+int Inc(int value) { return value + 1; }
+fn(int) -> int Choose(bool inc) {
+    if (inc) { return Inc; }
+    return Identity<int>;
+}
+int Apply(fn(int) -> int f, int n) { return f(n); }
+int Main() {
+    let fn = Choose(true);
+    let add: fn(int) -> int = x => x + 1;
+    return Apply(fn, Apply(Choose(false), add(40)));
+}

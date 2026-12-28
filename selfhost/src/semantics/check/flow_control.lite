@@ -1,0 +1,307 @@
+import syntax.ast;
+
+void FlowStatements(mut World w, mut FlowGraph g, ast.Node block) {
+    let tree = g.Tree;
+    foreach (let edge in block.Children) {
+        if (edge.Role == "stmt") {
+            FlowStatement(mut w, mut g, Child(tree, edge.Child));
+        }
+    }
+}
+
+void FlowStatement(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let at = At(g.File, node);
+    let kind = node.Kind;
+    if (kind == "If") { FlowIf(mut w, mut g, node); return; }
+    if (kind == "While") { FlowWhile(mut w, mut g, node); return; }
+    if (kind == "Foreach") { FlowFor(mut w, mut g, node); return; }
+    if (kind == "MatchStmt") { FlowMatch(mut w, mut g, node); return; }
+    if (kind == "Block") {
+        let mark = g.Stack.Count;
+        FlowStatements(mut w, mut g, node);
+        FlowFinish(mut g, mark, at);
+        return;
+    }
+    if (kind == "Break" || kind == "Continue") {
+        if (g.Loops.Count == 0) {
+            w.Error(at, "E1303", "loop_required", Absent());
+            return;
+        }
+        let loop = g.Loops[g.Loops.Count - 1];
+        var target = loop.Stop;
+        var exit = "break";
+        if (kind == "Continue") { target = loop.Again; exit = "continue"; }
+        FlowUnwind(mut g, target.Depth, at, exit);
+        g.Jump(target.Block);
+        g.Detached();
+        return;
+    }
+    let value = Part(tree, node, "value");
+    if (kind == "Return" || kind == "Throw" || kind == "Yield") {
+        var exit = "return";
+        if (kind == "Throw") { exit = "throw"; }
+        if (kind == "Yield") { exit = "yield"; }
+        FlowResult(mut w, mut g, value, exit, at);
+        if (exit == "yield") {
+            if (g.Yields.Count == 0) {
+                w.Error(at, "E0704", "yield_outside_block", Absent());
+                return;
+            }
+            let target = g.Yields[g.Yields.Count - 1].To;
+            FlowUnwind(mut g, target.Depth, at, exit);
+            g.Jump(target.Block);
+        } else {
+            FlowUnwind(mut g, 0, at, exit);
+        }
+        g.Detached();
+        return;
+    }
+    if (kind == "Assign") {
+        FlowAssign(mut w, mut g, node, value);
+        return;
+    }
+    if (kind == "Bind" || kind == "Destructure") {
+        FlowBind(mut w, mut g, node, value);
+        return;
+    }
+    if (kind == "ExprStmt") {
+        let mark = g.Stack.Count;
+        FlowExpr(mut w, mut g, value);
+        FlowTemporary(w, mut g, value);
+        FlowFinish(mut g, mark, at);
+    }
+}
+
+void FlowResult(mut World w, mut FlowGraph g, ast.Node value, string exit, Site at) {
+    if (value.Kind == "Invalid") { return; }
+    let view = FlowExpr(mut w, mut g, value);
+    let source = At(g.File, value);
+    let ty = w.TypeOf(source);
+    FlowCopyCheck(mut w, g, value);
+    if (FlowIsView(w, ty)) {
+        if (exit != "yield") {
+            w.Error(source, "E0902", "view_escape", view.Source);
+        } else if (g.Yields.Count > 0) {
+            let top = g.Yields.Count - 1;
+            let pending = g.Yields[top];
+            if (view.Depth > pending.To.Depth) {
+                w.Error(source, "E0902", "view_outlives_source", view.Source);
+            }
+            if (view.Depth > pending.View.Depth) { g.Yields.Set(top, pending with { View = view }); }
+        }
+    }
+    if (FlowResource(w, ty)) {
+        var origin = source;
+        if (value.Kind == "Unary" && value.Data == "move") {
+            let operand = Part(g.Tree, value, "operand");
+            if (!FlowOwns(w, g, FlowPath(w, g, operand))) { return; }
+            origin = At(g.File, operand);
+        } else if (Unique(w, ty) && (value.Kind == "Name" || value.Kind == "Member")) {
+            return;
+        }
+        g.Clean(at, -1, origin, exit, "transfer");
+    }
+}
+
+FlowView FlowBlockExpr(mut World w, mut FlowGraph g, ast.Node node) {
+    let mark = g.Stack.Count;
+    let stop = g.NewBlock();
+    let at = At(g.File, node);
+    g.Yields.Add(FlowYield(FlowTarget(stop, mark), FlowNoView()));
+    FlowStatements(mut w, mut g, node);
+    g.Op(at, -1, "no_yield", "", Absent());
+    FlowFinish(mut g, mark, at);
+    let result = g.Yields.RemoveLast();
+    g.Begin(stop);
+    return result.View;
+}
+
+// Build both destinations explicitly. When the left operand is known,
+// do not add a spurious bypass edge or a path into the unselected operand.
+void FlowCondition(mut World w, mut FlowGraph g, ast.Node expr, int yes, int no) {
+    let tree = g.Tree;
+    if (expr.Kind == "Unary" && expr.Data == "!") {
+        FlowCondition(mut w, mut g, Part(tree, expr, "operand"), no, yes);
+        return;
+    }
+    if (expr.Kind == "Binary" && (expr.Data == "&&" || expr.Data == "||")) {
+        let right = g.NewBlock();
+        let left = Part(tree, expr, "left");
+        if (expr.Data == "&&") { FlowCondition(mut w, mut g, left, right, no); }
+        else { FlowCondition(mut w, mut g, left, yes, right); }
+        g.Begin(right);
+        FlowCondition(mut w, mut g, Part(tree, expr, "right"), yes, no);
+        return;
+    }
+    FlowExpr(mut w, mut g, expr);
+    if (expr.Kind == "Boolean" && expr.Data == "false") { g.Jump(no); return; }
+    g.Jump(yes);
+    if (no != yes && (expr.Kind != "Boolean" || expr.Data != "true")) { g.Jump(no); }
+}
+
+void FlowIf(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let yes = g.NewBlock();
+    let no = g.NewBlock();
+    let join = g.NewBlock();
+    let condition = Part(tree, node, "condition");
+    let binding = Part(tree, node, "binding");
+    if (binding.Kind == "Name") {
+        FlowExpr(mut w, mut g, condition);
+        FlowOptional(w, mut g, condition, yes, no);
+    } else {
+        FlowCondition(mut w, mut g, condition, yes, no);
+    }
+    g.Begin(yes);
+    let mark = g.Stack.Count;
+    let body = Part(tree, node, "then");
+    let at = At(g.File, body);
+    FlowLocal(w, mut g, binding, true, FlowNoView());
+    FlowStatements(mut w, mut g, body);
+    FlowFinish(mut g, mark, at);
+    g.Jump(join);
+    g.Begin(no);
+    FlowStatement(mut w, mut g, Part(tree, node, "else"));
+    g.Jump(join);
+    g.Begin(join);
+}
+
+void FlowOptional(World w, mut FlowGraph g, ast.Node expr, int present, int absent) {
+    if (expr.Kind == "Null" || (expr.Kind == "Name" && expr.Data == "None" &&
+        w.Lookup(At(g.File, expr)) < 0)) {
+        g.Jump(absent);
+        return;
+    }
+    g.Jump(present);
+    if (expr.Kind == "Call") {
+        let target = Part(g.Tree, expr, "target");
+        if (target.Kind == "Name" && target.Data == "Some" && w.Lookup(At(g.File, target)) < 0) {
+            return;
+        }
+    }
+    g.Jump(absent);
+}
+
+void FlowWhile(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let header = g.NewBlock();
+    let yes = g.NewBlock();
+    let next = g.NewBlock();
+    let stop = g.NewBlock();
+    let at = At(g.File, node);
+    let mark = g.Stack.Count;
+    g.Jump(header);
+    g.Begin(header);
+    FlowCondition(mut w, mut g, Part(tree, node, "condition"), yes, stop);
+    g.Begin(yes);
+    g.Loops.Add(FlowLoop(FlowTarget(stop, mark), FlowTarget(next, mark)));
+    FlowStatement(mut w, mut g, Part(tree, node, "body"));
+    g.Loops.RemoveLast();
+    g.Jump(next);
+    g.Begin(next);
+    g.Link(header, at);
+    g.Begin(stop);
+}
+
+// Known lengths are retained only for immutable lists. Builders and
+// mutable bindings must allow both a zero trip and another iteration.
+int FlowLength(World w, FlowGraph g, ast.Node source) {
+    if (source.Kind == "Name") {
+        let def = w.Lookup(BodyIdentifier(g.Tree, g.File, source));
+        return g.Lengths.TryGet(def) ?? -1;
+    }
+    if (source.Kind == "Call" && w.Types.Get(w.TypeOf(At(g.File, source))).Name == "List") {
+        let target = Part(g.Tree, source, "target");
+        if (target.Kind == "Name" && target.Data == "List") { return 0; }
+    }
+    if (source.Kind != "List") { return -1; }
+    var count = 0;
+    foreach (let edge in source.Children) {
+        if (edge.Role != "item") { continue; }
+        let item = Child(g.Tree, edge.Child);
+        if (item.Kind == "Spread") {
+            let n = FlowLength(w, g, Part(g.Tree, item, "value"));
+            if (n < 0) { return -1; }
+            count += n;
+        } else { count += 1; }
+        if (count >= 2) { return 2; }
+    }
+    return count;
+}
+
+void FlowFor(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let source = Part(tree, node, "source");
+    let body = Part(tree, node, "body");
+    let at = At(g.File, node);
+    let end = At(g.File, body);
+    let mark = g.Stack.Count;
+    let length = FlowLength(w, g, source);
+    FlowReadLoan(mut w, mut g, source, false);
+    let keep = g.Stack.Count;
+    let enter = g.NewBlock();
+    let next = g.NewBlock();
+    let done = g.NewBlock();
+    let stop = g.NewBlock();
+    if (length != 0) { g.Jump(enter); }
+    if (length <= 0) { g.Jump(done); }
+    g.Begin(enter);
+    let binding = Part(tree, node, "binding");
+    FlowLocal(w, mut g, binding, false, FlowNoView());
+    let element = FlowPath(w, g, binding);
+    if (element.Def >= 0) { FlowAccess(mut g, element, At(at.File, binding), "borrow"); }
+    g.Loops.Add(FlowLoop(FlowTarget(stop, mark), FlowTarget(next, keep)));
+    FlowStatements(mut w, mut g, body);
+    g.Loops.RemoveLast();
+    FlowFinish(mut g, keep, end);
+    g.Jump(next);
+    g.Begin(next);
+    if (length != 1 && length != 0) { g.Link(enter, at); }
+    g.Jump(done);
+    g.Begin(done);
+    FlowFinish(mut g, mark, at);
+    g.Jump(stop);
+    g.Begin(stop);
+}
+
+FlowView FlowMatch(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let file = g.File;
+    let subject = Part(tree, node, "subject");
+    let mark = g.Stack.Count;
+    FlowExpr(mut w, mut g, subject);
+    FlowTemporary(w, mut g, subject);
+    let keep = g.Stack.Count;
+    let join = g.NewBlock();
+    var result = FlowNoView();
+    var any = false;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arm") { continue; }
+        let arm = Child(tree, edge.Child);
+        let body = Part(tree, arm, "body");
+        let at = At(file, body);
+        let selected = g.NewBlock();
+        let other = g.NewBlock();
+        g.Jump(selected);
+        g.Jump(other);
+        g.Begin(selected);
+        FlowLocal(w, mut g, Part(tree, arm, "binding"), true, FlowNoView());
+        if (node.Kind == "MatchStmt") {
+            FlowStatements(mut w, mut g, body);
+        } else {
+            let view = FlowExpr(mut w, mut g, body);
+            FlowCopyCheck(mut w, g, body);
+            if (view.Depth > keep) { w.Error(at, "E0902", "arm_view_escape", view.Source); }
+            if (view.Depth > result.Depth) { result = view; }
+        }
+        FlowFinish(mut g, keep, at);
+        g.Jump(join);
+        g.Begin(other);
+        any = true;
+    }
+    if (!any) { g.Jump(join); }
+    g.Begin(join);
+    FlowFinish(mut g, mark, At(file, node));
+    return result;
+}

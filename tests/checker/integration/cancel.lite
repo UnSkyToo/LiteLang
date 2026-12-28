@@ -1,0 +1,21 @@
+enum Fault { Stop }
+int TryByte(bool stop) throws Fault {
+    if (stop) { throw Fault.Stop; }
+    return 1;
+}
+int Make(bool stop) throws Fault {
+    var q = ListBuilder<int>();
+    q.Add(38);
+    q.Add(q.Count + TryByte(stop)?);
+    return q[0] + q[1];
+}
+int Main() {
+    var score = 0;
+    foreach (let stop in [true, false]) {
+        match (Make(stop)) {
+            Ok(n) => { score += n; }
+            Err(e) => { score += 3; }
+        }
+    }
+    return score;
+}

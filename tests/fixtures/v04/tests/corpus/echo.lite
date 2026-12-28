@@ -1,0 +1,31 @@
+import std.io;
+
+void Echo(string text) throws io.OutputError {
+    io.Write(text)?;
+    io.WriteLine("")?;
+    io.FlushStdout()?;
+    io.WriteErrorLine("完成")?;
+}
+
+int Main() {
+    return match (io.ReadStdinUtf8()) {
+        Ok(text) => match (Echo(text)) {
+            Ok => 0,
+            Err(reason) => match (reason) {
+                io.OutputError.Stdout(_) => 21,
+                io.OutputError.Stderr(_) => 22
+            }
+        },
+        Err(reason) => match (reason) {
+            io.InputError.TooLarge(limit) => {
+                if (limit == 67108864) { yield 23; }
+                yield 24;
+            },
+            io.InputError.InvalidUtf8(at) => {
+                if (at.Start == 4 && at.End == 7) { yield 25; }
+                yield 26;
+            },
+            io.InputError.IoError(_) => 27
+        }
+    };
+}

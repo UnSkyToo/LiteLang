@@ -1,0 +1,83 @@
+import syntax.ast;
+
+// The type table stores a completed value. Inspect its own syntax to
+// distinguish a value requiring a target from a typed value of that type.
+// An argument wrapper can have exactly the same span as its value.
+ast.Node ReportValueNode(World w, ExprInfo item) {
+    let tree = w.Project.Files[item.At.File].Tree;
+    var node = w.Bodies[item.Body].Node;
+    var found = true;
+    while (found) {
+        if (node.Location.Start == item.At.Start && node.Location.End == item.At.End &&
+            node.Kind != "Argument") { return node; }
+        found = false;
+        let children = node.Children;
+        foreach (let edge in children) {
+            let child = Child(tree, edge.Child);
+            if (child.Location.Start <= item.At.Start && child.Location.End >= item.At.End) {
+                node = child;
+                found = true;
+                break;
+            }
+        }
+    }
+    return Missing();
+}
+
+bool ReportLambdaFailure(World w, Site at) {
+    foreach (let issue in w.Errors) {
+        if (issue.At.File == at.File && issue.At.Start >= at.Start &&
+            issue.At.End <= at.End && issue.Code != "E0501") { return true; }
+    }
+    return false;
+}
+
+string ReportConversionKind(World w, ExprInfo item) {
+    if (ReportConversion(item)) { return item.Conversion; }
+    if (item.Status != "known" || !Known(item.Expected) || item.Type != item.Expected ||
+        item.Conversion != "identity") { return ""; }
+    let info = w.Types.Get(item.Type);
+    if (info.Def >= 0) { return ""; }
+    let name = info.Name;
+    if (name != "Option" && name != "fn" && name != "Shared?" &&
+        name != "List" && name != "Set" && name != "Dictionary") { return ""; }
+    let node = ReportValueNode(w, item);
+    if (node.Kind == "Null" && name == "Shared?") { return "nullable_shared"; }
+    if (BodyNone(node) && name == "Option") { return "contextual"; }
+    if (node.Kind == "Lambda" && name == "fn") {
+        // Late capture or control-flow errors also defeat completion.
+        if (ReportLambdaFailure(w, item.At)) { return ""; }
+        return "contextual";
+    }
+    if ((node.Kind == "List" || node.Kind == "Collection") && node.Children.Count == 0) {
+        return "contextual";
+    }
+    return "";
+}
+
+bool ReportHasConversion(World w, ExprInfo item) {
+    return ReportConversionKind(w, item) != "";
+}
+
+string ReportSourceType(World w, ExprInfo item, string kind) {
+    if (kind == "nullable_shared" && item.Type == item.Expected) { return "null"; }
+    let text = Display(w, item.Type);
+    if (item.Status == "known" || text == "") { return text; }
+    let info = w.Types.Get(item.Type);
+    if (info.Name != "fn") { return text; }
+    let node = ReportValueNode(w, item);
+    if (node.Kind != "Lambda") { return text; }
+    // A rejected lambda cannot acquire the requested environment rights.
+    // Keep the parameter/result signature and show the capture list's mode.
+    let tree = w.Project.Files[item.At.File].Tree;
+    var prefix = "";
+    foreach (let edge in node.Children) {
+        if (edge.Role != "capture") { continue; }
+        prefix = "borrow ";
+        if (Child(tree, edge.Child).Data == "mut") { prefix = "borrow mut "; break; }
+    }
+    var start = 0;
+    if (info.Mode == "borrow") { start = "borrow ".ByteLength; }
+    if (info.Mode == "borrow_mut") { start = "borrow mut ".ByteLength; }
+    return prefix + text.SliceBytes(start, text.ByteLength);
+}

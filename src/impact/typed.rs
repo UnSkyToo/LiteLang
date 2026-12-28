@@ -2,7 +2,7 @@
 //! plus type arguments, never the order-dependent linker symbol.
 use lite::{CheckedProgram, ast::*, workspace::Snapshot};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ProgramFacts<'a> {
     snapshot: &'a Snapshot,
@@ -10,6 +10,8 @@ pub(super) struct ProgramFacts<'a> {
     target: &'a str,
     definitions: BTreeMap<String, Span>,
     instances: BTreeMap<&'a str, &'a lite::mono::Instance>,
+    members: &'a BTreeMap<Span, Span>,
+    interfaces: BTreeMap<Span, &'a Interface>,
 }
 
 impl<'a> ProgramFacts<'a> {
@@ -17,9 +19,15 @@ impl<'a> ProgramFacts<'a> {
         snapshot: &'a Snapshot,
         target: &'a str,
         checked: &'a CheckedProgram,
+        members: &'a BTreeMap<Span, Span>,
     ) -> Self {
         let mut definitions = BTreeMap::new();
-        for f in &checked.program.functions {
+        for f in checked
+            .program
+            .functions
+            .iter()
+            .chain(checked.facts.lambdas.values())
+        {
             if f.name.span.file < snapshot.files.len() {
                 definitions.insert(f.name.text.clone(), f.name.span);
             }
@@ -43,49 +51,100 @@ impl<'a> ProgramFacts<'a> {
             target,
             definitions,
             instances,
+            members,
+            interfaces: checked
+                .program
+                .interfaces
+                .iter()
+                .flat_map(|i| i.methods.iter().map(move |m| (m.name.span, i)))
+                .collect(),
         }
     }
 
     fn label(&self, name: &str) -> String {
         let Some(i) = self.instances.get(name) else {
-            return name.replace('$', ".");
+            if name.starts_with("$lambda$") {
+                return "lambda".into();
+            }
+            return display_name(name);
         };
-        let label = i.declaration.replace('$', ".");
-        if i.arguments.is_empty() {
-            return label;
+        let mut label = if i.declaration.starts_with("$lambda$") {
+            "lambda".into()
+        } else {
+            display_name(&i.declaration)
+        };
+        let list = |args: &[Ty]| {
+            args.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !i.owner_arguments().is_empty()
+            && let Some((owner, method)) = label.rsplit_once('.')
+        {
+            label = format!("{owner}<{}>.{method}", list(i.owner_arguments()));
         }
-        let args = i
-            .arguments
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{label}<{args}>")
+        if !i.function_arguments().is_empty() {
+            label = format!("{label}<{}>", list(i.function_arguments()));
+        }
+        label
+    }
+
+    pub(super) fn instances(&self) -> Vec<Value> {
+        self.instances
+            .values()
+            .filter_map(|i| {
+                let site = *self.definitions.get(&i.declaration)?;
+                let mut row = self.effects(
+                    &i.symbol,
+                    site,
+                    self.checked.deps.reachable.contains(&i.symbol),
+                );
+                row["owner_type_arguments"] = json!(
+                    i.owner_arguments()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                );
+                row["function_type_arguments"] = json!(
+                    i.function_arguments()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                );
+                Some(row)
+            })
+            .collect()
     }
 
     fn effects(&self, name: &str, site: Span, concrete: bool) -> Value {
         let deps = &self.checked.deps;
+        let unknown = deps.unknown_indirect(name);
         let path=deps.path(name).into_iter().map(|step|json!({
-            "name":self.label(&step.name),"site":self.snapshot.location(step.span),"allocation":step.allocation
+            "name":self.label(&step.name),"site":self.snapshot.location(step.span),"allocation":step.allocation,
+            "indirect":step.indirect,"address":step.address,"taken_at":step.taken_at.map(|s|self.snapshot.location(s))
         })).collect::<Vec<_>>();
         json!({
             "target":self.target,"module":self.snapshot.files[site.file].module,
             "site":self.snapshot.location(site),"instance":self.label(name),
             "reachable":concrete,"io":deps.io(name),"effects":deps.effects(name),
-            "conditional_effects":deps.conditional(name),"requires_gc":deps.requires_gc(name),"gc_path":path,
+            "conditional_effects":deps.conditional(name),
+            "requires_gc":if deps.requires_gc(name) {Some(true)} else {unknown.is_none().then_some(false)},
+            "gc_path":path,"status":if unknown.is_some() {"blocked"} else {"known"},
+            "unknown_indirect":unknown.map(|s|self.snapshot.location(s)),
         })
     }
 
     pub(super) fn summaries(&self) -> Vec<Value> {
         let mut rows = vec![];
         for (name, site) in &self.definitions {
-            rows.push(self.effects(name, *site, self.instances.contains_key(name.as_str())));
+            rows.push(self.effects(name, *site, self.checked.deps.reachable.contains(name)));
         }
         for (name, i) in &self.instances {
             if !i.arguments.is_empty()
                 && let Some(site) = self.definitions.get(&i.declaration)
             {
-                rows.push(self.effects(name, *site, true));
+                rows.push(self.effects(name, *site, self.checked.deps.reachable.contains(*name)));
             }
         }
         rows
@@ -151,6 +210,9 @@ impl<'a> ProgramFacts<'a> {
     ) -> Vec<Value> {
         let mut rows = vec![];
         for (from, edges) in &self.checked.native.facts.calls {
+            if !self.checked.deps.reachable.contains(from) {
+                continue;
+            }
             for (to, span) in edges {
                 if span.file >= self.snapshot.files.len() {
                     continue;
@@ -163,23 +225,46 @@ impl<'a> ProgramFacts<'a> {
                 };
                 let source = Span::at(span.file, span.start, span.end);
                 let contract = self.checked.facts.dispatch.get(&source);
-                let interface = contract.and_then(|d| {
-                    self.checked
-                        .program
-                        .interfaces
+                let facts = &self.checked.facts;
+                let methods = self
+                    .members
+                    .get(&source)
+                    .and_then(|s| facts.contracts.get(s))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect::<BTreeSet<_>>();
+                let contracts = methods
+                    .into_iter()
+                    .filter_map(|s| self.interfaces.get(&s).map(|i| (i, s)))
+                    .collect::<Vec<_>>();
+                let selected = if contracts.is_empty() {
+                    include(*site, None)
+                } else {
+                    contracts
                         .iter()
-                        .find(|i| i.name.text == d.interface)
-                        .map(|i| i.name.span)
-                });
-                if !include(*site, interface) {
+                        .any(|(i, _)| include(*site, Some(i.name.span)))
+                };
+                if !selected {
                     continue;
                 }
+                let interface = match contracts.as_slice() {
+                    [(i, _)] => Some(&i.name),
+                    _ => None,
+                };
                 rows.push(json!({
                     "module":self.snapshot.files[span.file].module,"target":self.target,
                     "instance":self.label(from),"site":self.snapshot.location(source),
                     "callee":self.label(to),"definition":self.snapshot.location(*site),
-                    "interface":contract.map(|d|d.interface.replace('$',".")),
-                    "interface_definition":interface.map(|s|self.snapshot.location(s)),
+                    "owner_type_arguments":instance.owner_arguments().iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "function_type_arguments":instance.function_arguments().iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "indirect":facts.indirect.contains(&source),
+                    "interface":interface.map(|n|display_name(&n.text)),
+                    "interface_definition":interface.map(|n|self.snapshot.location(n.span)),
+                    "contracts":contracts.iter().map(|(i,m)|json!({
+                        "interface":display_name(&i.name.text),"interface_definition":self.snapshot.location(i.name.span),
+                        "definition":self.snapshot.location(*m)
+                    })).collect::<Vec<_>>(),
                     "method":contract.map(|d|&d.method),
                 }));
             }
@@ -191,6 +276,11 @@ impl<'a> ProgramFacts<'a> {
 fn concrete(ty: &Ty) -> bool {
     match ty {
         Ty::Param(_) | Ty::Error => false,
+        Ty::Function(sig) => {
+            sig.params.iter().all(|(_, t)| concrete(t))
+                && concrete(&sig.ret)
+                && sig.throws.as_ref().is_none_or(concrete)
+        }
         Ty::Generic(_, args) | Ty::Shared(SharedTarget { args, .. }, _) => {
             args.iter().all(concrete)
         }

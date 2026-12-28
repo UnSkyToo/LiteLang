@@ -35,7 +35,7 @@ pub fn entry_points(program: &Program) -> Vec<(String, Span)> {
     entries
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Dependencies {
     pub reachable: BTreeSet<String>,
     // One edge toward a nearest allocation. Each step strictly decreases the
@@ -44,13 +44,21 @@ pub struct Dependencies {
     streams: BTreeMap<String, Vec<&'static str>>,
     effects: BTreeMap<String, BTreeSet<String>>,
     conditional: BTreeMap<String, BTreeSet<String>>,
+    // A callback-parameterized path must stay in one calling context. Looking
+    // up its suffix by symbol alone could jump to a different invocation.
+    witnesses: BTreeMap<String, Vec<Step>>,
+    blocked: BTreeMap<String, Span>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Step {
     pub name: String,
     pub span: Span,
     pub allocation: bool,
+    pub address: bool,
+    pub indirect: bool,
+    /// Origin of a function value selected by this indirect application.
+    pub taken_at: Option<Span>,
 }
 
 impl Dependencies {
@@ -87,6 +95,9 @@ impl Dependencies {
                         name: name.clone(),
                         span: *span,
                         allocation: true,
+                        address: false,
+                        indirect: false,
+                        taken_at: None,
                     },
                 );
                 queue.push_back(function.as_str());
@@ -101,6 +112,9 @@ impl Dependencies {
                             name: callee.to_owned(),
                             span,
                             allocation: false,
+                            address: false,
+                            indirect: false,
+                            taken_at: None,
                         },
                     );
                     queue.push_back(parent);
@@ -151,6 +165,7 @@ impl Dependencies {
             reachable,
             next,
             streams,
+            ..Self::default()
         }
     }
 
@@ -184,18 +199,74 @@ impl Dependencies {
     /// Replace summaries only for concrete symbols present in the selected
     /// native plan. The open declaration summaries remain available for API.
     pub fn include_instances(&mut self, plan: &crate::mono::Plan) {
-        let mut native = Self::analyze(&plan.facts);
-        for instance in &plan.instances {
-            let name = &instance.symbol;
-            self.reachable.insert(name.clone());
-            self.conditional.remove(name);
-            self.next.remove(name);
-            self.streams.remove(name);
-            self.effects.remove(name);
+        if let Some(summaries) = &plan.summaries {
+            *self = summaries.clone();
+        } else if !plan.instances.is_empty() {
+            let native = Self::analyze(&plan.facts);
+            self.reachable.clone_from(&native.reachable);
+            for instance in &plan.instances {
+                let name = &instance.symbol;
+                self.clear(name);
+                self.merge(name, &native, name);
+            }
         }
-        self.next.append(&mut native.next);
-        self.effects.append(&mut native.effects);
-        self.streams.append(&mut native.streams);
+    }
+
+    pub(crate) fn clear(&mut self, name: &str) {
+        self.conditional.remove(name);
+        self.next.remove(name);
+        self.streams.remove(name);
+        self.effects.remove(name);
+        self.witnesses.remove(name);
+        self.blocked.remove(name);
+    }
+
+    pub(crate) fn merge(&mut self, name: &str, other: &Self, key: &str) {
+        for (out, source) in [
+            (&mut self.effects, &other.effects),
+            (&mut self.conditional, &other.conditional),
+        ] {
+            if let Some(set) = source.get(key) {
+                out.entry(name.into())
+                    .or_default()
+                    .extend(set.iter().cloned());
+            }
+        }
+        if let Some(io) = other.streams.get(key) {
+            let existing = self.streams.entry(name.into()).or_default();
+            *existing = STREAMS
+                .into_iter()
+                .filter(|s| existing.contains(s) || io.contains(s))
+                .collect();
+        }
+        if name == key
+            && let Some(step) = other.next.get(key)
+        {
+            self.next.insert(name.into(), step.clone());
+        }
+    }
+
+    pub(crate) fn witness(&mut self, name: &str, path: Vec<Step>) {
+        if !path.is_empty()
+            && self
+                .witnesses
+                .get(name)
+                .is_none_or(|p| p.len() > path.len())
+        {
+            self.witnesses.insert(name.into(), path);
+        }
+    }
+
+    pub(crate) fn block(&mut self, name: &str, site: Span) {
+        self.blocked.entry(name.into()).or_insert(site);
+        self.conditional
+            .entry(name.into())
+            .or_default()
+            .insert("indirect".into());
+    }
+
+    pub fn unknown_indirect(&self, name: &str) -> Option<Span> {
+        self.blocked.get(name).copied()
     }
 
     pub fn io(&self, function: &str) -> Vec<String> {
@@ -220,10 +291,13 @@ impl Dependencies {
     }
 
     pub fn requires_gc(&self, function: &str) -> bool {
-        self.next.contains_key(function)
+        self.next.contains_key(function) || self.witnesses.contains_key(function)
     }
 
     pub fn path(&self, function: &str) -> Vec<&Step> {
+        if let Some(path) = self.witnesses.get(function) {
+            return path.iter().collect();
+        }
         let mut path = Vec::new();
         let mut step = self.next.get(function);
         while let Some(s) = step {
@@ -243,6 +317,19 @@ impl Dependencies {
 
     pub fn strict_error_for(&self, root: &str, entry: Span) -> Option<Diagnostic> {
         let path = self.path(root);
+        if path.is_empty()
+            && let Some(site) = self.unknown_indirect(root)
+        {
+            return Some(
+                Diagnostic::new(
+                    "E0501",
+                    site,
+                    "--no-gc 无法证明间接调用的目标不依赖追踪式 GC",
+                )
+                .related(entry, format!("entry:{}", display_name(root)))
+                .related(site, "unknown_indirect_target"),
+            );
+        }
         let site = path.last()?;
         let root = display_name(root);
         let chain = std::iter::once(root.clone())
@@ -260,7 +347,17 @@ impl Dependencies {
             .map(|s| (display_name(&s.name), s.span))
             .collect();
         for step in path.iter().filter(|s| !s.allocation) {
-            error = error.related(step.span, format!("call:{}", display_name(&step.name)));
+            let role = if step.address {
+                "address"
+            } else if step.indirect {
+                "indirect_call"
+            } else {
+                "call"
+            };
+            error = error.related(step.span, format!("{role}:{}", display_name(&step.name)));
+            if let Some(value) = step.taken_at {
+                error = error.related(value, format!("address:{}", display_name(&step.name)));
+            }
         }
         Some(error.suggest(
             "enable_gc",

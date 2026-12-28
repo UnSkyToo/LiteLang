@@ -1,0 +1,255 @@
+import syntax.ast;
+
+FlowView FlowViewOf(World w, FlowGraph g, FlowPlace place, Site at) {
+    if (place.Def < 0 || !FlowIsView(w, w.TypeOf(at))) { return FlowNoView(); }
+    return g.Sources.TryGet(place.Def) ?? FlowView(0, w.Location(place.Def));
+}
+
+// A stable place uses existing storage. Independently computed results,
+// including a borrowed call's receiver, need a slot until the consumer ends.
+void FlowTemporary(World w, mut FlowGraph g, ast.Node value) {
+    let at = At(g.File, value);
+    let ty = w.TypeOf(at);
+    if (FlowResource(w, ty) && value.Kind != "String" && !FlowPath(w, g, value).Stable) {
+        g.Stack.Add(FlowDuty("temp", at, FlowNone()));
+    }
+}
+
+FlowView FlowReadLoan(mut World w, mut FlowGraph g, ast.Node value, bool callback) {
+    let at = At(g.File, value);
+    let place = FlowPath(w, g, value);
+    if (place.Def >= 0 && place.Stable) {
+        var kind = "borrow";
+        // A mutable environment is exclusive for both invocation and
+        // forwarding. This is independent of the parameter binding's mode.
+        if (callback && w.Types.Get(w.TypeOf(at)).Mode == "borrow_mut") { kind = "borrow_mut"; }
+        FlowAccess(mut g, place, at, kind);
+        return FlowViewOf(w, g, place, at);
+    }
+    let result = FlowExpr(mut w, mut g, value);
+    FlowTemporary(w, mut g, value);
+    return result;
+}
+
+void FlowCaptureLoans(World w, mut FlowGraph g, ast.Node lambda) {
+    let tree = g.Tree;
+    let file = g.File;
+    foreach (let edge in lambda.Children) {
+        if (edge.Role != "capture") { continue; }
+        let capture = Child(tree, edge.Child);
+        let name = Part(tree, capture, "name");
+        if (w.Seen.Contains(IssueKey(At(file, name), "E1702"))) { continue; }
+        let place = FlowPath(w, g, name);
+        var action = "borrow";
+        if (capture.Data == "mut") { action = "borrow_mut"; }
+        FlowAccess(mut g, place, At(file, name), action);
+    }
+}
+
+void FlowArgument(mut World w, mut FlowGraph g, ast.Node arg, string required) {
+    let value = Part(g.Tree, arg, "value");
+    let at = At(g.File, value);
+    if (arg.Data == "mut") {
+        let place = FlowPath(w, g, value);
+        if (place.Def >= 0 || Known(w.TypeOf(at))) {
+            FlowWritable(mut w, g, place, at, false, false);
+        }
+        if (place.Def < 0) { FlowExpr(mut w, mut g, value); }
+        else { FlowAccess(mut g, place, at, "borrow_mut"); }
+    } else if (arg.Data == "move" || (required == "move" && value.Kind != "Name" &&
+               value.Kind != "Member" && Unique(w, w.TypeOf(at)))) {
+        if (arg.Data == "move") {
+            if (!FlowMove(mut w, mut g, value)) { return; }
+        } else { FlowExpr(mut w, mut g, value); }
+        // Until actual entry the caller owns this argument, even though
+        // the original binding has already been emptied.
+        let place = FlowPath(w, g, value);
+        g.Stack.Add(FlowDuty("pending", at, place));
+    } else if (value.Kind == "Lambda") {
+        FlowCaptureLoans(w, mut g, value);
+    } else {
+        FlowReadLoan(mut w, mut g, value, true);
+    }
+}
+
+FlowView FlowCall(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let file = g.File;
+    let at = At(file, node);
+    let target = Part(tree, node, "target");
+    let mark = g.Stack.Count;
+    var mode = "read";
+    var modes = List<string>();
+    var permitted = false;
+    if (let call = w.Calls.TryGet(at)) {
+        mode = call.Mode;
+        modes = call.Modes;
+        permitted = call.Valid;
+    }
+    var reserve = -1;
+    var join = -1;
+    var result = FlowNoView();
+    if (target.Kind == "Member" || target.Kind == "OptionalMember") {
+        let base = Part(tree, target, "target");
+        let site = At(file, base);
+        let place = FlowPath(w, g, base);
+        if (mode == "mut") {
+            FlowWritable(mut w, g, place, site, true, false);
+            if (place.Def < 0) { FlowExpr(mut w, mut g, base); }
+            else if (place.Stable && !place.ThroughShared) {
+                reserve = g.Stack.Count;
+                if (!FlowAccess(mut g, place, site, "reserve")) { permitted = false; }
+            } else { FlowAccess(mut g, place, site, "borrow_mut"); }
+        } else {
+            let view = FlowReadLoan(mut w, mut g, base, false);
+            if (FlowIsView(w, w.TypeOf(at))) { result = FlowSource(mut w, g, base, view, at); }
+        }
+        if (target.Kind == "OptionalMember") {
+            let some = g.NewBlock();
+            join = g.NewBlock();
+            FlowOptional(w, mut g, base, some, join);
+            g.Begin(some);
+        }
+    } else if (target.Kind != "Invalid") {
+        FlowReadLoan(mut w, mut g, target, true);
+    }
+    let args = g.Stack.Count;
+    var i = 0;
+    foreach (let edge in node.Children) {
+        if (edge.Role == "arg") {
+            let arg = Child(tree, edge.Child);
+            FlowArgument(mut w, mut g, arg, modes.TryGet(i) ?? "read");
+            i += 1;
+        }
+    }
+    if (reserve >= 0 && permitted) { permitted = FlowActivate(mut g, reserve); }
+    i = args;
+    while (i < g.Stack.Count) {
+        let duty = g.Stack[i];
+        if (permitted && duty.Kind == "pending") {
+            g.Clean(at, -1, duty.Origin, "scope", "transfer");
+            g.Stack.Set(i, duty with { Kind = "passed" });
+        }
+        i += 1;
+    }
+    // Borrowed arguments are released on either outcome of the call.
+    // A subsequent ? splits the paths after this common epilogue.
+    FlowFinish(mut g, args, at);
+    if (join >= 0) { g.Jump(join); g.Begin(join); }
+    FlowFinish(mut g, mark, at);
+    return result;
+}
+
+void FlowAggregate(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let mark = g.Stack.Count;
+    let at = At(g.File, node);
+    // One partial aggregate owns its initialized prefix. In a dictionary
+    // the key of the next pair is still separate while computing its value.
+    if (node.Kind == "List" || node.Kind == "Collection" || node.Kind == "Interpolate") {
+        g.Stack.Add(FlowDuty("temp", at, FlowNone()));
+    }
+    foreach (let edge in node.Children) {
+        if (edge.Role == "type_arg" || edge.Role == "name") { continue; }
+        let child = Child(tree, edge.Child);
+        if (child.Kind == "Pair") {
+            let pair = g.Stack.Count;
+            let key = Part(tree, child, "key");
+            FlowExpr(mut w, mut g, key);
+            FlowTemporary(w, mut g, key);
+            FlowExpr(mut w, mut g, Part(tree, child, "value"));
+            FlowPop(mut g, pair);
+        } else if (child.Kind == "FieldUpdate" || child.Kind == "Spread") {
+            let value = Part(tree, child, "value");
+            FlowExpr(mut w, mut g, value);
+            if (child.Kind == "FieldUpdate") { FlowTemporary(w, mut g, value); }
+        } else {
+            FlowExpr(mut w, mut g, child);
+            if (node.Kind == "With") { FlowTemporary(w, mut g, child); }
+        }
+    }
+    FlowPop(mut g, mark);
+}
+
+FlowView FlowExpr(mut World w, mut FlowGraph g, ast.Node node) {
+    let tree = g.Tree;
+    let file = g.File;
+    let at = At(file, node);
+    let kind = node.Kind;
+    if (kind == "Name" || kind == "Member" || kind == "OptionalMember") {
+        let place = FlowPath(w, g, node);
+        if (place.Def >= 0) {
+            FlowAccess(mut g, place, at, "read");
+            return FlowViewOf(w, g, place, at);
+        }
+        if (kind != "Name") {
+            let base = Part(tree, node, "target");
+            let mark = g.Stack.Count;
+            FlowExpr(mut w, mut g, base);
+            FlowTemporary(w, mut g, base);
+            FlowFinish(mut g, mark, at);
+        }
+    } else if (kind == "Call" || kind == "Shared") {
+        return FlowCall(mut w, mut g, node);
+    } else if (kind == "BlockExpr") {
+        return FlowBlockExpr(mut w, mut g, node);
+    } else if (kind == "MatchExpr") {
+        return FlowMatch(mut w, mut g, node);
+    } else if (kind == "Propagate") {
+        let value = Part(tree, node, "target");
+        FlowExpr(mut w, mut g, value);
+        let success = g.NewBlock();
+        let failure = g.NewBlock();
+        g.Jump(success);
+        g.Jump(failure);
+        g.Begin(failure);
+        FlowUnwind(mut g, 0, at, "propagate");
+        g.Begin(success);
+    } else if (kind == "Unary") {
+        let operand = Part(tree, node, "operand");
+        if (node.Data == "move") { FlowMove(mut w, mut g, operand); }
+        else { FlowExpr(mut w, mut g, operand); }
+    } else if (kind == "Binary") {
+        if (node.Data == "&&" || node.Data == "||") {
+            let join = g.NewBlock();
+            FlowCondition(mut w, mut g, node, join, join);
+            g.Begin(join);
+        } else {
+            let left = Part(tree, node, "left");
+            let right = Part(tree, node, "right");
+            let mark = g.Stack.Count;
+            FlowExpr(mut w, mut g, left);
+            if (node.Data == "??") {
+                let join = g.NewBlock();
+                let fallback = g.NewBlock();
+                FlowOptional(w, mut g, left, join, fallback);
+                g.Begin(fallback);
+                FlowExpr(mut w, mut g, right);
+                g.Jump(join);
+                g.Begin(join);
+            } else {
+                FlowTemporary(w, mut g, left);
+                FlowExpr(mut w, mut g, right);
+                FlowTemporary(w, mut g, right);
+                FlowFinish(mut g, mark, at);
+            }
+        }
+    } else if (kind == "Index" || kind == "Slice") {
+        let mark = g.Stack.Count;
+        let base = Part(tree, node, "target");
+        let view = FlowReadLoan(mut w, mut g, base, false);
+        foreach (let edge in node.Children) {
+            if (edge.Role != "target") { FlowExpr(mut w, mut g, Child(tree, edge.Child)); }
+        }
+        FlowFinish(mut g, mark, at);
+        if (kind == "Slice" && FlowIsView(w, w.TypeOf(at))) {
+            return FlowSource(mut w, g, base, view, at);
+        }
+    } else if (kind == "FromEnd" || kind == "Spread" || kind == "FieldUpdate") {
+        FlowExpr(mut w, mut g, Part(tree, node, "value"));
+    } else if (kind == "List" || kind == "Collection" || kind == "With" || kind == "Interpolate") {
+        FlowAggregate(mut w, mut g, node);
+    }
+    // Literals have no access, and a Lambda body owns a different graph.
+    return FlowNoView();
+}

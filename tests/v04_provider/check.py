@@ -29,7 +29,7 @@ FILES = {
 def build(lite, project):
     for label in ("memory", "disk", "probe"):
         shutil.copytree(HERE / label, project / "src" / label)
-    for module in ("syntax", "semantics/source", "semantics/builtin"):
+    for module in ("syntax", "semantics/source", "semantics/merge", "semantics/builtin"):
         shutil.copytree(ROOT / "selfhost/src" / module, project / "src" / module)
     shutil.copyfile(HERE / "lite.toml", project / "lite.toml")
     for label in ("memory", "disk"):

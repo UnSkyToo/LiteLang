@@ -1,0 +1,43 @@
+// A lexical Windows path. Only Parse, Resolve, Join and the embedded
+// environment provider can introduce a new representation.
+pub type Path {
+    string Text;
+}
+
+pub enum PathError {
+    InvalidPath,
+    InvalidSegment,
+    InvalidBase
+}
+
+Path RawParse(string text) throws PathError;
+Path RawResolve(Path baseDirectory, Path input) throws PathError;
+Path RawJoin(Path parent, string segment) throws PathError;
+string RawParent(Path value);
+string RawFileName(Path value);
+
+pub Path Parse(string text) throws PathError {
+    return RawParse(text)?;
+}
+
+pub Path Resolve(Path baseDirectory, Path input) throws PathError {
+    return RawResolve(baseDirectory, input)?;
+}
+
+pub Path Join(Path parent, string segment) throws PathError {
+    return RawJoin(parent, segment)?;
+}
+
+pub Path? Parent(Path value) {
+    let text = RawParent(value);
+    if (text == "") { return None; }
+    return Some(Path(text));
+}
+
+pub string FileName(Path value) {
+    return RawFileName(value);
+}
+
+pub string ToString(Path value) {
+    return value.Text;
+}

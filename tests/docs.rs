@@ -15,10 +15,107 @@ fn lookup_example_and_selfhost_manifest_match_the_documented_bytes() {
     assert_eq!(example, include_str!("v04_language/lookup.lite"));
     lite::check(example, true).unwrap();
     let layout = include_str!("../docs/design/v0.4.0/modules.md");
+    // The v0.4.0 manual describes the frozen three-target project byte for byte.
     assert_eq!(
         blocks(layout, "toml")[0],
+        include_str!("fixtures/v04/selfhost/lite.toml")
+    );
+    assert_eq!(
+        format!("{}checker = \"cmd.checker\"\n", blocks(layout, "toml")[0]),
         include_str!("../selfhost/lite.toml")
     );
+}
+
+const BATCH: &str = include_str!("../examples/batch.lite");
+
+#[test]
+fn batch_example_preserves_lf_bytes_and_borrow_diagnostics() {
+    for doc in [
+        include_str!("../README.md"),
+        include_str!("../docs/design/v0.5.0/README.md"),
+    ] {
+        assert_eq!(blocks(doc, "csharp")[0], BATCH);
+    }
+    assert_eq!(BATCH, include_str!("fixtures/v04/controls/sample.lite"));
+    assert_eq!(BATCH, include_str!("checker/hand/batch/main.lite"));
+    assert_eq!(BATCH.len(), 674);
+    assert!(!BATCH.contains('\r') && BATCH.ends_with("}\n"));
+    lite::check(BATCH, true).unwrap();
+    lite::check(&BATCH.replace("x >= limit", "x > limit"), true).unwrap();
+
+    for (source, code, usage, binding) in [
+        (BATCH.replace("var total", "let total"), "E0201", 615, 574),
+        (BATCH.replace("[limit] ", ""), "E1702", 634, 518),
+    ] {
+        let errors = lite::check(&source, true).unwrap_err();
+        let error = &errors[0];
+        assert_eq!(error.code, code);
+        assert_eq!((error.primary.start, error.primary.end), (usage, usage + 5));
+        assert!(
+            error
+                .related
+                .iter()
+                .any(|(span, _)| (span.start, span.end) == (binding, binding + 5))
+        );
+    }
+
+    let wrong_sink = BATCH
+        .replace("Total : Sink<int>", "Total : Sink<string>")
+        .replace("Report(int item)", "Report(string item)")
+        .replace("this.Sum += item", "this.Sum += 1");
+    let errors = lite::check(&wrong_sink, true).unwrap_err();
+    assert_eq!(errors[0].code, "E1502");
+    assert_eq!(errors[0].expected_type.as_deref(), Some("Sink<int>"));
+    assert_eq!(errors[0].actual_type.as_deref(), Some("Sink<string>"));
+}
+
+#[test]
+fn readme_and_offline_guide_select_the_same_calls_and_captures() {
+    let query = |command: &str| {
+        for doc in [
+            include_str!("../README.md"),
+            include_str!("../tools/USAGE.md"),
+        ] {
+            assert!(
+                blocks(doc, "powershell")
+                    .iter()
+                    .any(|s| s.contains(command)),
+                "{command}"
+            );
+        }
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lite"))
+            .args(command.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let typed = query("type examples/batch.lite --span 596..648 --why --max-bytes 4096 --json");
+    assert_eq!(typed["version"], 2);
+    assert_eq!(typed["result"]["selected"]["start"], 596);
+    assert_eq!(typed["result"]["selected"]["end"], 648);
+    let call = &typed["result"]["call"];
+    assert_eq!(call["member"], "Batch<int>.ReportTo");
+    assert_eq!(call["owner_type_arguments"][0], "int");
+    assert_eq!(call["method_type_arguments"][0], "Total");
+    let owned = query("ownership examples/batch.lite --offset 615 --json");
+    assert_eq!(owned["result"]["ownership"]["argument_mode"], "mut");
+    assert_eq!(owned["result"]["captures"][0]["mode"], "read");
+    assert_eq!(owned["result"]["captures"][0]["name"], "limit");
+    let plan = query("rename examples/batch.lite --offset 518 --to minimum --json");
+    assert_eq!(plan["applied"], false);
+    let edits = plan["changeset"]["files"][0]["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 3);
+    for (edit, start) in edits.iter().zip([518, 623, 642]) {
+        assert_eq!(edit["start"], start);
+        assert_eq!(edit["end"], start + 5);
+        assert_eq!(edit["replacement"], "minimum");
+    }
+    let def = query(
+        "definition --project selfhost/lite.toml --target lexer --file src/cmd/lexer/main.lite --offset 4479 --json",
+    );
+    assert_eq!(def["symbol"]["qualified"], "syntax.scanner.Next");
+    assert_eq!(def["use"]["role"], "call");
 }
 
 #[test]

@@ -1,0 +1,5 @@
+int Main() {
+    var b = StringBuilder();
+    b.Append(string.From(move b));
+    return 0;
+}

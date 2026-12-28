@@ -1,0 +1,6 @@
+int Run(fn(move ListBuilder<int>) -> int f) {
+    var b = ListBuilder<int>();
+    b.Add(42);
+    return f(move b);
+}
+int Main() { return Run((move xs) => xs[0]); }

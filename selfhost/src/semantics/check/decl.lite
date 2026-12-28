@@ -1,0 +1,192 @@
+import syntax.ast;
+
+// Register the open owners first. Type parameters belong to their immediate
+// declaration, even when a method also refers to parameters of its record.
+bool DeclFlag(string flags, string value) {
+    var first = 0;
+    var i = 0;
+    while (i <= flags.ByteLength) {
+        if (i == flags.ByteLength || flags.ByteAt(i) == b',') {
+            if (flags.ViewBytes(first, i).Equals(value)) { return true; }
+            first = i + 1;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+int DeclId(World w, int file, ast.Node name) {
+    if (name.Kind != "Name" || name.Data == "_" || name.Data == "") { return -1; }
+    return w.Lookup(Site(file, name.Location.End - name.Data.ByteLength, name.Location.End));
+}
+
+int DeclHeader(mut World w, int file, int owner, ast.Node node) {
+    let tree = w.Project.Files[file].Tree;
+    let name = Part(tree, node, "name");
+    let def = DeclId(w, file, name);
+    if (def < 0) {
+        if (name.Kind == "Name" && name.Data == "_") {
+            w.Error(At(file, name), "E0101", "declaration_name_required", Absent());
+        }
+        return -1;
+    }
+    var params = ListBuilder<int>();
+    var args = ListBuilder<Ty>();
+    var members = ListBuilder<int>();
+    foreach (let edge in node.Children) {
+        if (edge.Role == "type_param") {
+            let p = Child(tree, edge.Child);
+            let id = DeclId(w, file, p);
+            if (id < 0) {
+                if (p.Kind == "Name" && p.Data == "_") {
+                    w.Error(At(file, p), "E0101", "type_parameter_name_required", Absent());
+                }
+                continue;
+            }
+            let ty = w.Types.Make(p.Data, id, List<Ty>());
+            let param = EmptyDecl() with { Owner = def, Node = p, Type = ty, Borrowed = p.Flags == "borrow" };
+            w.Decls.Set(id, param);
+            params.Add(id);
+            args.Add(ty);
+        }
+        if (edge.Role == "member" || edge.Role == "variant") {
+            let child = Child(tree, edge.Child);
+            let member = DeclHeader(mut w, file, def, child);
+            if (member < 0) { continue; }
+            let key = MemberKey(def, w.Name(member));
+            // The index has diagnosed duplicates. Keep the first binding
+            // and still check every later declaration and its body.
+            w.Members.Insert(key, member);
+            members.Add(member);
+        }
+    }
+    var ty = Unknown();
+    if (node.Kind == "TypeDecl" || node.Kind == "EnumDecl" || node.Kind == "Interface") {
+        ty = w.Types.Make(name.Data, def, List<Ty>.From(move args));
+    }
+    var mode = "read";
+    if (DeclFlag(node.Flags, "mut")) { mode = "mut"; }
+    let header = EmptyDecl() with {
+        Owner = owner, Node = node, Type = ty, Mode = mode, Params = List<int>.From(move params),
+        Members = List<int>.From(move members), Mutable = DeclFlag(node.Flags, "mutable") || mode == "mut",
+        Unique = DeclFlag(node.Flags, "unique"), IsKey = DeclFlag(node.Flags, "key")
+    };
+    w.Decls.Set(def, header);
+    return def;
+}
+
+// Contract methods may use their interface's parameters, but cannot
+// introduce their own parameters or impose a method-level where clause.
+// Inspect the syntax even if a damaged constraint produced no bound.
+bool DeclGenericContract(World w, Decl d) {
+    if (d.Node.Kind != "Function" || w.Kind(d.Owner) != "interface") { return false; }
+    foreach (let edge in d.Node.Children) {
+        if (edge.Role == "type_param" || edge.Role == "constraint") { return true; }
+    }
+    return false;
+}
+
+void DeclRequirements(mut World w, int file, int def, ast.Node node,
+                      mut DictionaryBuilder<int, Site> seen, mut ListBuilder<Requirement> bounds) {
+    let tree = w.Project.Files[file].Tree;
+    let name = Part(tree, node, "parameter");
+    let param = DeclId(w, file, name);
+    let at = At(file, name);
+    let own = w.Kind(param) == "type_parameter" && w.Get(param).Owner == def;
+    if (!own && w.Kind(w.Get(def).Owner) != "interface" &&
+        (param >= 0 || DeclArity(name.Data) >= 0 || DeclBuiltinValue(name.Data))) {
+        let related = w.Location(param);
+        w.Error(at, "E1502", "constraint_parameter", related);
+    }
+    if (own) {
+        if (let prior = seen.TryGet(param)) {
+            w.Error(at, "E1502", "duplicate_where", prior);
+        } else { seen.Add(param, at); }
+    }
+    foreach (let edge in node.Children) {
+        if (edge.Role != "bound") { continue; }
+        let bound = Child(tree, edge.Child);
+        let ty = DeclRead(mut w, file, bound, true);
+        if (own && Known(ty)) { bounds.Add(Requirement(param, ty, At(file, bound))); }
+    }
+}
+
+void DeclSignature(mut World w, int def, Decl d) {
+    let at = w.Location(def);
+    let file = at.File;
+    if (DeclGenericContract(w, d)) {
+        // Keep the parameters and bound uses available for signature recovery.
+        w.Error(at, "E1001", "generic_interface_method", Absent());
+    }
+    let tree = w.Project.Files[file].Tree;
+    var ty = d.Type;
+    var failure = Unknown();
+    var params = ListBuilder<ParamInfo>();
+    var bounds = ListBuilder<Requirement>();
+    var seen = DictionaryBuilder<int, Site>();
+    var interfaces = ListBuilder<Ty>();
+    var body = false;
+    foreach (let edge in d.Node.Children) {
+        let part = Child(tree, edge.Child);
+        let role = edge.Role;
+        if (role == "type" || role == "payload" || role == "return") {
+            ty = DeclRead(mut w, file, part, false);
+        } else if (role == "throws") {
+            failure = DeclRead(mut w, file, part, false);
+        } else if (role == "param") {
+            let id = DeclId(w, file, Part(tree, part, "name"));
+            let input = DeclRead(mut w, file, Part(tree, part, "type"), false);
+            if (id >= 0) {
+                let header = EmptyDecl() with { Owner = def, Node = part, Type = input, Mode = part.Data };
+                w.Decls.Set(id, header);
+            }
+            params.Add(ParamInfo(id, input, part.Data));
+        } else if (role == "implements") {
+            let contract = DeclRead(mut w, file, part, true);
+            if (Known(contract)) { interfaces.Add(contract); }
+        } else if (role == "constraint") {
+            DeclRequirements(mut w, file, def, part, mut seen, mut bounds);
+        } else if (role == "body") { body = true; }
+    }
+    let complete = d with {
+        Type = ty, Throws = failure, Inputs = List<ParamInfo>.From(move params),
+        Bounds = List<Requirement>.From(move bounds), Implements = List<Ty>.From(move interfaces)
+    };
+    w.Decls.Set(def, complete);
+    if (body) {
+        let row = w.Bodies.Count;
+        w.Functions.Add(def, row);
+        w.Bodies.Add(Body(def, At(file, d.Node), d.Node, ty, failure, -1));
+    }
+}
+
+void DeclareAll(mut World w) {
+    var file = 0;
+    while (file < w.Project.Files.Count) {
+        let tree = w.Project.Files[file].Tree;
+        let root = Child(tree, tree.Root);
+        foreach (let edge in root.Children) {
+            if (edge.Role == "decl") { DeclHeader(mut w, file, -1, Child(tree, edge.Child)); }
+        }
+        file += 1;
+    }
+    // Resolver headers are in file and source order, before local bindings.
+    var def = 0;
+    var ordered = ListBuilder<int>();
+    while (def < w.Decls.Count) {
+        let kind = w.Decls[def].Node.Kind;
+        if (kind != "Invalid" && kind != "Name" && kind != "Parameter") {
+            let d = w.Get(def);
+            DeclSignature(mut w, def, d);
+            ordered.Add(def);
+        }
+        def += 1;
+    }
+    let headers = List<int>.From(move ordered);
+    DeclLayouts(mut w, headers);
+    foreach (let id in headers) {
+        let d = w.Get(id);
+        DeclValidate(mut w, id, d);
+        DeclContracts(mut w, id, d);
+    }
+}

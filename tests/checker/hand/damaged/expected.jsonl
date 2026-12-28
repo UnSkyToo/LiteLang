@@ -1,0 +1,5 @@
+{"event":"Call","file":"main.lite","start":216,"end":224,"declaration":{"file":"main.lite","start":130,"end":134,"kind":"method"},"receiver_type":"Pair<byte>","receiver_mode":"read","result_type":"byte","valid":true}
+{"event":"Conversion","file":"main.lite","start":216,"end":224,"role":"return","from":"byte","to":"int","kind":"numeric_widening"}
+{"event":"Diagnostic","file":"main.lite","start":61,"end":65,"code":"E0005","$within":true}
+{"event":"Diagnostic","file":"main.lite","start":87,"end":92,"code":"E0104"}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

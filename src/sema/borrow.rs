@@ -2,12 +2,16 @@
 //! of a foreach. The flow slot identifies the declaration even under shadowing.
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Loan {
     slot: Slot,
+    definition: Span,
     path: String,
     shared: bool,
     access: Access,
     span: Span,
+    reservation: Option<Span>,
+    errors_at_start: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,7 +32,22 @@ impl Access {
 }
 
 impl Loan {
+    fn event(&self, action: &'static str, related: Option<Span>) -> Op {
+        Op::Access(crate::facts::Access {
+            site: self.span,
+            definition: self.definition,
+            action,
+            path: self.path.clone(),
+            related,
+        })
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
+        // A reservation permits transient reads. A new reservation must
+        // still exclude any earlier loan since that loan outlives this call.
+        if self.reservation.is_some() && other.access == Access::Read {
+            return false;
+        }
         if self.access == Access::Read && other.access == Access::Read {
             return false;
         }
@@ -55,10 +74,13 @@ impl Checker<'_, '_> {
         let local = &self.locals[self.index(name)?];
         Some(Loan {
             slot: local.slot,
+            definition: local.name.span,
             path: name.text.clone(),
             shared: local.value.shared_path,
             access,
             span: name.span,
+            reservation: None,
+            errors_at_start: self.errors.len(),
         })
     }
 
@@ -94,6 +116,12 @@ impl Checker<'_, '_> {
         let Some(first) = self.loans.iter().find(|loan| loan.conflicts(current)) else {
             return false;
         };
+        let first = first.clone();
+        self.report_conflict(&first, current);
+        true
+    }
+
+    fn report_conflict(&mut self, first: &Loan, current: &Loan) {
         // The expression is read for type checking before the caller can
         // request a write loan. Report the final access mode just once.
         let mut d = Diagnostic::new(
@@ -105,16 +133,23 @@ impl Checker<'_, '_> {
             ),
         )
         .related(first.span, "previous_borrow");
+        if let Some(call) = first.reservation {
+            d = d.related(call, "receiver_call");
+        }
         d.paths = vec![first.diagnostic_path(), current.diagnostic_path()];
         if let Some(previous) = self.errors.last_mut()
             && previous.code == d.code
             && previous.primary == d.primary
+            && previous.related == d.related
         {
             *previous = d;
         } else {
+            // The value read and the following loan are two checks of the
+            // same use. Its conflict has one cause and one site in the CFG.
+            self.flow
+                .record(current.event("conflict", Some(first.span)));
             self.errors.push(d);
         }
-        true
     }
 
     pub(super) fn read(&mut self, name: &Name) -> Value {
@@ -128,16 +163,38 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn check_access(&mut self, expr: &Expr, write: bool) {
-        if self.loans.is_empty() {
-            return;
-        }
         let access = if write { Access::Write } else { Access::Read };
         if let Some(loan) = self.place(expr, access) {
+            self.flow.record(loan.event(access.label(), None));
             self.conflict(&loan);
         }
     }
 
+    // A getter or an indexed load produces a value in a fresh destination.
+    // A user field is an address passed to the callee, even for an int.
+    // Keep the evaluation-time access checks on the original base in both cases.
+    fn detached(&self, mut expr: &Expr) -> bool {
+        loop {
+            match &expr.kind {
+                ExprKind::Member(base, field) => {
+                    if self.facts.builtins.contains_key(&field.span) {
+                        return true;
+                    }
+                    expr = base;
+                }
+                ExprKind::Index(..) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn borrow(&mut self, expr: &Expr, write: bool) {
+        if !write && self.temporary(expr) {
+            self.flow.stage_temporary(expr.span);
+        }
+        if !write && self.detached(expr) {
+            return;
+        }
         let access = if write { Access::Write } else { Access::Read };
         if let Some(loan) = self.place(expr, access)
             && !self.conflict(&loan)
@@ -145,7 +202,84 @@ impl Checker<'_, '_> {
             if write {
                 self.flow.set_count(loan.slot, None);
             }
+            self.flow
+                .record(loan.event(if write { "borrow_mut" } else { "borrow" }, None));
             self.loans.push(loan);
+        }
+    }
+
+    pub(super) fn borrow_receiver(&mut self, base: &Expr, write: bool, call: Span) {
+        self.facts
+            .receiver_modes
+            .insert(call, if write { Mode::Mut } else { Mode::Read });
+        if !write || body::root_name(base).is_none() {
+            self.borrow(base, write);
+            return;
+        }
+        let Some(mut loan) = self.place(base, Access::Write) else {
+            return;
+        };
+        if loan.shared {
+            self.borrow(base, true);
+        } else if !self.conflict(&loan) {
+            loan.reservation = Some(call);
+            self.flow.record(loan.event("reserve", Some(call)));
+            self.loans.push(loan);
+        }
+    }
+
+    pub(super) fn activate_receiver(&mut self, mark: usize, call: Span) {
+        self.flow.finish_call(call);
+        if let Some(receiver) = self.loans.get(mark).filter(|l| l.reservation == Some(call)) {
+            let receiver = receiver.clone();
+            let mut active = receiver.clone();
+            active.reservation = None;
+            if self.errors.len() != receiver.errors_at_start
+                || self.facts.invalid_calls.contains(&call)
+            {
+                self.flow.record(receiver.event("cancel", Some(call)));
+            } else if let Some(other) = self.loans[mark + 1..]
+                .iter()
+                .find(|l| active.conflicts(l))
+                .cloned()
+            {
+                self.report_conflict(&receiver, &other);
+                self.facts.invalid_calls.insert(call);
+                self.flow.record(receiver.event("cancel", Some(other.span)));
+            } else {
+                // No writes are possible during preparation. Collection
+                // primitives already committed their success postconditions.
+                self.flow.record(receiver.event("activate", Some(call)));
+            }
+        }
+        // Constructors consume their payloads. User calls (including
+        // indirect ones) and instance methods borrow materialized operands.
+        let borrowed =
+            self.call_sites.contains_key(&call) || self.facts.receiver_modes.contains_key(&call);
+        self.flow
+            .finish_temporaries(call, borrowed.then_some("call"));
+        self.release_loans(mark, call);
+    }
+
+    pub(super) fn end_loans(&mut self, mark: usize, site: Span) {
+        self.flow.finish_temporaries(site, Some("index"));
+        self.release_loans(mark, site);
+    }
+
+    fn release_loans(&mut self, mark: usize, site: Span) {
+        for loan in self.loans[mark..].iter().rev() {
+            self.flow.record(loan.event("release", Some(site)));
+        }
+    }
+
+    pub(super) fn abandon_loans(&mut self, mark: usize, site: Span) {
+        for loan in self.loans[mark..].iter().rev() {
+            let action = if loan.reservation.is_some() {
+                "cancel"
+            } else {
+                "release"
+            };
+            self.flow.record(loan.event(action, Some(site)));
         }
     }
 
@@ -197,6 +331,9 @@ pub(super) struct Loops(Vec<LoopTarget>);
 struct LoopTarget {
     head: BlockId,
     done: BlockId,
+    locals: usize,
+    loans: usize,
+    back: Option<Span>,
 }
 
 impl Checker<'_, '_> {
@@ -209,8 +346,26 @@ impl Checker<'_, '_> {
             );
             return;
         };
-        self.flow
-            .jump(if is_break { target.done } else { target.head });
+        let (head, done, locals, loans, back) = (
+            target.head,
+            target.done,
+            target.locals,
+            target.loans,
+            target.back,
+        );
+        self.cleanup_exit(
+            span,
+            if is_break { "break" } else { "continue" },
+            locals,
+            loans,
+        );
+        if is_break {
+            self.flow.jump(done);
+        } else if let Some(edge) = back {
+            self.flow.back_edge(head, edge);
+        } else {
+            self.flow.jump(head);
+        }
         self.flow.returned();
     }
 
@@ -245,17 +400,36 @@ impl Checker<'_, '_> {
             _ => None,
         };
         self.flow.branch(count.map(|n| n > 0), enter, done);
-        self.loops.0.push(LoopTarget { head: next, done });
+        self.loops.0.push(LoopTarget {
+            head: next,
+            done,
+            locals: self.locals.len(),
+            loans: self.loans.len(),
+            back: None,
+        });
         self.flow.enter(enter);
-        self.block(body, Some((binding, Value::new(element))));
+        let old = self.scope;
+        self.scope = self.locals.len();
+        self.bind(binding, Value::new(element), false);
+        if let Some(local) = self.locals.get_mut(self.scope) {
+            // foreach projects an element of the borrowed source. It is not
+            // a second owner of a string, list, or record payload.
+            local.owned = false;
+        }
+        self.statements(body);
+        self.cleanup_exit(source.span, "iteration", self.scope, self.loans.len());
+        self.locals.truncate(self.scope);
+        self.scope = old;
         self.flow.jump(next);
         self.flow.enter(next);
         if count.is_none_or(|n| n > 1) {
-            self.flow.jump(enter);
+            self.flow.back_edge(enter, source.span);
         }
         self.flow.jump(done);
         self.loops.0.pop();
         self.flow.enter(done);
+        self.flow.finish_temporaries(source.span, Some("foreach"));
+        self.release_loans(mark, source.span);
         self.loans.truncate(mark);
     }
 
@@ -263,13 +437,19 @@ impl Checker<'_, '_> {
         let head = self.flow.block();
         let enter = self.flow.block();
         let done = self.flow.block();
-        self.loops.0.push(LoopTarget { head, done });
+        self.loops.0.push(LoopTarget {
+            head,
+            done,
+            locals: self.locals.len(),
+            loans: self.loans.len(),
+            back: Some(condition.span),
+        });
         self.flow.jump(head);
         self.flow.enter(head);
         self.condition(condition, enter, done);
         self.flow.enter(enter);
         self.block(body, None);
-        self.flow.jump(head);
+        self.flow.back_edge(head, condition.span);
         self.loops.0.pop();
         self.flow.enter(done);
     }
@@ -287,6 +467,42 @@ mod tests {
         );
         assert!(!errors.is_empty());
         errors
+    }
+
+    #[test]
+    fn reservation_excludes_borrowed_fields_and_live_captures_but_allows_finished_reads() {
+        let source = "mutable type T {
+            mut int N;
+            int Get() { return this.N; }
+            mut void Add(int n) { this.N += n; }
+            mut void Call(borrow fn() -> int f) { this.N += f(); }
+        }
+        int Main() { var t = T(21); t.Add(t.Get()); return t.N; }";
+        crate::check(source, true).unwrap();
+        for stmt in ["t.Add(t.N);", "t.Call([t] () => t.N);"] {
+            let src = source.replace("t.Add(t.Get());", stmt);
+            let ds = errors(&src, "E0204");
+            assert_eq!(ds.len(), 1);
+            assert_eq!(ds[0].paths[0].1, "write");
+            assert_eq!(ds[0].paths[1].1, "read");
+            assert!(ds[0].related.iter().any(|(_, r)| r == "receiver_call"));
+        }
+    }
+
+    #[test]
+    fn explicit_mut_and_rebinding_never_receive_reservation_privileges() {
+        let source = "void Use(mut ListBuilder<int> rows, int n) {}
+            int Main() { var b = ListBuilder<int>(); Use(mut b, b.Count); return 0; }";
+        let ds = errors(source, "E0204");
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].paths[1].0, "b.Count");
+        for expr in [
+            "b.Add({ b = ListBuilder<int>(); yield 1; });",
+            "b.Add({ let old = move b; yield 1; });",
+            "foreach (let n in b) { b.Add(n); }",
+        ] {
+            errors(&source.replace("Use(mut b, b.Count);", expr), "E0204");
+        }
     }
 
     #[test]

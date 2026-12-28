@@ -1,0 +1,1 @@
+interface I { void Run<T>(T x); } int Main() { return 0; }

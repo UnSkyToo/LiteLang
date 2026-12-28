@@ -1,0 +1,2 @@
+int Grow<T>(T x) { return Grow([x]); }
+int Main() { return Grow(0); }

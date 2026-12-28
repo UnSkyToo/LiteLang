@@ -1,0 +1,394 @@
+import syntax.ast;
+
+bool StartsValue(Parser p) {
+    if (p.Done()) { return false; }
+    if (p.Current.Kind != "symbol" && p.Current.Kind != "word") { return true; }
+    return p.HasName() || p.At("(") || p.At("-") || p.At("!") || p.At("[") ||
+           p.At("{") || p.At("shared") || p.At("match") || p.At("true") ||
+           p.At("false") || p.At("null");
+}
+
+int Power(Parser p) {
+    if (p.At("??")) { return 1; }
+    if (p.At("||")) { return 2; }
+    if (p.At("&&")) { return 3; }
+    if (p.At("==") || p.At("!=")) { return 4; }
+    if (p.At("<") || p.At("<=") || p.At(">") || p.At(">=")) { return 5; }
+    if (p.At("+") || p.At("-")) { return 6; }
+    if (p.At("*") || p.At("/") || p.At("%")) { return 7; }
+    return 0;
+}
+
+// The syntax layer accepts signed-64-bit magnitudes. Keep the decimal
+// spelling so the checker can distinguish 2147483648 from -2147483648.
+bool TooLarge(string digits) {
+    let limit = "9223372036854775807";
+    if (digits.ByteLength < limit.ByteLength) { return false; }
+    var first = 0;
+    while (first < digits.ByteLength && digits.ByteAt(first) == b'0') { first += 1; }
+    let count = digits.ByteLength - first;
+    if (count != limit.ByteLength) { return count > limit.ByteLength; }
+    var i = 0;
+    while (i < count) {
+        let digit = digits.ByteAt(first + i);
+        let maximum = limit.ByteAt(i);
+        if (digit != maximum) { return digit > maximum; }
+        i += 1;
+    }
+    return false;
+}
+
+ast.NodeId Atom(mut Parser p, int depth) {
+    let token = p.Current;
+    if (p.HasName()) { return Name(mut p, true, depth); }
+    if (token.Kind == "String" || token.Kind == "Interpolate") {
+        return StringValue(mut p, depth);
+    }
+    if (token.Kind == "Byte" || token.Kind == "Char") {
+        p.Advance();
+        if (token.Kind == "Byte") { return p.Leaf(ast.NodeKind.ByteNode, token.At, token.Data); }
+        return p.Leaf(ast.NodeKind.CharNode, token.At, token.Data);
+    }
+    if (p.Eat("null")) { return p.Leaf(ast.NodeKind.NullNode, token.At, ""); }
+    if (token.Kind == "Integer" || p.At("true") || p.At("false")) {
+        let raw = p.Text();
+        if (token.Kind == "Integer" && TooLarge(raw)) {
+            p.Fail("E0007", "");
+            return p.Leaf(ast.NodeKind.ErrorExprNode, token.At, "E0007");
+        }
+        p.Advance();
+        if (token.Kind == "Integer") { return p.Leaf(ast.NodeKind.IntegerNode, token.At, raw); }
+        return p.Leaf(ast.NodeKind.BooleanNode, token.At, raw);
+    }
+    return p.Gap(ast.NodeKind.ErrorExprNode, "expression");
+}
+
+// Each call accumulates only its direct arguments. The builder belonging to an
+// inner call is frozen before its id can become part of the outer argument.
+void Arguments(mut Parser p, int depth, mut ListBuilder<ast.Edge> edges) {
+    p.Need("(");
+    if (p.Eat(")")) { return; }
+    while (!p.Stopped && p.Fault == "") {
+        let start = p.Start();
+        let mode = Mode(mut p);
+        let value = Expression(mut p, depth + 1, 1);
+        let arg = p.ThroughLast(ast.NodeKind.ArgumentNode, start, [ast.Edge("value", value)], mode);
+        Add(mut edges, "arg", arg);
+        if (p.Eat(",")) { continue; }
+        if (p.Done() || Close(p) || p.At(";") || StatementStart(p)) { break; }
+        if (!StartsValue(p) && !p.At("move") && !p.At("mut")) {
+            let bad = p.Start();
+            let error = Recover(mut p, "argument", ast.NodeKind.ErrorExprNode, bad, depth);
+            let children = [ast.Edge("value", error)];
+            Add(mut edges, "arg", p.ThroughLast(ast.NodeKind.ArgumentNode, bad, children, "read"));
+            if (!p.Eat(",")) { break; }
+        } else {
+            p.Need(",");
+        }
+    }
+    p.Need(")");
+}
+
+// Only probe a bare collection name in prefix position. A member named Set
+// and a generic call such as Set<T>() remain ordinary names and calls.
+bool Initializer(Parser p) {
+    if (!p.At("Dictionary") && !p.At("DictionaryBuilder") &&
+        !p.At("Set") && !p.At("SetBuilder")) { return false; }
+    var cursor = p.Cursor;
+    let next = Read(p.Source, mut cursor);
+    return Spells(p.Source, next, "{") ||
+           (Spells(p.Source, next, "<") && Generic(p.Source, cursor, true));
+}
+
+ast.NodeId Item(mut Parser p, int depth, bool dictionary) {
+    let start = p.Start();
+    if (p.Eat("..")) {
+        let source = Expression(mut p, depth + 2, 1);
+        return p.Make(ast.NodeKind.SpreadNode, start, [ast.Edge("value", source)], "", "");
+    }
+    if (!dictionary) { return Expression(mut p, depth + 1, 1); }
+    let key = Expression(mut p, depth + 2, 1);
+    if (!p.Eat(":")) { p.Missing(":", "insert_missing_token"); }
+    let value = Expression(mut p, depth + 2, 1);
+    let pair = [ast.Edge("key", key), ast.Edge("value", value)];
+    return p.Make(ast.NodeKind.PairNode, start, pair, "", "");
+}
+
+void Items(mut Parser p, int depth, bool dictionary, mut ListBuilder<ast.Edge> items) {
+    p.Advance();
+    while (!p.Done() && !Close(p) && !p.At(";")) {
+        let before = p.Start();
+        let item = Item(mut p, depth, dictionary);
+        if (p.At(":")) {
+            // Skip a misplaced pair or second colon without consuming the collection close.
+            let skipped = Synchronize(mut p, "argument", ",", before, depth);
+            Add(mut items, "item", p.Leaf(ast.NodeKind.ErrorExprNode, skipped, "E0005"));
+        } else {
+            Add(mut items, "item", item);
+        }
+        if (p.Eat(",")) { continue; }
+        if (before == p.Start() || (!StartsValue(p) && !p.At(".."))) { break; }
+        p.Need(",");
+    }
+}
+
+ast.NodeId Collection(mut Parser p, int depth) {
+    let start = p.Start();
+    var items = ListBuilder<ast.Edge>();
+    if (p.At("[")) {
+        Items(mut p, depth, false, mut items);
+        p.Need("]");
+        return p.Make(ast.NodeKind.ListNode, start, List<ast.Edge>.From(move items), "", "");
+    }
+    let text = p.Text();
+    p.Advance();
+    TypeArguments(mut p, mut items, depth, "type_arg");
+    Items(mut p, depth, text == "Dictionary" || text == "DictionaryBuilder", mut items);
+    p.Need("}");
+    return p.Make(ast.NodeKind.CollectionNode, start, List<ast.Edge>.From(move items), text, "");
+}
+
+ast.NodeId Prefix(mut Parser p, int depth) {
+    let start = p.Start();
+    if (p.At("match")) { return MatchNode(mut p, depth, true); }
+    if (p.At("{")) { return Block(mut p, depth, ast.NodeKind.BlockExprNode); }
+    if (p.At("[") || Initializer(p)) { return Collection(mut p, depth); }
+    if (p.Eat("(")) {
+        let id = Expression(mut p, depth + 1, 1);
+        p.Need(")");
+        let inner = p.Tree.SyntaxAt(id);
+        if (inner.Location.Start == inner.Location.End && ast.Spelling(inner.Tag) == "ErrorExpr") { return id; }
+        let location = p.Since(start);
+        return p.Tree.AddSyntax(inner with { Location = location });
+    }
+    if (p.At("-") || p.At("!")) {
+        let op = p.Text();
+        p.Advance();
+        let operand = Expression(mut p, depth + 1, 8);
+        return p.ThroughLast(ast.NodeKind.UnaryNode, start, [ast.Edge("operand", operand)], op);
+    }
+    if (p.Eat("shared")) {
+        var args = ListBuilder<ast.Edge>();
+        Add(mut args, "type", TypeRef(mut p, depth + 1));
+        Arguments(mut p, depth, mut args);
+        return p.Make(ast.NodeKind.SharedNode, start, List<ast.Edge>.From(move args), "", "");
+    }
+    return Atom(mut p, depth);
+}
+
+ast.NodeId Endpoint(mut Parser p, int depth) {
+    let start = p.Start();
+    if (!p.Eat("^")) { return Expression(mut p, depth, 1); }
+    let value = Expression(mut p, depth + 1, 1);
+    return p.Make(ast.NodeKind.FromEndNode, start, [ast.Edge("value", value)], "", "");
+}
+
+ast.NodeId Subscript(mut Parser p, ast.NodeId target, int start, int depth) {
+    p.Advance();
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "target", target);
+    if (!p.At("..")) {
+        let first = Endpoint(mut p, depth + 1);
+        if (!p.At("..")) {
+            Add(mut edges, "index", first);
+            p.Need("]");
+            return p.Make(ast.NodeKind.IndexNode, start, List<ast.Edge>.From(move edges), "", "");
+        }
+        Add(mut edges, "start", first);
+    }
+    p.Advance();
+    if (!p.At("]")) {
+        Add(mut edges, "end", Endpoint(mut p, depth + 1));
+    }
+    p.Need("]");
+    return p.Make(ast.NodeKind.SliceNode, start, List<ast.Edge>.From(move edges), "", "");
+}
+
+void Fields(mut Parser p, int depth, bool binding, mut ListBuilder<ast.Edge> edges) {
+    p.Need("{");
+    while (!p.Done() && !Close(p) && !p.At(";")) {
+        let start = p.Start();
+        if (!p.HasName()) {
+            p.Fail("E0005", "identifier");
+            return;
+        } else {
+            let name = Name(mut p, false, depth);
+            let first = ast.Edge("name", name);
+            if (binding) {
+                p.Need(":");
+                let id = Name(mut p, false, depth);
+                let pair = [first, ast.Edge("binding", id)];
+                Add(mut edges, "field", p.Make(ast.NodeKind.FieldBindNode, start, pair, "", ""));
+            } else {
+                p.Need("=");
+                let value = Expression(mut p, depth + 1, 1);
+                let pair = [first, ast.Edge("value", value)];
+                Add(mut edges, "field", p.ThroughLast(ast.NodeKind.FieldUpdateNode, start, pair, ""));
+            }
+        }
+        if (p.Eat(",")) {
+            if (p.At("}") && !binding) { p.Fail("E0005", "identifier"); }
+            continue;
+        }
+        if (!p.HasName()) { break; }
+        p.Need(",");
+    }
+    if (binding && p.At("}") && edges.Count == 1) { p.Fail("E0005", "identifier"); }
+    p.Need("}");
+}
+
+ast.NodeId Postfix(mut Parser p, ast.NodeId left, int start, int depth, bool path) {
+    if (p.At("[")) { return Subscript(mut p, left, start, depth); }
+    let target = ast.Edge("target", left);
+    if (p.At(".") || p.At("?.")) {
+        let optional = p.At("?.");
+        p.Advance();
+        let name = Name(mut p, path, depth);
+        let pair = [target, ast.Edge("name", name)];
+        if (optional) { return p.Make(ast.NodeKind.OptionalMemberNode, start, pair, "", ""); }
+        return p.Make(ast.NodeKind.MemberNode, start, pair, "", "");
+    }
+    var edges = ListBuilder<ast.Edge>();
+    edges.Add(target);
+    if (p.At("(")) {
+        Arguments(mut p, depth, mut edges);
+        return p.Make(ast.NodeKind.CallNode, start, List<ast.Edge>.From(move edges), "", "");
+    }
+    if (p.Eat("with")) {
+        Fields(mut p, depth, false, mut edges);
+        return p.Make(ast.NodeKind.WithNode, start, List<ast.Edge>.From(move edges), "", "");
+    }
+    p.Advance();
+    if (p.Eat("(")) {
+        let pos = p.Start();
+        if (p.HasName()) {
+            let text = Path(mut p, false);
+            let span = p.Since(pos);
+            Add(mut edges, "mapping", p.Leaf(ast.NodeKind.NameNode, span, text));
+        } else {
+            p.Fail("E0803", "");
+        }
+        if (!p.Eat(")")) { p.Fail("E0803", ""); }
+    } else if (p.HasName()) {
+        p.Fail("E0803", "");
+    }
+    if (p.At(".") || p.At("?.")) {
+        let dot = p.Current.At;
+        let found = p.Text();
+        p.Report(ast.Diagnostic("E1102", dot, "", found, "error_node", dot));
+    }
+    return p.Make(ast.NodeKind.PropagateNode, start, List<ast.Edge>.From(move edges), "", "");
+}
+
+// Deepest is local to the current operand until it returns. Wrapping the
+// accumulated left operand adds one level to that entire subtree, including
+// statements inside a block expression, independently of Pratt recursion.
+ast.NodeId Expression(mut Parser p, int depth, int minimum) {
+    let at = p.Current.At;
+    let outer = p.Deepest;
+    if (!p.Check(depth, at)) { return p.Leaf(ast.NodeKind.ErrorExprNode, at, "E0006"); }
+    if (!StartsValue(p)) { return p.Gap(ast.NodeKind.ErrorExprNode, "expression"); }
+    p.Deepest = depth;
+    var path = p.HasName();
+    var left = Prefix(mut p, depth);
+    while (!p.Done()) {
+        let op = p.Current.At;
+        // A type application closes the qualified path. A further member
+        // cannot introduce a second list of type arguments on the same path.
+        path = path && p.At(".") && p.Previous > 0 && p.Source.ByteAt(p.Previous - 1) != b'>';
+        let power = Power(p);
+        let height = p.Deepest + 1;
+        if (power >= minimum) {
+            let text = p.Text();
+            p.Advance();
+            var next = power + 1;
+            if (power == 1) { next = power; }
+            let right = Expression(mut p, depth + 1, next);
+            let pair = [ast.Edge("left", left), ast.Edge("right", right)];
+            left = p.ThroughLast(ast.NodeKind.BinaryNode, at.Start, pair, text);
+        } else {
+            if (!p.At("(") && !p.At("[") && !p.At(".") && !p.At("?.") &&
+                !p.At("with") && !(p.At("?") && p.Tree.Get(left).Kind == "Call")) { break; }
+            left = Postfix(mut p, left, at.Start, depth, path);
+        }
+        if (!p.Check(height, op)) { break; }
+    }
+    if (p.Deepest < outer) { p.Deepest = outer; }
+    return left;
+}
+
+ast.NodeId Transfer(mut Parser p, int depth) {
+    let start = p.Start();
+    if (!p.Eat("move")) { return Expression(mut p, depth, 1); }
+    let value = Expression(mut p, depth + 1, 1);
+    return p.ThroughLast(ast.NodeKind.UnaryNode, start, [ast.Edge("operand", value)], "move");
+}
+
+ast.NodeId Pattern(mut Parser p, int depth) {
+    let start = p.Start();
+    var text = Path(mut p, false);
+    var types = ListBuilder<ast.Edge>();
+    if (p.At("<")) {
+        TypeArguments(mut p, mut types, depth, "arg");
+        p.Need(".");
+        if (p.HasName()) {
+            text = $"{text}.{p.Text()}";
+            p.Advance();
+        } else {
+            p.Fail("E0005", "identifier");
+        }
+    }
+    return p.Make(ast.NodeKind.PatternNode, start, List<ast.Edge>.From(move types), text, "");
+}
+
+ast.NodeId Arm(mut Parser p, int depth, bool expression) {
+    let start = p.Start();
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "pattern", Pattern(mut p, depth));
+    if (p.Eat("(")) {
+        Add(mut edges, "binding", Name(mut p, false, depth));
+        p.Need(")");
+    }
+    p.Need("=>");
+    if (expression) {
+        Add(mut edges, "body", Expression(mut p, depth + 1, 1));
+    } else {
+        Add(mut edges, "body", Block(mut p, depth, ast.NodeKind.BlockNode));
+    }
+    return p.ThroughLast(ast.NodeKind.ArmNode, start, List<ast.Edge>.From(move edges), "");
+}
+
+ast.NodeId MatchNode(mut Parser p, int depth, bool expression) {
+    let start = p.Start();
+    p.Advance();
+    p.Need("(");
+    var edges = ListBuilder<ast.Edge>();
+    Add(mut edges, "subject", Expression(mut p, depth + 1, 1));
+    p.Need(")");
+    p.Need("{");
+    if (p.At("}")) { p.Missing("arm", "error_node"); }
+    while (!p.Done() && !Close(p) && !p.At(";")) {
+        let before = p.Start();
+        if (!p.HasName()) {
+            Synchronize(mut p, "arm", "identifier", before, depth);
+        } else {
+            let arm = Arm(mut p, depth, expression);
+            if (p.Fault == "") {
+                Add(mut edges, "arm", arm);
+                if (expression && p.Eat(",")) { continue; }
+                if (expression && !p.HasName()) { break; }
+                if (expression) { p.Need(","); }
+                continue;
+            }
+            Synchronize(mut p, "arm", "", before, depth);
+        }
+        if (p.Eat(",")) { continue; }
+        if (before == p.Start()) { break; }
+    }
+    p.Need("}");
+    let kind = {
+        if (expression) { yield ast.NodeKind.MatchExprNode; }
+        yield ast.NodeKind.MatchStmtNode;
+    };
+    return p.Make(kind, start, List<ast.Edge>.From(move edges), "", "");
+}

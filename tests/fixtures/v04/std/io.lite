@@ -1,0 +1,43 @@
+pub type ByteRange {
+    pub int Start;
+    pub int End;
+    // Total bytes read before validation. The first bad interval may end early.
+    pub int InputLength;
+}
+
+pub enum InputError {
+    InvalidUtf8(ByteRange),
+    IoError(int),
+    TooLarge(int)
+}
+
+pub enum OutputError {
+    Stdout(int),
+    Stderr(int)
+}
+
+string RawRead() throws InputError;
+void RawWrite(string text) throws OutputError;
+void RawFlush() throws OutputError;
+void RawWriteErrorLine(string text) throws OutputError;
+
+pub string ReadStdinUtf8() throws InputError {
+    return RawRead()?;
+}
+
+pub void Write(string text) throws OutputError {
+    RawWrite(text)?;
+}
+
+pub void WriteLine(string text) throws OutputError {
+    Write(text)?;
+    Write("\n")?;
+}
+
+pub void FlushStdout() throws OutputError {
+    RawFlush()?;
+}
+
+pub void WriteErrorLine(string text) throws OutputError {
+    RawWriteErrorLine(text)?;
+}

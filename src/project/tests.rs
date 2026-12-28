@@ -586,6 +586,214 @@ fn invalid_type_parameters_and_constructors_point_to_the_declaration() {
 }
 
 #[test]
+fn generic_signatures_and_lambda_scopes_survive_file_mode_lowering() {
+    let dir = files(&[
+        (
+            "model",
+            "pub type Item {} pub type Fault {} pub interface Sink<T> { void Add(T x); }",
+        ),
+        (
+            "worker",
+            "import model as m;
+            pub interface Reader<T> where T : m.Sink<m.Item> { T Read(T value); }
+            pub type U {}
+            pub type Box<T> : m.Sink<T> {
+                pub U Map<U>(U arg, borrow fn(T) -> U throws m.Fault f) where U : m.Sink<T> {
+                    let fn: fn(m.Item) -> U = [arg] x => arg.Get<m.Item, T>(x);
+                    return arg;
+                }
+                pub U Next(U item) { return item; }
+            }
+            int x() { return 1; }
+            void Run(int n) {
+                Run([n] (x) => { let copy: int = x; return copy + n; }, x());
+            }",
+        ),
+    ]);
+    let (sources, p) = load_sources("app.lite", b"import worker;", &dir, true).unwrap();
+    assert!(sources.diagnostics.is_empty(), "{:?}", sources.diagnostics);
+    let t = Ty::Param("T".into());
+    let u = Ty::Param("U".into());
+    let item = Ty::Named("model$Item".into());
+    let reader = &p.interfaces[0];
+    assert_eq!(reader.methods[0].ret.ty, t);
+    assert_eq!(reader.methods[0].params[0].ty.ty, t);
+    let bound = &reader.constraints[0].bounds[0];
+    assert_eq!(bound.text, "model$Sink");
+    assert_eq!(bound.args[0].ty, item);
+    let owner = p
+        .types
+        .iter()
+        .find(|d| d.name.text == "worker$Box")
+        .unwrap();
+    let map = &owner.methods[0];
+    for bound in [&owner.implements[0], &map.constraints[0].bounds[0]] {
+        assert_eq!(bound.text, "model$Sink");
+        assert_eq!(bound.args[0].ty, t);
+    }
+    assert_eq!(map.ret.ty, u);
+    assert_eq!(owner.methods[1].ret.ty, Ty::Named("worker$U".into()));
+    let Ty::Function(callback) = &map.params[1].ty.ty else {
+        panic!()
+    };
+    assert_eq!(callback.params, [(Mode::Read, t.clone())]);
+    assert_eq!(callback.ret, u);
+    assert_eq!(callback.throws, Some(Ty::Named("model$Fault".into())));
+    let StmtKind::Bind {
+        annotation: Some(annotation),
+        init,
+        ..
+    } = &map.body[0].kind
+    else {
+        panic!()
+    };
+    let Ty::Function(local) = &annotation.ty else {
+        panic!()
+    };
+    assert_eq!(local.params, [(Mode::Read, item.clone())]);
+    assert_eq!(local.ret, u);
+    let ExprKind::Lambda(lambda) = &init.kind else {
+        panic!()
+    };
+    assert_eq!(lambda.captures[0].name.text, "arg");
+    let LambdaBody::Expr(body) = &lambda.body else {
+        panic!()
+    };
+    let ExprKind::Call(callee, actual) = &body.kind else {
+        panic!()
+    };
+    let ExprKind::Generic(member, args) = &callee.kind else {
+        panic!()
+    };
+    assert_eq!(args[0].ty, item);
+    assert_eq!(args[1].ty, t);
+    let ExprKind::Member(base, method) = &member.kind else {
+        panic!()
+    };
+    assert_eq!(method.text, "Get");
+    assert!(matches!(&base.kind, ExprKind::Name(n) if n.text == "arg"));
+    assert!(matches!(&actual[0].expr.kind, ExprKind::Name(n) if n.text == "x"));
+    let StmtKind::Expr(call) = &p.functions[1].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Call(_, args) = &call.kind else {
+        panic!()
+    };
+    let ExprKind::Lambda(lambda) = &args[0].expr.kind else {
+        panic!()
+    };
+    let LambdaBody::Block(body, _) = &lambda.body else {
+        panic!()
+    };
+    let StmtKind::Bind { init, .. } = &body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&init.kind, ExprKind::Name(n) if n.text == "x"));
+    let StmtKind::Return(Some(result)) = &body[1].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(_, left, right) = &result.kind else {
+        panic!()
+    };
+    assert!(matches!(&left.kind, ExprKind::Name(n) if n.text == "copy"));
+    assert!(matches!(&right.kind, ExprKind::Name(n) if n.text == "n"));
+    let ExprKind::Call(next, _) = &args[1].expr.kind else {
+        panic!()
+    };
+    assert!(matches!(&next.kind, ExprKind::Name(n) if n.text == "worker$x"));
+}
+
+#[test]
+fn private_type_uses_in_new_signatures_and_annotations_keep_exact_sites() {
+    let dir = files(&[(
+        "dep",
+        "type Hidden {} pub interface Sink<T> { void Add(T x); }",
+    )]);
+    let text = "import dep as d; type Local {}
+        pub interface Reader<T> where T : d.Sink<Local> { T Read(); }
+        pub type Box<T> : d.Sink<d.Hidden> {
+            pub void Call<U>(fn(d.Hidden) -> Local throws d.Hidden f) where U : d.Sink<Local> {
+                let g: fn(Local) -> d.Hidden = f;
+            }
+        }";
+    let (sources, _) = load_sources("app.lite", text.as_bytes(), &dir, true).unwrap();
+    let mut expected: Vec<_> = text
+        .match_indices("Hidden")
+        .map(|(pos, _)| (pos, 1))
+        .collect();
+    // The local annotation can use its module's private type.
+    expected.extend(
+        text.match_indices("Local")
+            .skip(1)
+            .take(3)
+            .map(|(pos, _)| (pos, 0)),
+    );
+    expected.sort();
+    let actual = sources
+        .diagnostics
+        .iter()
+        .map(|d| {
+            assert_eq!(d.code, "E0604");
+            assert_eq!(d.related[0].1, "private_declaration");
+            let original = d.related[0].0;
+            assert_eq!(
+                &text[d.primary.start..d.primary.end],
+                &sources.files[original.file].text[original.start..original.end]
+            );
+            (d.primary.start, original.file)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn discarded_callback_argument_cannot_steal_a_private_siblings_site() {
+    let dir = files(&[("dep", "type Secret {}")]);
+    let source = "import dep; void Run(fn(int dep.Secret, dep.Secret) -> int f) {}";
+    let (sources, _) = load_sources("app.lite", source.as_bytes(), &dir, true).unwrap();
+    let errors = &sources.diagnostics;
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].code, "E0005");
+    assert_eq!(errors[0].recovery, Some("synchronize"));
+    assert_eq!(errors[1].code, "E0604");
+    let pos = source.rfind("Secret").unwrap();
+    assert_eq!(errors[1].primary, Span::new(pos, pos + "Secret".len()));
+    assert_eq!(errors[1].related[0].0.file, 1);
+}
+
+#[test]
+fn invalid_callback_slot_preserves_later_private_type_sites() {
+    let dir = files(&[("dep", "type Secret {}")]);
+    let source = "import dep; void Run<T>(fn(T<dep.Secret>, dep.Secret) -> dep.Secret f) {}";
+    let (sources, _) = load_sources("app.lite", source.as_bytes(), &dir, true).unwrap();
+    let errors = &sources.diagnostics;
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert_eq!(errors[0].code, "E1001");
+    assert_eq!(errors[0].primary.start, source.find("T<").unwrap());
+    for (d, (pos, name)) in errors[1..].iter().zip(source.match_indices("Secret")) {
+        assert_eq!(d.code, "E0604");
+        assert_eq!(d.primary, Span::new(pos, pos + name.len()));
+        assert_eq!(d.related[0].0.file, 1);
+    }
+}
+
+#[test]
+fn method_parameters_reject_owner_and_import_collisions() {
+    let dir = files(&[("dep", "pub type Item {}")]);
+    let source = "import dep as D; type Box<T> { T Id<T>(T x) { return x; } void Run<D>() {} }";
+    let (sources, _) = load_sources("app.lite", source.as_bytes(), &dir, true).unwrap();
+    assert_eq!(sources.diagnostics.len(), 2, "{:?}", sources.diagnostics);
+    for (d, name) in sources.diagnostics.iter().zip(["T", "D"]) {
+        assert_eq!(d.code, "E1001");
+        assert_eq!(
+            d.primary.start,
+            source.rfind(&format!("<{name}>")).unwrap() + 1
+        );
+        assert_eq!(d.related[0].0.start, source.find(name).unwrap());
+    }
+}
+
+#[test]
 fn library_roots_exclude_private_methods_but_follow_their_calls() {
     let dir = files(&[("dep", "pub void Imported() { print(\"ok\"); }")]);
     let checked = crate::check_sources(

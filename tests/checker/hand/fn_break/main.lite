@@ -1,0 +1,2 @@
+void Call(borrow fn() -> void f) { f(); }
+int Main() { while (true) { Call(() => { break; }); return 42; } }

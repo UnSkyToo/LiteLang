@@ -1,0 +1,4 @@
+int Main() {
+    let items: List<int> = [b'!', 4];
+    return items[0] - items[1];
+}

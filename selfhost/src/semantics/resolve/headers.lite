@@ -78,7 +78,7 @@ void Register(mut Index index, names.ScopeId scope, names.FileId file, ast.Tree 
         let at = Location(file, name.Location);
         let exported = kind == "variant" || container == "interface" || Public(node.Flags);
         let id = Declare(mut index, scope, at, name.Data, kind, exported);
-        index.Headers.Add(at, id);
+        index.Definitions.Add(at, id);
         if (kind == "type" || kind == "interface" || kind == "enum") {
             let members = index.Open("members", Location(file, node.Location), None, Some(id));
             index.Members.Add(id, members);

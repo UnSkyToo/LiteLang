@@ -1,0 +1,101 @@
+import std.io;
+
+// Escape bytes only at ASCII boundaries. File names in particular are not
+// language identifiers. Keep Unicode and the original byte coordinates.
+void ReportString(string value) throws io.OutputError {
+    io.Write("\"")?;
+    var start = 0;
+    var i = 0;
+    while (i < value.ByteLength) {
+        let ch = value.ByteAt(i);
+        if (ch < 32 || ch == b'"' || ch == b'\\') {
+            if (i > start) { io.Write(value.SliceBytes(start, i))?; }
+            if (ch == b'"') { io.Write("\\\"")?; }
+            else if (ch == b'\\') { io.Write("\\\\")?; }
+            else {
+                let digits = "0123456789abcdef";
+                let high = digits.CharAtByte(ch / 16);
+                let low = digits.CharAtByte(ch % 16);
+                io.Write($"\\u00{high}{low}")?;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (start == 0) { io.Write(value)?; }
+    else if (start < i) { io.Write(value.SliceBytes(start, i))?; }
+    io.Write("\"")?;
+}
+
+void ReportStrings(List<string> values) throws io.OutputError {
+    io.Write("[")?;
+    var i = 0;
+    foreach (let value in values) {
+        if (i > 0) { io.Write(",")?; }
+        ReportString(value)?;
+        i += 1;
+    }
+    io.Write("]")?;
+}
+
+void ReportTypes(World w, List<Ty> values) throws io.OutputError {
+    io.Write("[")?;
+    var i = 0;
+    foreach (let value in values) {
+        if (i > 0) { io.Write(",")?; }
+        ReportString(Display(w, value))?;
+        i += 1;
+    }
+    io.Write("]")?;
+}
+
+List<string> ReportTargets(World w) {
+    if (w.Project.Manifest) { return w.Project.Targets; }
+    return w.Project.Entries;
+}
+
+void ReportCoordinates(World w, Site at) throws io.OutputError {
+    io.Write("\"file\":")?;
+    ReportString(w.Project.Files[at.File].Path)?;
+    io.Write($",\"start\":{at.Start},\"end\":{at.End}")?;
+}
+
+void ReportPlace(World w, Site at) throws io.OutputError {
+    if (at.File < 0) { io.Write("null")?; return; }
+    io.Write("{")?;
+    ReportCoordinates(w, at)?;
+    io.Write("}")?;
+}
+
+// Empty target selects the shared source fact. Instance-dependent rows
+// always carry exactly the target that caused their discovery.
+void ReportBegin(World w, string event, Site at, string target) throws io.OutputError {
+    io.Write($"{{\"event\":\"{event}\",")?;
+    ReportCoordinates(w, at)?;
+    io.Write(",\"targets\":")?;
+    if (target != "") {
+        io.Write("[")?;
+        ReportString(target)?;
+        io.Write("]")?;
+    } else if (w.Project.Manifest) {
+        ReportStrings(w.Project.Files[at.File].Targets)?;
+    } else { ReportStrings(w.Project.Entries)?; }
+}
+
+void ReportReference(World w, Site at, string kind) throws io.OutputError {
+    io.Write("{")?;
+    ReportCoordinates(w, at)?;
+    io.Write(",\"module\":")?;
+    ReportString(w.Project.Files[at.File].Module)?;
+    io.Write($",\"kind\":\"{kind}\"}}")?;
+}
+
+void ReportDef(World w, int def) throws io.OutputError {
+    if (def < 0) { io.Write("null")?; return; }
+    ReportReference(w, w.Location(def), w.Kind(def))?;
+}
+
+void ReportBodyDef(World w, Body body) throws io.OutputError {
+    if (body.Def < 0) { ReportReference(w, body.At, "lambda")?; }
+    else { ReportDef(w, body.Def)?; }
+}

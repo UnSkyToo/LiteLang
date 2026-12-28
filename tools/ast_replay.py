@@ -100,7 +100,7 @@ def run(lite, folder, key, prepare, reference=None):
                 # v1 syntax, so every field except Summary.version must agree.
                 actual = [json.loads(line) for line in rust.stdout.splitlines()]
                 assert rust.returncode == code and not rust.stderr
-                assert actual[-1]["version"] in (1, 2)
+                assert type(actual[-1]["version"]) is int and actual[-1]["version"] in (1, 2, 3)
                 assert actual == [*events[:-1], dict(events[-1], version=actual[-1]["version"])]
             diag = next(e for e in events if e["event"] == "Diagnostic")
             previous = diag["related"][0]

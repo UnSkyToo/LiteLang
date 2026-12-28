@@ -1,0 +1,3 @@
+interface Label<T> where T : Key { int Size(); }
+type Invalid : Label<List<int>> { pub int Size() { return 42; } }
+int Main() { return 0; }

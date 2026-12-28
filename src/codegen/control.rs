@@ -194,7 +194,7 @@ impl Emitter<'_, '_> {
             .ok_or("missing call error type")?;
         let error = self.slot(ty.clone());
         let mark = self.frame.cleanups.len();
-        let flag = self.fallible_call(callee, args, dst, &error)?;
+        let flag = self.fallible_call(callee, args, dst, &error, call.span)?;
         self.unwind(mark);
         Ok((flag, error))
     }
@@ -276,7 +276,7 @@ impl Emitter<'_, '_> {
                     && binding.text != "_"
                 {
                     self.frame.locals.push(Local {
-                        name: binding.text.clone(),
+                        name: binding.clone(),
                         slot,
                         element: borrowed,
                     });

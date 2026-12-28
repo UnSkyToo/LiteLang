@@ -1,0 +1,216 @@
+import std.io;
+import syntax.ast;
+import syntax.parse;
+import semantics.builtin;
+
+// Directory indices belong to a single load. Cache misses too, so a second
+// target cannot see a different set of names for the same directory.
+type Module {
+    List<File> Files;
+    List<string> Imports;
+}
+
+unique mutable type Snapshot {
+    mut ast.Session Session;
+    mut DictionaryBuilder<string, Set<string>> Directories;
+    mut DictionaryBuilder<string, Module> Modules;
+    mut ListBuilder<string> Names;
+}
+
+Set<string> Index<borrow P>(P provider, mut Snapshot state, string directory)
+    throws SourceError where P : SourceProvider
+{
+    if (let cached = state.Directories.TryGet(directory)) { return cached; }
+    var names = SetBuilder<string>();
+    let listing = provider.ListFiles(directory)?;
+    if (let entries = listing) {
+        foreach (let entry in entries) {
+            names.Add(entry);
+        }
+    }
+    let result = Set<string>.From(move names);
+    state.Directories.Add(directory, result);
+    return result;
+}
+
+List<string> Members<borrow P>(P provider, mut Snapshot state, string sourceRoot, string module)
+    throws SourceError where P : SourceProvider
+{
+    if (sourceRoot == "") {
+        let file = $"{module}.lite";
+        let siblings = Index(provider, mut state, "")?;
+        if (siblings.Contains(file)) { return [file]; }
+        return List<string>();
+    }
+
+    // Verify each directory against its parent's actual spelling, even on
+    // a case-insensitive filesystem. No recursive scan of unselected targets.
+    let qualified = $"{sourceRoot}/{module}";
+    var directory = "";
+    var start = 0;
+    var i = 0;
+    while (i <= qualified.ByteLength) {
+        if (i == qualified.ByteLength || qualified.ByteAt(i) == b'.' || qualified.ByteAt(i) == b'/') {
+            let part = qualified.SliceBytes(start, i);
+            let parent = Index(provider, mut state, directory)?;
+            if (!parent.Contains($"{part}/")) { return List<string>(); }
+            if (directory == "") { directory = part; }
+            else { directory = $"{directory}/{part}"; }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    let contents = Index(provider, mut state, directory)?;
+    var paths = ListBuilder<string>();
+    foreach (let name in contents) {
+        if (LiteFile(name)) { paths.Add($"{directory}/{name}"); }
+    }
+    return Sorted(move paths);
+}
+
+File Parsed(mut ast.Session session, string name, string module, string text, io.ByteRange? invalid) {
+    let tree = parse.Parse(text, mut session);
+    return File(name, module, text, tree, List<string>(), invalid);
+}
+
+File Read<borrow P>(P provider, mut ast.Session session, string name, string module)
+    throws SourceError where P : SourceProvider
+{
+    match (provider.ReadSource(name)) {
+        Ok(result) => {
+            if (let text = result) { return Parsed(mut session, name, module, text, None); }
+            throw SourceError.Failure($"source disappeared {name}");
+        }
+        Err(error) => {
+            match (error) {
+                SourceError.InvalidUtf8(at) => { return Parsed(mut session, name, module, "", Some(at)); }
+                SourceError.Failure(_) => { throw error; }
+            }
+        }
+    }
+}
+
+Module Collect(List<File> files, bool manifest) {
+    var imports = ListBuilder<string>();
+    foreach (let file in files) {
+        if (let root = file.Tree.Get(file.Tree.Root)) {
+            foreach (let edge in root.Children) {
+                if (edge.Role == "import") {
+                    if (let node = file.Tree.Get(edge.Child)) {
+                        let name = node.Data;
+                        if (Standard(name) || (manifest && Segments(name, b'.')) || Segment(name)) {
+                            imports.Add(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return Module(files, List<string>.From(move imports));
+}
+
+Module Discover<borrow P>(P provider, mut Snapshot state, string sourceRoot, string module)
+    throws SourceError where P : SourceProvider
+{
+    if (let cached = state.Modules.TryGet(module)) { return cached; }
+    var files = ListBuilder<File>();
+    if (Standard(module)) {
+        if (let text = builtin.Source(module)) {
+            files.Add(Parsed(mut state.Session, module, module, text, None));
+        }
+    } else {
+        let members = Members(provider, mut state, sourceRoot, module)?;
+        foreach (let name in members) {
+            files.Add(Read(provider, mut state.Session, name, module)?);
+        }
+    }
+    let loaded = Collect(List<File>.From(move files), sourceRoot != "");
+    state.Modules.Add(module, loaded);
+    if (loaded.Files.Count > 0) { state.Names.Add(module); }
+    return loaded;
+}
+
+// Seen belongs to a target. A previously parsed shared module must still
+// propagate the next target to every dependency, including builtins.
+Set<string> Reach<borrow P>(P provider, mut Snapshot state, string sourceRoot, string entry)
+    throws SourceError where P : SourceProvider
+{
+    var seen = SetBuilder<string>();
+    var queue = ListBuilder<string>();
+    seen.Add(entry);
+    queue.Add(entry);
+    var i = 0;
+    while (i < queue.Count) {
+        let name = queue[i];
+        let loaded = Discover(provider, mut state, sourceRoot, name)?;
+        if (i == 0 && loaded.Files.Count == 0) { throw SourceError.Failure($"missing entry module {entry}"); }
+        foreach (let imported in loaded.Imports) {
+            if (seen.Add(imported)) { queue.Add(imported); }
+        }
+        i += 1;
+    }
+    return Set<string>.From(move seen);
+}
+
+Selection Configuration<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
+    match (provider.ReadSource(command.Entry)) {
+        Ok(result) => {
+            if (let text = result) { return Select(command, text)?; }
+            throw SourceError.Failure("missing manifest");
+        }
+        Err(error) => {
+            match (error) {
+                SourceError.InvalidUtf8(at) => {
+                    throw SourceError.Failure($"{command.Entry} invalid UTF-8 [{at.Start},{at.End}) of {at.InputLength}");
+                }
+                SourceError.Failure(_) => { throw error; }
+            }
+        }
+    }
+}
+
+Project SnapshotOf<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
+    var state = Snapshot(ast.NewSession(), DictionaryBuilder<string, Set<string>>(),
+                         DictionaryBuilder<string, Module>(), ListBuilder<string>());
+    let root = Index(provider, mut state, "")?;
+    if (!root.Contains(command.Entry)) { throw SourceError.Failure($"missing entry {command.Entry}"); }
+    var targets = List<string>();
+    var entries = ListBuilder<string>();
+    var closures = ListBuilder<Set<string>>();
+    if (command.Manifest) {
+        let selection = Configuration(provider, command)?;
+        targets = selection.Targets;
+        foreach (let target in targets) {
+            entries.Add(selection.Entries[target]);
+            closures.Add(Reach(provider, mut state, selection.Source, selection.Entries[target])?);
+        }
+    } else {
+        if (!LiteFile(command.Entry) || command.Entry.ByteLength == 5) { throw SourceError.Failure("expected a .lite file"); }
+        let stem = command.Entry.SliceBytes(0, command.Entry.ByteLength - 5);
+        var entry = stem;
+        // A user file named std.io.lite cannot satisfy import std.io.
+        if (let reserved = builtin.Source(stem)) { entry = command.Entry; }
+        entries.Add(entry);
+        let first = Read(provider, mut state.Session, command.Entry, entry)?;
+        state.Modules.Add(entry, Collect([first], false));
+        state.Names.Add(entry);
+        Reach(provider, mut state, "", entry)?;
+    }
+    let Snapshot { Session: _, Directories: _, Modules: modules, Names: names } = move state;
+    let ordered = Sorted(move names);
+    var files = ListBuilder<File>();
+    foreach (let name in ordered) {
+        var owners = ListBuilder<string>();
+        var i = 0;
+        while (i < targets.Count) {
+            if (closures[i].Contains(name)) { owners.Add(targets[i]); }
+            i += 1;
+        }
+        let membership = List<string>.From(move owners);
+        let loaded = modules[name];
+        foreach (let file in loaded.Files) {
+            files.Add(file with { Targets = membership });
+        }
+    }
+    return Project(List<File>.From(move files), targets, List<string>.From(move entries), command.Manifest);
+}

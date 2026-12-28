@@ -1,0 +1,8 @@
+void Sort(mut ListBuilder<int> rows, mut ListBuilder<int> left, int start, int end) {}
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(41);
+    var left = ListBuilder<int>();
+    Sort(mut b, mut left, 0, b.Count);
+    return 42;
+}

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 mod abilities;
 mod body;
 mod borrow;
+mod callbacks;
 mod calls;
 mod control;
 mod declarations;
@@ -25,35 +26,54 @@ use flow::{BlockId, Flow, Op, Slot};
 mod tests;
 
 pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
-    let mut symbols = Symbols::collect(program)?;
+    let (facts, errors) = analyze(program);
+    if errors.is_empty() {
+        Ok(facts)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Keep trustworthy sub-results even when a sibling declaration is broken.
+/// A caller that needs an executable must check the diagnostic list first.
+pub(crate) fn analyze(program: &Program) -> (Facts, Vec<Diagnostic>) {
+    let (mut symbols, mut errors) = match Symbols::collect(program) {
+        Ok(table) => (table, vec![]),
+        Err(errors) => (Symbols::index(program), errors),
+    };
     let mut facts = Facts::default();
-    let mut errors = vec![];
     for f in &program.functions {
         symbols.scope(&f.type_params, &f.constraints, &f.borrowed);
         Checker::function(&symbols, &mut facts, &mut errors, None, f);
     }
     for ty in &program.types {
-        symbols.scope(&ty.type_params, &ty.constraints, &[]);
         for method in &ty.methods {
+            symbols.method_scope(ty, method);
             Checker::function(&symbols, &mut facts, &mut errors, Some(ty), method);
         }
     }
-    if errors.is_empty() {
-        Ok(facts)
-    } else {
+    if !errors.is_empty() {
+        // Some builtin families are chosen before their member name has
+        // been checked. Never certify a misspelled operation on a failed
+        // target. A bad argument still leaves the actual member available.
+        for error in &errors {
+            if matches!(error.code, "E0108" | "E1301" | "E1601") {
+                facts.builtins.remove(&error.primary);
+            }
+        }
         failures::attach_signatures(program, &mut errors);
         errors.sort_by_key(|d| (d.primary, d.code));
-        Err(errors)
     }
+    (facts, errors)
 }
 
 #[derive(Default)]
 struct Symbols<'a> {
     modules: Option<&'a std::collections::BTreeMap<FileId, String>>,
     interfaces: HashMap<&'a str, &'a Interface>,
-    params: &'a [Name],
-    constraints: &'a [Constraint],
-    borrowed: &'a [Name],
+    params: Vec<&'a Name>,
+    constraints: Vec<&'a Constraint>,
+    borrowed: Vec<&'a Name>,
     enums: HashMap<&'a str, &'a EnumDecl>,
     types: HashMap<&'a str, &'a TypeDecl>,
     functions: HashMap<&'a str, &'a Function>,
@@ -63,9 +83,18 @@ pub use abilities::capabilities;
 
 impl<'a> Symbols<'a> {
     fn scope(&mut self, params: &'a [Name], constraints: &'a [Constraint], borrowed: &'a [Name]) {
-        self.params = params;
-        self.constraints = constraints;
-        self.borrowed = borrowed;
+        self.params.clear();
+        self.params.extend(params);
+        self.constraints.clear();
+        self.constraints.extend(constraints);
+        self.borrowed.clear();
+        self.borrowed.extend(borrowed);
+    }
+
+    fn method_scope(&mut self, owner: &'a TypeDecl, f: &'a Function) {
+        self.scope(&owner.type_params, &owner.constraints, &f.borrowed);
+        self.params.extend(&f.type_params);
+        self.constraints.extend(&f.constraints);
     }
 }
 
@@ -205,7 +234,13 @@ impl Checker<'_, '_> {
     }
 
     fn expect(&mut self, span: Span, expected: &Ty, value: &Value) {
+        self.facts.expected.insert(span, expected.clone());
         let actual = &value.ty;
+        if let (Ty::Function(wanted), Ty::Function(found)) = (expected, actual)
+            && wanted.accepts(found)
+        {
+            return;
+        }
         if expected == &Ty::Int && actual == &Ty::Byte {
             return;
         }
@@ -225,6 +260,7 @@ impl Checker<'_, '_> {
         } else {
             "E0104"
         };
+        self.facts.invalid_conversions.insert(span);
         self.errors.push(mismatch(code, span, expected, actual));
     }
 }

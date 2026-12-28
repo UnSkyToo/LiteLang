@@ -684,11 +684,24 @@ fn damaged_contracts_and_initializers_keep_later_declarations() {
     let stray = recover("int F() { let xs = Set { key: F(1, 2), 3 }; return 1; }", 0);
     assert_eq!(stray.diagnostics.len(), 1);
     assert_eq!(stray.program.functions[0].body.len(), 2);
+    let generic_contract = "interface I { void Run<T>(T x); } void After() {}";
+    let recovered = recover(generic_contract, 0);
+    assert!(recovered.diagnostics.is_empty());
+    assert_eq!(
+        recovered.program.interfaces[0].methods[0].type_params[0].text,
+        "T"
+    );
+    assert_eq!(recovered.program.functions[0].name.text, "After");
+    assert!(
+        crate::sema::check(&recovered.program)
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "E1001" && d.primary.start == generic_contract.find("Run").unwrap())
+    );
     for invalid in [
         "interface I { void Run() {} }",
-        "interface I { void Run<T>(T x); }",
         "interface I { pub void Run(); }",
-        "interface I<T> {}",
+        "interface I<borrow T> {}",
         "key mutable type A {}",
         "unique key type A {}",
         "void F() { return ..items; }",
@@ -727,6 +740,8 @@ fn trial_rollback_depth_and_diagnostic_limits() {
     for unit in [
         "a < ",
         "a ?? ",
+        "x => ",
+        "[k] (x) => { return ",
         "x[",
         "(",
         "F(",
@@ -765,5 +780,157 @@ fn trial_rollback_depth_and_diagnostic_limits() {
         assert_eq!(result.diagnostics.len(), 100);
         assert_eq!(result.truncated, n > 100);
         assert_eq!(result.program.functions.len(), if n > 100 { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn constructed_bounds_and_method_arguments_keep_their_own_spans() {
+    let source = "\u{feff}// 类型\r\ninterface Sink<T> where T : Key { void Put(T x); }
+        type Box<T> : api . Sink<List<T>> {
+            U Pick<U, borrow S>(S s, U item) where S : api.Pair<T, U>, Named { return item; }
+        }
+        void F() { Make<Box<int>>()[0].Pick<List<int>, api.S>(s, xs); }";
+    let p = parse_file(source, 5).unwrap();
+    let raw = |span: Span| {
+        assert_eq!(span.file, 5);
+        &source[span.start..span.end]
+    };
+    let interface = &p.interfaces[0];
+    assert_eq!(raw(interface.type_params[0].span), "T");
+    assert_eq!(raw(interface.constraints[0].span), "where T : Key");
+    let path = &p.types[0].implements[0];
+    assert_eq!(path.text, "api.Sink");
+    assert_eq!(raw(path.span), "api . Sink");
+    assert_eq!(raw(path.full_span), "api . Sink<List<T>>");
+    assert_eq!(raw(path.args[0].span), "List<T>");
+    let method = &p.types[0].methods[0];
+    assert_eq!(raw(method.borrowed[0].span), "borrow S");
+    let bounds = &method.constraints[0].bounds;
+    assert_eq!(raw(bounds[0].full_span), "api.Pair<T, U>");
+    assert_eq!(raw(bounds[0].args[1].span), "U");
+    assert_eq!(bounds[1].span, bounds[1].full_span);
+    let StmtKind::Expr(call) = &p.functions[0].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Call(target, _) = &call.kind else {
+        panic!()
+    };
+    let ExprKind::Generic(member, args) = &target.kind else {
+        panic!()
+    };
+    assert!(matches!(&member.kind, ExprKind::Member(_, n) if raw(n.span) == "Pick"));
+    assert_eq!(raw(args[0].span), "List<int>");
+    assert_eq!(raw(args[1].span), "api.S");
+}
+
+#[test]
+fn signature_environment_is_distinct_from_parameter_and_capture_modes() {
+    let source = "void F() {
+        let fn: borrow mut fn(mut A, move B) -> T? throws io.Err =
+            [limit, mut // 写入\r\n total] (mut a, move b) => { return a; };
+        var alias = fn.Kind;
+        let Pair { Value: x } = move pair;
+    }";
+    let p = parse(source).unwrap();
+    let raw = |s: Span| &source[s.start..s.end];
+    let body = &p.functions[0].body;
+    let StmtKind::Bind {
+        annotation: Some(ty),
+        name,
+        init,
+        ..
+    } = &body[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(name.text, "fn");
+    assert_eq!(
+        raw(ty.span),
+        "borrow mut fn(mut A, move B) -> T? throws io.Err"
+    );
+    let Ty::Function(sig) = &ty.ty else { panic!() };
+    assert_eq!(sig.mode, FnMode::BorrowMut);
+    assert_eq!(sig.params[0].0, Mode::Mut);
+    assert_eq!(sig.params[1].0, Mode::Move);
+    assert!(matches!(sig.ret, Ty::Option(_)));
+    assert_eq!(sig.throws, Some(Ty::Named("io.Err".into())));
+    let ExprKind::Lambda(lambda) = &init.kind else {
+        panic!()
+    };
+    assert_eq!(lambda.captures[0].mode, Mode::Read);
+    assert_eq!(lambda.captures[1].mode, Mode::Mut);
+    assert_eq!(raw(lambda.captures[1].span), "mut // 写入\r\n total");
+    assert_eq!(raw(lambda.captures[1].name.span), "total");
+    assert_eq!(lambda.params[0].mode, Mode::Mut);
+    assert_eq!(lambda.params[1].mode, Mode::Move);
+    let LambdaBody::Block(_, span) = &lambda.body else {
+        panic!()
+    };
+    assert_eq!(raw(*span), "{ return a; }");
+    assert!(matches!(
+        body[1].kind,
+        StmtKind::Bind {
+            annotation: None,
+            ..
+        }
+    ));
+    assert!(matches!(body[2].kind, StmtKind::Destructure { .. }));
+}
+
+#[test]
+fn generic_values_lambda_heads_and_comparisons_have_independent_lookahead() {
+    let ExprKind::Call(_, args) = expression(
+        "Run(Id<int>, ns.Id<fn(mut A, B) -> List<T?> throws E>, [x](a), [x] a => a > x, (x), fn<T>)"
+    ).kind else { panic!() };
+    assert_eq!(args.len(), 6);
+    for i in [0, 1, 5] {
+        assert!(matches!(args[i].expr.kind, ExprKind::Generic(..)));
+    }
+    assert!(
+        matches!(&args[2].expr.kind, ExprKind::Call(t, _) if matches!(t.kind, ExprKind::List(_)))
+    );
+    let ExprKind::Lambda(lambda) = &args[3].expr.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&lambda.body, LambdaBody::Expr(e) if matches!(e.kind, ExprKind::Binary(BinOp::Gt, ..)))
+    );
+    assert!(matches!(args[4].expr.kind, ExprKind::Name(_)));
+    assert!(matches!(
+        expression("box.Value < a > b").kind,
+        ExprKind::Binary(BinOp::Gt, ..)
+    ));
+    parse("fn(int) -> int Get() { let f = Id<int>; return ns.Id<int>; }").unwrap();
+}
+
+#[test]
+fn damaged_heads_are_bounded_and_leave_following_code_intact() {
+    for bad in [
+        "[mut ] (x) => x",
+        "[move x] x => x",
+        "[] x => x",
+        "[x,] y => y",
+        "(move) => x",
+    ] {
+        let source = format!("void F() {{ Use({bad}); let good = 42; }} void After() {{}}");
+        let parsed = recover(&source, 0);
+        assert!(!parsed.stopped && !parsed.diagnostics.is_empty(), "{bad}");
+        assert_eq!(parsed.program.functions[1].name.text, "After");
+        assert!(
+            matches!(&parsed.program.functions[0].body.last().unwrap().kind,
+            StmtKind::Bind { name, .. } if name.text == "good")
+        );
+    }
+    let parsed = recover("void F() { Use([mut ] x => x); let z: = 2; }", 0);
+    assert_eq!(parsed.diagnostics.len(), 2);
+    assert_eq!(parsed.diagnostics[0].found.as_deref(), Some("mut"));
+    assert_eq!(parsed.diagnostics[1].expected, ["type"]);
+    for fragment in ["fn() -> ", "fn(mut ", "borrow fn("] {
+        let source = format!("void Good() {{}} {}int Bad() {{}}", fragment.repeat(1000));
+        let parsed = recover(&source, 0);
+        assert!(parsed.stopped);
+        assert_eq!(parsed.program.functions.len(), 1);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].code, "E0006");
     }
 }

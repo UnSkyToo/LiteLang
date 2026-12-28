@@ -75,14 +75,25 @@ fn names(values: &[Name]) -> Vec<&str> {
     values.iter().map(|n| n.text.as_str()).collect()
 }
 
+pub(super) fn interface_name(bound: &InterfaceRef) -> String {
+    if bound.args.is_empty() {
+        return bound.text.clone();
+    }
+    Ty::Generic(
+        bound.text.clone(),
+        bound.args.iter().map(|t| t.ty.clone()).collect(),
+    )
+    .to_string()
+}
+
 fn constraints(bounds: &[Constraint]) -> Vec<Value> {
     bounds
         .iter()
-        .map(|b| json!({"parameter":b.parameter.text,"bounds":names(&b.bounds)}))
+        .map(|b| json!({"parameter":b.parameter.text,"bounds":b.bounds.iter().map(interface_name).collect::<Vec<_>>()}))
         .collect()
 }
 
-fn mode(m: Mode) -> &'static str {
+pub(super) fn mode(m: Mode) -> &'static str {
     match m {
         Mode::Read => "read",
         Mode::Mut => "mut",
@@ -108,7 +119,7 @@ pub(super) fn contracts(a: &Analysis) -> Vec<Value> {
             rows.push(at(s,t.name.span,json!({
                 "kind":"type","name":t.name.text,"public":t.public,"mutable":t.mutable,
                 "unique":t.unique,"key":t.key,"constructible":t.public && t.constructor.is_some(),
-                "public_constructor":t.constructor.is_some(),"implements":names(&t.implements),
+                "public_constructor":t.constructor.is_some(),"implements":t.implements.iter().map(interface_name).collect::<Vec<_>>(),
                 "type_parameters":names(&t.type_params),"constraints":constraints(&t.constraints),
                 "fields":t.fields.iter().map(|field|json!({
                     "name":field.name.text,"type":field.ty.ty.to_string(),"public":field.public,
@@ -127,6 +138,7 @@ pub(super) fn contracts(a: &Analysis) -> Vec<Value> {
         }
         for interface in &p.interfaces {
             rows.push(at(s,interface.name.span,json!({"kind":"interface","name":interface.name.text,
+                "type_parameters":names(&interface.type_params),"constraints":constraints(&interface.constraints),
                 "public":interface.public,"members":interface.methods.iter().map(|m|&m.name.text).collect::<Vec<_>>()
             })));
         }
@@ -155,29 +167,65 @@ pub(super) fn contracts(a: &Analysis) -> Vec<Value> {
 }
 
 pub(super) fn calls(a: &Analysis) -> Vec<Value> {
-    let mut visitor = Calls {
-        snapshot: &a.snapshot,
-        rows: vec![],
-    };
-    for f in &a.snapshot.files {
-        for function in f
-            .tree
-            .functions
-            .iter()
-            .chain(f.tree.types.iter().flat_map(|t| &t.methods))
-        {
-            visitor.block(&function.body);
+    let s = &a.snapshot;
+    let mut rows = vec![];
+    let mut visitor = Calls(
+        |e: &Expr, args: &[Arg], handling: &str, mapping: Option<&str>| {
+            let callee = match &e.kind {
+                ExprKind::Call(c, _) => s.text(c.span),
+                ExprKind::Shared(n, _) | ExprKind::SharedGeneric(n, _, _) => &n.text,
+                _ => unreachable!(),
+            };
+            rows.push(at(
+                s,
+                e.span,
+                json!({"callee":callee,
+                    "argument_modes":args.iter().map(|arg|mode(arg.mode)).collect::<Vec<_>>(),
+                    "handling":handling,"error_mapping":mapping,
+                    "shared":!matches!(e.kind,ExprKind::Call(..))
+                }),
+            ));
+        },
+    );
+    visitor.walk(s);
+    rows
+}
+
+// A receiver can itself contain calls. Look up the exact member token of
+// each call rather than scanning for a matching name in its entire subtree.
+pub(super) fn members_at_calls(s: &Snapshot) -> std::collections::BTreeMap<Span, Span> {
+    let mut sites = std::collections::BTreeMap::new();
+    Calls(|e: &Expr, _: &[Arg], _: &str, _: Option<&str>| {
+        if let ExprKind::Call(c, _) = &e.kind {
+            let base = match &c.kind {
+                ExprKind::Generic(x, _) => x,
+                _ => c,
+            };
+            if let ExprKind::Member(_, n) | ExprKind::OptionalMember(_, n) = &base.kind {
+                sites.insert(e.span, n.span);
+            }
+        }
+    })
+    .walk(s);
+    sites
+}
+
+struct Calls<F>(F);
+
+impl<F: FnMut(&Expr, &[Arg], &str, Option<&str>)> Calls<F> {
+    fn walk(&mut self, s: &Snapshot) {
+        for f in &s.files {
+            for function in f
+                .tree
+                .functions
+                .iter()
+                .chain(f.tree.types.iter().flat_map(|t| &t.methods))
+            {
+                self.block(&function.body);
+            }
         }
     }
-    visitor.rows
-}
 
-struct Calls<'a> {
-    snapshot: &'a Snapshot,
-    rows: Vec<Value>,
-}
-
-impl Calls<'_> {
     fn block(&mut self, block: &Block) {
         use StmtKind::*;
         for stmt in block {
@@ -241,27 +289,18 @@ impl Calls<'_> {
                 }
             }
             Call(_, args) | Shared(_, args) | SharedGeneric(_, _, args) => {
-                let callee = match &e.kind {
-                    Call(c, _) => {
-                        self.expr(c);
-                        self.snapshot.text(c.span)
-                    }
-                    Shared(n, _) | SharedGeneric(n, _, _) => &n.text,
-                    _ => unreachable!(),
-                };
-                self.rows.push(at(
-                    self.snapshot,
-                    e.span,
-                    json!({"callee":callee,
-                        "argument_modes":args.iter().map(|arg|mode(arg.mode)).collect::<Vec<_>>(),
-                        "handling":handling,"error_mapping":mapping,
-                        "shared":!matches!(e.kind,Call(..))
-                    }),
-                ));
+                if let Call(c, _) = &e.kind {
+                    self.expr(c);
+                }
+                (self.0)(e, args, handling, mapping);
                 for arg in args {
                     self.expr(&arg.expr);
                 }
             }
+            Lambda(lambda) => match &lambda.body {
+                LambdaBody::Expr(value) => self.expr(value),
+                LambdaBody::Block(block, _) => self.block(block),
+            },
             Block(b) => self.block(b),
             Spread(x)
             | Move(x)

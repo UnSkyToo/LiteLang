@@ -102,16 +102,20 @@ impl Tree<'_> {
             Bind {
                 mutable,
                 name,
+                annotation,
                 init,
             } => {
                 self.node(
                     role,
                     "Bind",
                     span,
-                    2,
+                    2 + usize::from(annotation.is_some()),
                     Op(if *mutable { "var" } else { "let" }),
                 )?;
                 self.name("name", name)?;
+                if let Some(ty) = annotation {
+                    self.ty("annotation", ty)?;
+                }
                 self.expr("value", init)
             }
             Assign { target, op, value } => {
@@ -136,9 +140,17 @@ impl Tree<'_> {
                 self.expr("value", value)
             }
             Match(subject, arms) => {
+                let arms = self.recovered_items(subject.span.end, span.end, arms, |a| a.span);
                 self.node(role, "MatchStmt", span, 1 + arms.len(), Plain)?;
                 self.expr("subject", subject)?;
                 for arm in arms {
+                    let arm = match arm {
+                        Ok(arm) => arm,
+                        Err(bad) => {
+                            self.error("arm", "ErrorStmt", bad)?;
+                            continue;
+                        }
+                    };
                     self.arm(arm)?;
                     let after = arm.binding.as_ref().unwrap_or(&arm.pattern).span.end;
                     self.block(

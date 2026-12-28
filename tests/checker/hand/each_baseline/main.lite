@@ -1,0 +1,14 @@
+mutable type Sum { mut int Value; }
+void Each(ListView<int> items, int limit, mut Sum sum) {
+    foreach (let item in items) {
+        if (item >= limit) { sum.Value += item; }
+    }
+}
+
+int Main() {
+    let values = [1, 20, 22];
+    let limit = 20;
+    var total = Sum(0);
+    Each(values[..], limit, mut total);
+    return total.Value;
+}

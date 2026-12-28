@@ -1,0 +1,2 @@
+fn(int) -> int Escape(borrow fn(int) -> int current) { return current; }
+int Main() { return 23; }

@@ -3,7 +3,7 @@ use super::*;
 struct Body<'m, 'a> {
     symbol: String,
     planner: &'m mut Planner<'a>,
-    params: &'a [Name],
+    params: Vec<Name>,
     args: Vec<Ty>,
     context: u32,
     calls: HashMap<Span, String>,
@@ -16,15 +16,17 @@ impl Planner<'_> {
         let args = instance.arguments.clone();
         let symbol = instance.symbol.clone();
         let def = self.functions[&decl];
-        let params = def.params();
+        let params: Vec<_> = def.params().cloned().collect();
         let mut f = def.function.clone();
         f.type_params.clear();
-        self.bind_type(&mut f.ret, params, &args)?;
+        f.constraints.clear();
+        f.borrowed.clear();
+        self.bind_type(&mut f.ret, &params, &args)?;
         for p in &mut f.params {
-            self.bind_type(&mut p.ty, params, &args)?;
+            self.bind_type(&mut p.ty, &params, &args)?;
         }
         if let Some(ty) = &mut f.throws {
-            self.bind_type(ty, params, &args)?;
+            self.bind_type(ty, &params, &args)?;
         }
         if let Some(sites) = self.facts.shared.get(&decl) {
             self.plan.facts.shared.insert(symbol.clone(), sites.clone());
@@ -56,7 +58,8 @@ impl Planner<'_> {
         };
         body.block(&mut f.body)?;
         if def.owner.is_some() {
-            let (owner, _) = symbol.rsplit_once('.').unwrap();
+            let (owner, method) = symbol.rsplit_once('.').unwrap();
+            f.name.text = method.into();
             self.methods.entry(owner.to_owned()).or_default().push(f);
         } else {
             f.name.text = symbol;
@@ -68,7 +71,7 @@ impl Planner<'_> {
 
 impl Body<'_, '_> {
     fn subst(&self, t: &Ty) -> Ty {
-        t.substitute(self.params, &self.args)
+        t.substitute(&self.params, &self.args)
     }
 
     fn concrete(&mut self, t: &Ty, site: Span) -> Result<Ty> {
@@ -90,9 +93,15 @@ impl Body<'_, '_> {
                     self.block(body)?;
                 }
                 Block(b) => self.block(b)?,
-                Yield(e) | Throw(e) | Return(Some(e)) | Expr(e) | Bind { init: e, .. } => {
-                    self.expr(e)?
+                Bind {
+                    annotation, init, ..
+                } => {
+                    if let Some(t) = annotation {
+                        t.ty = self.concrete(&t.ty, t.span)?;
+                    }
+                    self.expr(init)?;
                 }
+                Yield(e) | Throw(e) | Return(Some(e)) | Expr(e) => self.expr(e)?,
                 Assign { target, value, .. } => {
                     self.expr(target)?;
                     self.expr(value)?;
@@ -138,9 +147,43 @@ impl Body<'_, '_> {
             let error = self.concrete(err, origin)?;
             self.planner.plan.facts.throws.insert(e.span, error);
         }
+        if let Some(expected) = facts.expected.get(&origin) {
+            let expected = self.concrete(expected, origin)?;
+            self.planner.plan.facts.expected.insert(e.span, expected);
+        }
+        if let Some(target) = facts.function_values.get(&origin) {
+            let arguments = self.substitutions(origin);
+            let symbol = self.planner.request(target, arguments, origin)?;
+            self.planner
+                .plan
+                .addresses
+                .entry(self.symbol.clone())
+                .or_default()
+                .push((symbol.clone(), origin));
+            self.planner
+                .plan
+                .facts
+                .function_values
+                .insert(e.span, symbol);
+            if let Some(open) = facts.captures.get(&origin) {
+                let mut captures = open.clone();
+                for capture in &mut captures {
+                    capture.ty = self.concrete(&capture.ty, capture.name.span)?;
+                }
+                self.planner.plan.facts.captures.insert(e.span, captures);
+            }
+            // The independently generated function owns the lambda body.
+            return Ok(());
+        }
         match &mut e.kind {
+            ExprKind::Lambda(_) => return Err(invalid(origin, "Lambda 缺少函数目标")),
             ExprKind::Call(callee, args) => {
-                self.callee(callee, origin, &ty)?;
+                if facts.indirect.contains(&origin) {
+                    self.planner.plan.facts.indirect.insert(e.span);
+                    self.expr(callee)?;
+                } else {
+                    self.callee(callee, origin, &ty)?;
+                }
                 self.arguments(args)?;
             }
             ExprKind::Shared(_, args) => self.arguments(args)?,
@@ -233,6 +276,17 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    fn substitutions(&self, site: Span) -> Vec<Ty> {
+        self.planner
+            .facts
+            .type_args
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .map(|t| self.subst(t))
+            .collect()
+    }
+
     fn is_enum(&self, ty: &Ty) -> bool {
         if let Ty::Named(n) = ty {
             return n.starts_with("$Option$")
@@ -246,7 +300,7 @@ impl Body<'_, '_> {
     fn callee(&mut self, callee: &mut Expr, origin: Span, ty: &Ty) -> Result<()> {
         // Only this concrete receiver contributes an edge. Other implementations
         // of the same interface must not bring in unrelated I/O or GC.
-        if let Some(dispatch) = self.planner.facts.dispatch.get(&origin) {
+        let target = if let Some(dispatch) = self.planner.facts.dispatch.get(&origin) {
             let target = self.subst(&dispatch.receiver);
             let (owner, args) = match target {
                 Ty::Named(n) => (n, vec![]),
@@ -258,44 +312,32 @@ impl Body<'_, '_> {
                     ));
                 }
             };
-            let key = format!("{owner}.{}", dispatch.method);
-            let symbol = self.planner.request(&key, args, origin)?;
+            Some((format!("{owner}.{}", dispatch.method), args))
+        } else {
+            self.calls
+                .get(&origin)
+                .map(|name| (name.clone(), self.substitutions(origin)))
+        };
+        if let Some((target, arguments)) = target {
+            let site = Span {
+                context: self.context,
+                ..origin
+            };
+            let owner_arity = self
+                .planner
+                .functions
+                .get(&target)
+                .map_or(0, |d| d.owner_params().len());
+            let symbol = self.planner.request(&target, arguments.clone(), origin)?;
+            self.planner.plan.facts.type_args.insert(site, arguments);
             self.planner
                 .plan
                 .facts
-                .calls
-                .entry(self.symbol.clone())
-                .or_default()
-                .push((symbol, origin));
-            if let ExprKind::Member(receiver, _) | ExprKind::OptionalMember(receiver, _) =
-                &mut callee.kind
-            {
-                self.expr(receiver)?;
+                .owner_arity
+                .insert(site, owner_arity);
+            if let Some(mode) = self.planner.facts.receiver_modes.get(&origin) {
+                self.planner.plan.facts.receiver_modes.insert(site, *mode);
             }
-            return Ok(());
-        }
-        if let Some(target) = self.calls.get(&origin) {
-            let mut arguments = self
-                .planner
-                .facts
-                .type_args
-                .get(&origin)
-                .map(|ts| ts.iter().map(|t| self.subst(t)).collect::<Vec<_>>())
-                .unwrap_or_default();
-            if arguments.is_empty()
-                && let ExprKind::Member(receiver, _) | ExprKind::OptionalMember(receiver, _) =
-                    &callee.kind
-                && let Some(t) = self.planner.facts.types.get(&receiver.span)
-            {
-                let mut base = self.subst(t);
-                if let Ty::Option(t) = base {
-                    base = *t;
-                }
-                if let Ty::Generic(_, ts) = base {
-                    arguments = ts;
-                }
-            }
-            let symbol = self.planner.request(target, arguments, origin)?;
             self.planner
                 .plan
                 .facts
@@ -303,9 +345,15 @@ impl Body<'_, '_> {
                 .entry(self.symbol.clone())
                 .or_default()
                 .push((symbol.clone(), origin));
+            if let ExprKind::Generic(base, _) = &mut callee.kind {
+                callee.kind = std::mem::replace(&mut base.kind, ExprKind::Error);
+            }
             match &mut callee.kind {
-                ExprKind::Member(receiver, _) | ExprKind::OptionalMember(receiver, _) => {
-                    self.expr(receiver)?
+                ExprKind::Member(receiver, member) | ExprKind::OptionalMember(receiver, member)
+                    if let Some((_, method)) = symbol.rsplit_once('.') =>
+                {
+                    member.text = method.into();
+                    self.expr(receiver)?;
                 }
                 _ => {
                     callee.kind = ExprKind::Name(Name {

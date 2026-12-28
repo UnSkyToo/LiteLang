@@ -1,0 +1,2 @@
+fn(int) -> int Make(ListView<int> view) { return [view] x => view[x]; }
+int Main() { return 0; }

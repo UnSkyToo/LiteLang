@@ -1,0 +1,169 @@
+import semantics.names;
+import semantics.source;
+import syntax.ast;
+import syntax.scanner;
+
+key type Site {
+    names.FileId File;
+    int Start;
+    int End;
+}
+
+type Frame {
+    string Kind;
+    Site At;
+    names.ScopeId? Parent;
+    names.SymbolId? Owner;
+}
+
+type Module {
+    names.ScopeId Scope;
+    int First;
+    int Limit;
+    bool Damaged;
+}
+
+type Import {
+    Site At;
+    string Path;
+    string Alias;
+    string State;
+    names.ModuleId? Destination;
+}
+
+type Declaration {
+    Site At;
+    names.NameId Name;
+    string Kind;
+    bool Public;
+    names.ScopeId Scope;
+}
+
+type Use {
+    Site At;
+    names.ScopeId Scope;
+    names.NameId Name;
+    string Role;
+    string State;
+    string Reason;
+    names.SymbolId? Definition;
+    string Builtin;
+    names.UseId? Previous;
+}
+
+type Problem {
+    Site At;
+    string Code;
+    List<Site> Related;
+    string Recovery;
+}
+
+// Scope parents describe lexical lookup. Member tables are separate from the
+// lexical chain: a field may never capture a method parameter or a free name.
+unique mutable type Index {
+    source.Project Project;
+    mut names.Pool Pool;
+    mut ListBuilder<Module> Modules;
+    mut DictionaryBuilder<string, names.ModuleId> ByPath;
+    mut ListBuilder<names.ScopeId> FileScopes;
+    mut ListBuilder<Import> Imports;
+    mut DictionaryBuilder<names.SymbolId, int> Aliases;
+    mut ListBuilder<Frame> Frames;
+    mut ListBuilder<names.ScopeId> Blocks;
+    mut ListBuilder<Declaration> Declarations;
+    mut DictionaryBuilder<names.LookupKey, names.SymbolId> Bindings;
+    mut DictionaryBuilder<Site, names.SymbolId> Headers;
+    mut DictionaryBuilder<names.SymbolId, names.ScopeId> Members;
+    mut SetBuilder<names.SymbolId> Constructors;
+    mut ListBuilder<Use> Uses;
+    mut DictionaryBuilder<names.SymbolId, names.UseId> References;
+    mut ListBuilder<Problem> Problems;
+    mut bool Truncated;
+    mut int Deferred;
+
+    source.File File(names.FileId id) { return this.Project.Files[this.Pool.FileIndex(id)]; }
+    Module Unit(names.ModuleId id) { return this.Modules[this.Pool.ModuleIndex(id)]; }
+    Frame Region(names.ScopeId id) { return this.Frames[this.Pool.ScopeIndex(id)]; }
+    Declaration Symbol(names.SymbolId id) { return this.Declarations[this.Pool.Index(id)]; }
+
+    names.SymbolId? Find(names.ScopeId scope, names.NameId word) {
+        var current = scope;
+        while (true) {
+            if (let found = this.Bindings.TryGet(names.LookupKey(current, word))) {
+                return Some(found);
+            }
+            if (let outer = this.Region(current).Parent) {
+                current = outer;
+            } else {
+                return None;
+            }
+        }
+    }
+
+    mut names.ScopeId Open(string kind, Site at, names.ScopeId? parent, names.SymbolId? owner) {
+        let id = this.Pool.Scope(this.Frames.Count);
+        this.Frames.Add(Frame(kind, at, parent, owner));
+        if (kind == "function" || kind == "block" || kind == "arm") { this.Blocks.Add(id); }
+        return id;
+    }
+
+    mut void Error(Site at, string code, Site? prior) {
+        if (let related = prior) {
+            this.Problems.Add(Problem(at, code, [related], ""));
+        } else {
+            this.Problems.Add(Problem(at, code, List<Site>(), ""));
+        }
+    }
+
+    mut names.UseId? Link(names.SymbolId? definition, names.UseId id, string state) {
+        if (let symbol = definition) {
+            if (state == "resolved") { return this.References.Upsert(symbol, id); }
+        }
+        return None;
+    }
+
+    mut void Record(names.ScopeId scope, Site at, names.NameId name, string role,
+                    string state, string reason, names.SymbolId? definition, string builtin) {
+        let id = this.Pool.Use(this.Uses.Count);
+        let previous = this.Link(definition, id, state);
+        this.Uses.Add(Use(at, scope, name, role, state, reason, definition, builtin, previous));
+        if (state == "deferred") { this.Deferred += 1; }
+    }
+}
+
+Index Start(source.Project project) {
+    return Index(project, names.Start(), ListBuilder<Module>(), DictionaryBuilder<string, names.ModuleId>(),
+                 ListBuilder<names.ScopeId>(), ListBuilder<Import>(), DictionaryBuilder<names.SymbolId, int>(),
+                 ListBuilder<Frame>(), ListBuilder<names.ScopeId>(), ListBuilder<Declaration>(),
+                 DictionaryBuilder<names.LookupKey, names.SymbolId>(), DictionaryBuilder<Site, names.SymbolId>(),
+                 DictionaryBuilder<names.SymbolId, names.ScopeId>(), SetBuilder<names.SymbolId>(), ListBuilder<Use>(),
+                 DictionaryBuilder<names.SymbolId, names.UseId>(), ListBuilder<Problem>(), false, 0);
+}
+
+Site Location(names.FileId file, scanner.Span span) {
+    return Site(file, span.Start, span.End);
+}
+
+ast.Node Child(ast.Tree tree, ast.NodeId id) {
+    if (let node = tree.Get(id)) { return node; }
+    return ast.Node("Invalid", scanner.Span(0, 0), List<ast.Edge>(), "", "");
+}
+
+ast.Node? Part(ast.Tree tree, ast.Node node, string role) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == role) { return tree.Get(edge.Child); }
+    }
+    return None;
+}
+
+bool Builtin(string text) {
+    return text == "byte" || text == "char" || text == "int" || text == "bool" ||
+           text == "string" || text == "void" || text == "this" || text == "print" ||
+           text == "StringBuilder" || text == "StringView" || text == "Shared" ||
+           text == "ByteError" || text == "ScalarError" || text == "List" ||
+           text == "ListBuilder" || text == "ListView" || text == "Option" ||
+           text == "Some" || text == "None" || text == "Dictionary" ||
+           text == "DictionaryBuilder" || text == "Set" || text == "SetBuilder" ||
+           text == "InsertResult" || text == "KeyValuePair" ||
+           text == "Key" || text == "Equatable";
+}

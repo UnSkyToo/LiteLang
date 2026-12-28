@@ -1,0 +1,32 @@
+interface Recorder<T> {
+    mut void Put(T x);
+}
+
+mutable type Digits : Recorder<int> {
+    mut int Number;
+    pub mut void Put(int x) {
+        this.Number = this.Number * 10 + x;
+    }
+}
+
+type Feed<T> {
+    List<T> Data;
+    void Send<borrow D>(mut D target, borrow fn(T) -> bool enabled)
+        where D : Recorder<T>
+    {
+        foreach (let item in this.Data) {
+            if (enabled(item)) {
+                target.Put(item);
+            }
+        }
+    }
+}
+
+int Main() {
+    let xs: List<int> = [1, 3, 0, 2];
+    let cap = 2;
+    let feed = Feed<int>(xs);
+    var digits = Digits(0);
+    feed.Send(mut digits, [cap] x => x >= cap);
+    return digits.Number;
+}

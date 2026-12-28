@@ -1,0 +1,47 @@
+import std.identity;
+import std.io;
+import semantics.resolve;
+import semantics.source;
+
+World Start(source.Project project, bool library) {
+    let owner = identity.Next();
+    var index = resolve.Build(project);
+    var pool = NewPool(owner);
+    let truncated = index.IsTruncated();
+    return World(owner, project, move index, move pool, ListBuilder<Decl>(),
+                 DictionaryBuilder<MemberKey, int>(), ListBuilder<Body>(), DictionaryBuilder<int, int>(),
+                 DictionaryBuilder<int, ValueInfo>(), DictionaryBuilder<Site, ExprInfo>(),
+                 DictionaryBuilder<Site, Binding>(), DictionaryBuilder<Site, Invocation>(),
+                 ListBuilder<Capture>(), ListBuilder<Access>(), ListBuilder<Cleanup>(),
+                 ListBuilder<Issue>(), ListBuilder<Instance>(), ListBuilder<CallEdge>(),
+                 ListBuilder<Effect>(), 0, truncated, SetBuilder<IssueKey>(),
+                 DictionaryBuilder<Site, int>(), false, DictionaryBuilder<Site, Ty>(), library);
+}
+
+void IndexInput(mut World w) {
+    var i = 0;
+    while (i < w.Index.SymbolCount()) {
+        let at = w.Location(i);
+        w.Definitions.Insert(at, i);
+        w.Decls.Add(EmptyDecl());
+        i += 1;
+    }
+    i = 0;
+    while (i < w.Index.ProblemCount()) {
+        let problem = w.Index.ProblemAt(i);
+        w.Error(Site(problem.File, problem.Start, problem.End), problem.Code, "source", Absent());
+        i += 1;
+    }
+}
+
+// The four passes share the original file and declaration identities. An
+// error in one body must not erase independent facts about another body.
+pub int Run(source.Project project, bool noGc, bool countOnly, bool library) throws io.OutputError {
+    var w = Start(project, library);
+    IndexInput(mut w);
+    DeclareAll(mut w);
+    CheckBodies(mut w);
+    CheckFlow(mut w);
+    CollectInstances(mut w, noGc);
+    return Report(w, countOnly)?;
+}

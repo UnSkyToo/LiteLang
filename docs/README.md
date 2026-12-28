@@ -2,6 +2,24 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.5.0 · 独立语义检查与 AI 类型解释
+
+[v0.5.0](design/v0.5.0/README.md) 增加用 LiteLang 编写的独立检查器，检查包含自身的四个自举目标。Rust 种子在有错误的工程中也能返回可复核的类型和权限依据。八项决策、语言整合规则、协议和补充选择均已批准。见 [Windows x64 验收](experiments/v0.5.0-windows-x64.md)与[八组 AI 实操](experiments/v0.5.0-ai.md)。
+
+- 审查调用方变化，先看[语言整合规则](design/v0.5.0/language.md)和[兼容与迁移](design/v0.5.0/migration.md)。
+- 审查自举范围和交付，见[检查器与对照协议](design/v0.5.0/checker.md)、[实施计划](design/v0.5.0/implementation.md)和[验收清单](design/v0.5.0/acceptance.md)。
+
+| 方向 | 决策 | 设计与 v0.4.0 前置证据 |
+| --- | --- | --- |
+| 名义类型身份与项目快照内驻留 | [0033](decisions/0033-type-identity-and-interning.md) | [类型池](design/v0.5.0/type-identity.md) · [驻留原型](experiments/type-pool-v0.4.0.md) |
+| 局部双向推导、局部标注与转换白名单 | [0034](decisions/0034-local-type-inference.md) | [推导与兼容性](design/v0.5.0/inference.md) |
+| 多契约来源、独立方法泛型与实例 | [0035](decisions/0035-members-and-instances.md) | [成员解析与实例化](design/v0.5.0/members.md) |
+| 泛型接口、显式实现和约束组合 | [0036](decisions/0036-generic-interfaces.md) | [接口与能力检查](design/v0.5.0/interfaces.md) |
+| 函数类型、显式捕获和借用闭包 | [0037](decisions/0037-functions-and-borrowed-closures.md) | [函数与闭包](design/v0.5.0/functions.md) · [排序回调实验](experiments/callbacks-v0.4.0.md) |
+| 按正文记录事实、按需生成有类型的中间表示 | [0038](decisions/0038-body-type-facts-and-ir.md) | [检查器数据结构](design/v0.5.0/typed-ir.md) · [不完整工程实验](experiments/type-facts-v0.4.0.md) |
+| 所有权检查迁移、受限两阶段借用与清理 | [0039](decisions/0039-ownership-and-flow.md) | [所有权与控制流](design/v0.5.0/ownership-flow.md) · [移交与退出实验](experiments/ownership-flow-v0.4.0.md) |
+| 类型依据、诊断引用、预算分页与候选验证 | [0040](decisions/0040-type-queries-and-diagnostics.md) | [AI 类型查询与诊断](design/v0.5.0/type-queries.md) · [查询与修复实验](experiments/type-queries-v0.4.0.md) |
+
 ## v0.4.0 · 名称解析自举与 AI 语义查询
 
 **[v0.4.0](design/v0.4.0/README.md) 已批准并实现。** 由 LiteLang 编写的 `resolver.exe` 直接分析自身多目标工程，支持从定位声明到验证修改的工作流程。见[集成决策](decisions/0032-resolver-integration.md)、[名称事件 v1](design/v0.4.0/events.md)和[本版验收](experiments/v0.4.0-windows-x64.md)。[前置实验](experiments/resolver-v0.3.0-baseline.md)记录旧版在重复声明、相等性、借用泛型和跨模块定位上的表现。

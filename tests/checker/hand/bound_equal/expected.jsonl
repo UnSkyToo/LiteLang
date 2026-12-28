@@ -1,0 +1,2 @@
+{"event":"Call","file":"main.lite","start":73,"end":83,"declaration":{"file":"main.lite","start":5,"end":9,"kind":"function"},"result_type":"bool","valid":true,"type_arguments":["int"]}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

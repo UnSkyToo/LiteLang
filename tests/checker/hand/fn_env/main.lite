@@ -1,0 +1,2 @@
+void Run(borrow fn() -> void f) { f(); }
+int Main() { var n = 41; Run([mut n] () => { n += 1; }); return n; }

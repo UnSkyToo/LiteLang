@@ -1,0 +1,345 @@
+import syntax.ast;
+
+// Each selected entry owns a fresh graph. Keys use declaration and pool
+// identities, never source display names, receiver spellings or call sites.
+key type InstPrefix { int Prefix; Ty Item; }
+key type InstKey { int Body; int Receiver; int Arguments; }
+key type InstEdgeKey { int Caller; int Callee; Site At; string Kind; }
+type InstMap { List<int> Params; List<Ty> Args; }
+type InstSignature {
+    Ty Receiver;
+    List<ParamInfo> Inputs;
+    Ty Result;
+    Ty Throws;
+    InstMap Map;
+}
+
+// A frame specializes callback flow without changing semantic instance
+// identity. Only function-valued arguments contribute to its key.
+key type InstPort { int Def; int Slot; }
+key type InstContext { int Prefix; InstPort Port; }
+key type InstFrameKey { int Instance; int Context; }
+type InstFrame { int Instance; int Parent; List<InstPort> Inputs; List<InstPort> Outputs; int Result; bool LinkOnly; }
+type InstLink { int Caller; int Callee; Site At; bool Address; }
+type InstAddress { int Caller; int Value; Site At; }
+type InstValue { int Instance; List<InstPort> Captures; }
+type InstCall { int Slot; int Caller; Site At; List<InstPort> Args; int Result; Ty Signature; }
+key enum InstTarget { Address(int), External, Unbound, Invalid }
+key type InstFact { int Slot; InstTarget Value; }
+
+unique mutable type InstGraph {
+    string Target;
+    int First;
+    mut DictionaryBuilder<InstPrefix, int> Prefixes;
+    mut DictionaryBuilder<InstKey, int> Rows;
+    mut ListBuilder<InstSignature> Signatures;
+    mut DictionaryBuilder<Site, int> Lambdas;
+    mut SetBuilder<InstEdgeKey> Edges;
+    mut DictionaryBuilder<InstContext, int> Contexts;
+    mut DictionaryBuilder<InstFrameKey, int> Frames;
+    mut ListBuilder<InstFrame> Queue;
+    mut DictionaryBuilder<int, List<int>> ByInstance;
+    mut ListBuilder<InstLink> Links;
+    mut ListBuilder<InstAddress> Addresses;
+    mut ListBuilder<InstValue> Values;
+    mut ListBuilder<InstCall> Calls;
+    mut ListBuilder<List<int>> Uses;
+    mut ListBuilder<List<InstTarget>> Targets;
+    mut SetBuilder<InstFact> Seen;
+    mut ListBuilder<InstFact> Facts;
+    mut ListBuilder<Effect> Effects;
+    mut ListBuilder<int> Roots;
+    mut DictionaryBuilder<InstParameter, List<InstStep>> Growth;
+    mut SetBuilder<Site> Uncertain;
+    mut SetBuilder<Site> Rejected;
+    mut bool Exhausted;
+
+    mut int Prefix(List<Ty> args) {
+        var id = 0;
+        foreach (let t in args) {
+            let next = this.Prefixes.Count + 1;
+            let key = InstPrefix(id, t);
+            if (this.Prefixes.TryAdd(key, next)) { id = next; }
+            else { id = this.Prefixes[key]; }
+        }
+        return id;
+    }
+
+    mut void Block(int frame) {
+        let old = this.Effects[frame];
+        if (!old.Unknown) { this.Effects[frame] = old with { Unknown = true }; }
+    }
+
+    mut void Unresolved(int frame, Site at) {
+        this.Block(frame);
+        this.Uncertain.Add(at);
+    }
+
+    mut void Operation(int frame, string name) {
+        if (name == "") { return; }
+        let old = this.Effects[frame];
+        foreach (let item in old.Operations) { if (item == name) { return; } }
+        this.Effects[frame] = old with { Operations = [..old.Operations, name] };
+    }
+}
+
+InstGraph InstStart(string target, int first) {
+    return InstGraph(target, first, DictionaryBuilder<InstPrefix, int>(), DictionaryBuilder<InstKey, int>(),
+                     ListBuilder<InstSignature>(), DictionaryBuilder<Site, int>(), SetBuilder<InstEdgeKey>(),
+                     DictionaryBuilder<InstContext, int>(), DictionaryBuilder<InstFrameKey, int>(),
+                     ListBuilder<InstFrame>(), DictionaryBuilder<int, List<int>>(), ListBuilder<InstLink>(),
+                     ListBuilder<InstAddress>(), ListBuilder<InstValue>(), ListBuilder<InstCall>(),
+                     ListBuilder<List<int>>(), ListBuilder<List<InstTarget>>(), SetBuilder<InstFact>(),
+                     ListBuilder<InstFact>(), ListBuilder<Effect>(), ListBuilder<int>(),
+                     DictionaryBuilder<InstParameter, List<InstStep>>(), SetBuilder<Site>(), SetBuilder<Site>(), false);
+}
+
+Ty InstSub(mut World w, InstMap map, Ty original) {
+    if (!Known(original) || map.Params.Count == 0) { return original; }
+    return w.Types.Sub(original, map.Params, map.Args);
+}
+
+List<Ty> InstTypes(mut World w, InstMap map, List<Ty> original) {
+    if (map.Params.Count == 0 || original.Count == 0) { return original; }
+    var result = ListBuilder<Ty>();
+    foreach (let t in original) { result.Add(InstSub(mut w, map, t)); }
+    return List<Ty>.From(move result);
+}
+
+// Lambda bodies inherit both generic parameter lists from the enclosing
+// declaration. The callback parameters themselves belong to the lambda.
+int InstOwner(World w, int body) {
+    var row = body;
+    while (row >= 0 && row < w.Bodies.Count) {
+        let item = w.Bodies[row];
+        if (item.Def >= 0) { return item.Def; }
+        if (item.Parent >= row) { break; }
+        row = item.Parent;
+    }
+    return -1;
+}
+
+InstSignature InstSpecialize(mut World w, Instance item) {
+    let body = w.Bodies[item.Body];
+    let function = w.Get(InstOwner(w, item.Body));
+    let owner = w.Get(function.Owner);
+    let map = InstMap([..owner.Params, ..function.Params], [..item.OwnerArgs, ..item.Args]);
+    let receiver = InstSub(mut w, map, owner.Type);
+    let result = InstSub(mut w, map, body.Result);
+    let failure = InstSub(mut w, map, body.Throws);
+    var inputs = ListBuilder<ParamInfo>();
+    if (body.Def >= 0) {
+        foreach (let p in function.Inputs) {
+            let t = InstSub(mut w, map, p.Type);
+            inputs.Add(p with { Type = t });
+        }
+    } else {
+        let tree = w.Project.Files[body.At.File].Tree;
+        let lambda = w.Types.Get(w.TypeOf(body.At));
+        foreach (let edge in body.Node.Children) {
+            if (edge.Role != "param") { continue; }
+            let param = Child(tree, edge.Child);
+            let def = w.Lookup(At(body.At.File, Part(tree, param, "name")));
+            var t = Unknown();
+            if (let value = w.Locals.TryGet(def)) { t = InstSub(mut w, map, value.Type); }
+            else if (inputs.Count < lambda.Modes.Count) {
+                t = InstSub(mut w, map, lambda.Args[inputs.Count]);
+            }
+            inputs.Add(ParamInfo(def, t, param.Data));
+        }
+    }
+    return InstSignature(receiver, List<ParamInfo>.From(move inputs), result, failure, map);
+}
+
+int InstRegister(mut World w, mut InstGraph g, int body, List<Ty> ownerArgs, List<Ty> args, Site at) {
+    if (body < 0 || body >= w.Bodies.Count) { return -1; }
+    let origin = w.Bodies[body].At;
+    if (!w.Project.Files.IsValidIndex(origin.File)) { return -1; }
+    let def = InstOwner(w, body);
+    let d = w.Get(def);
+    if (def < 0 || d.Params.Count != args.Count || w.Get(d.Owner).Params.Count != ownerArgs.Count) {
+        return -1;
+    }
+    foreach (let t in ownerArgs) { if (!w.Types.Valid(t)) { return -1; } }
+    foreach (let t in args) { if (!w.Types.Valid(t)) { return -1; } }
+    let key = InstKey(body, g.Prefix(ownerArgs), g.Prefix(args));
+    if (let found = g.Rows.TryGet(key)) { return found; }
+    if (g.Rows.Count >= 4096) {
+        w.Error(at, "E1003", "instance_limit", origin);
+        return -1;
+    }
+    let row = w.Instances.Count;
+    let instance = Instance(g.Target, body, ownerArgs, args);
+    let before = w.Types.LimitErrors();
+    let signature = InstSpecialize(mut w, instance);
+    if (w.Types.LimitErrors() != before) {
+        w.Error(at, "E1003", "signature_growth", origin);
+        return -1;
+    }
+    g.Rows.Add(key, row);
+    g.Signatures.Add(signature);
+    w.Instances.Add(instance);
+    w.Effects.Add(Effect(row, List<string>(), false, false, List<Site>()));
+    return row;
+}
+
+void InstEdge(mut World w, mut InstGraph g, int caller, int callee, Site at, string kind) {
+    let source = g.Queue[caller].Instance;
+    if (g.Edges.Add(InstEdgeKey(source, callee, at, kind))) {
+        w.Edges.Add(CallEdge(source, callee, at, kind));
+    }
+}
+
+// A conversion of a completed result may fail at exactly the call's span.
+// Argument and receiver errors are already part of Invocation.Valid.
+bool InstCallValid(World w, Invocation call) {
+    return call.Valid && !w.Seen.Contains(IssueKey(call.At, "E1003"));
+}
+
+bool InstMainSignature(World w, Decl d) {
+    if (d.Params.Count != 0 || Known(d.Throws) || w.Types.Get(d.Type).Name != "int") { return false; }
+    if (d.Inputs.Count == 0) { return true; }
+    if (d.Inputs.Count != 1 || d.Inputs[0].Mode != "read") { return false; }
+    let list = w.Types.Get(d.Inputs[0].Type);
+    return list.Name == "List" && list.Args.Count == 1 && w.Types.Get(list.Args[0]).Name == "string";
+}
+
+void InstRoot(mut World w, mut InstGraph g, int body) {
+    let item = w.Bodies[body];
+    let d = w.Get(item.Def);
+    var args = ListBuilder<Ty>();
+    foreach (let param in d.Params) { args.Add(w.Get(param).Type); }
+    let ownerArgs = w.Types.Get(w.Get(d.Owner).Type).Args;
+    let row = InstRegister(mut w, mut g, body, ownerArgs, List<Ty>.From(move args), item.At);
+    if (row < 0) { return; }
+    let frame = InstEnter(mut w, mut g, row, -1, List<InstPort>(), item.At, true);
+    if (frame < 0) { return; }
+    g.Roots.Add(frame);
+}
+
+void InstEntry(mut World w, mut InstGraph g, string entry, bool library) {
+    var anchor = Absent();
+    // Absence is provable only when all files in this entry module were
+    // decoded and parsed. Still validate any Main that survived recovery.
+    var complete = true;
+    var file = 0;
+    while (file < w.Project.Files.Count) {
+        let source = w.Project.Files[file];
+        if (source.Module == entry) {
+            if (anchor.File < 0) { anchor = Site(file, 0, 0); }
+            if (let bad = source.Invalid) { complete = false; }
+            if (source.Tree.Truncated || source.Tree.Diagnostics.Count > 0) { complete = false; }
+        }
+        file += 1;
+    }
+    var found = -1;
+    var def = 0;
+    while (def < w.Index.SymbolCount()) {
+        let id = def;
+        def += 1;
+        let symbol = w.Index.SymbolAt(id);
+        if (symbol.Kind != "function" && symbol.Kind != "method") { continue; }
+        let source = w.Project.Files[symbol.File];
+        if (source.Module != entry) {
+            if (symbol.Kind == "function" && symbol.Name == "Main") {
+                var selected = !w.Project.Manifest;
+                foreach (let name in source.Targets) { if (name == g.Target) { selected = true; } }
+                if (selected) {
+                    let at = w.Location(id);
+                    w.Error(at, "E0102", "dependency_entry", anchor);
+                }
+            }
+            continue;
+        }
+        if (library) {
+            if (symbol.Kind == "function" && symbol.Name == "Main") {
+                let at = w.Location(id);
+                w.Error(at, "E0102", "library_entry", Absent());
+                continue;
+            }
+            if (!symbol.Public) { continue; }
+            let owner = w.Get(id).Owner;
+            if (owner >= 0 && !w.Index.SymbolAt(owner).Public) { continue; }
+            if (let body = w.Functions.TryGet(id)) { InstRoot(mut w, mut g, body); }
+            continue;
+        }
+        if (symbol.Kind != "function" || symbol.Name != "Main") { continue; }
+        let at = w.Location(id);
+        if (found >= 0) {
+            let prior = w.Location(found);
+            w.Error(at, "E0102", "multiple_entries", prior);
+            continue;
+        }
+        found = id;
+        if (!InstMainSignature(w, w.Get(id)) || !w.Functions.ContainsKey(id)) {
+            w.Error(at, "E0102", "invalid_entry_signature", Absent());
+            continue;
+        }
+        let body = w.Functions[id];
+        InstRoot(mut w, mut g, body);
+    }
+    if (!library && found < 0 && complete) {
+        w.Error(anchor, "E0102", "invalid_entry_point", Absent());
+    }
+}
+
+void InstCollect(mut World w, bool noGc, bool library) {
+    var index = 0;
+    let entries = w.Project.Entries;
+    let sourceBodies = InstBodyCount(w);
+    var rejected = SetBuilder<Site>();
+    foreach (let entry in entries) {
+        var target = entry;
+        if (w.Project.Targets.IsValidIndex(index)) { target = w.Project.Targets[index]; }
+        index += 1;
+        var graph = InstStart(target, w.Instances.Count);
+        var i = 0;
+        while (i < sourceBodies) {
+            let body = w.Bodies[i];
+            if (body.Def < 0 && body.Node.Kind == "Lambda") { graph.Lambdas.TryAdd(body.At, i); }
+            i += 1;
+        }
+        InstEntry(mut w, mut graph, entry, library);
+        InstSolve(mut w, mut graph);
+        InstEffects(mut w, mut graph, noGc);
+        foreach (let at in graph.Rejected) { rejected.Add(at); }
+    }
+    InstRejectBindings(mut w, rejected);
+}
+
+void CollectInstances(mut World w, bool noGc) {
+    // Check the embedded ABI even for currently unused wrappers.
+    var def = 0;
+    while (def < w.Index.SymbolCount()) {
+        if (w.Kind(def) == "function" && !w.Functions.ContainsKey(def)) {
+            let at = w.Location(def);
+            let file = w.Project.Files[at.File];
+            if (file.Path == file.Module && InstPlatform(w, def) == "unknown") {
+                w.Error(at, "E0104", "platform_signature", Absent());
+            }
+        }
+        def += 1;
+    }
+    let library = w.Library;
+    InstCollect(mut w, noGc, library);
+}
+
+// External declarations have no source body. Append only reached bindings,
+// after the body, capture and ownership passes. The report iterates the
+// original prefix for Body events and uses the full table for graph refs.
+int InstBodyCount(World w) {
+    var end = w.Bodies.Count;
+    while (end > 0 && w.Bodies[end - 1].Node.Kind == "External") { end -= 1; }
+    return end;
+}
+
+int InstCallable(mut World w, int def) {
+    if (let row = w.Functions.TryGet(def)) { return row; }
+    if (w.Kind(def) != "function" || InstPlatform(w, def) == "unknown") { return -1; }
+    let d = w.Get(def);
+    let at = w.Location(def);
+    let row = w.Bodies.Count;
+    w.Bodies.Add(Body(def, at, d.Node with { Kind = "External" }, d.Type, d.Throws, -1));
+    w.Functions.Add(def, row);
+    return row;
+}

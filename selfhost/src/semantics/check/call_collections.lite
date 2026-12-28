@@ -1,0 +1,162 @@
+import syntax.ast;
+
+// Collection elements may widen while building a new value. An existing
+// container, including a spread source, never changes its element type.
+Ty CallMerge(World w, Ty a, Ty b) {
+    if (!Known(a)) { return b; }
+    if (!Known(b) || a == b) { return a; }
+    if (w.Types.Get(a).Name == "byte" && w.Types.Get(b).Name == "int") { return b; }
+    return a;
+}
+
+bool CallSpread(string target, string source) {
+    if (target == "List") { return source == "List" || source == "ListView"; }
+    if (CallMap(target)) { return source == "Dictionary"; }
+    return CallSet(target) && source == "Set";
+}
+
+List<Ty> CallInferCollection(mut World w, int body, ast.Node expr, string kind) {
+    let tree = w.Project.Files[w.Bodies[body].At.File].Tree;
+    var first = Unknown();
+    var second = Unknown();
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "item") { continue; }
+        let item = Child(tree, edge.Child);
+        if (item.Kind == "Spread") {
+            let source = Probe(mut w, body, Part(tree, item, "value"));
+            let info = w.Types.Get(source);
+            if (info.Def >= 0 || !CallSpread(kind, info.Name)) { continue; }
+            if (info.Args.Count > 0) { first = CallMerge(w, first, info.Args[0]); }
+            if (info.Args.Count > 1) { second = CallMerge(w, second, info.Args[1]); }
+        } else if (item.Kind == "Pair") {
+            let key = Probe(mut w, body, Part(tree, item, "key"));
+            let value = Probe(mut w, body, Part(tree, item, "value"));
+            first = CallMerge(w, first, key);
+            second = CallMerge(w, second, value);
+        } else {
+            let value = Probe(mut w, body, item);
+            first = CallMerge(w, first, value);
+        }
+    }
+    if (CallMap(kind)) { return [first, second]; }
+    return [first];
+}
+
+void CallCheckSpread(mut World w, int body, ast.Node expr, string kind, Ty first, Ty second) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let source = Part(tree, expr, "value");
+    let item = Eval(mut w, body, source, Unknown(), "argument");
+    let info = w.Types.Get(item.Type);
+    if (!Known(item.Type)) { return; }
+    if (info.Def >= 0 || !CallSpread(kind, info.Name) || info.Args.Count == 0 ||
+        (Known(first) && first != info.Args[0]) ||
+        (Known(second) && (info.Args.Count != 2 || second != info.Args[1]))) {
+        w.Error(At(file, expr), "E1301", "invalid_spread", Absent());
+    }
+}
+
+ValueInfo CallCollection(mut World w, int body, ast.Node expr, Ty expected) {
+    let file = w.Bodies[body].At.File;
+    let at = At(file, expr);
+    let tree = w.Project.Files[file].Tree;
+    let before = w.Errors.Count;
+    var kind = expr.Data;
+    if (expr.Kind == "List") { kind = "List"; }
+    let hint = w.Types.Get(expected);
+    var args = CallTypeArgs(mut w, file, expr);
+    if (args.Count == 0) {
+        if (hint.Def < 0 && hint.Name == kind) { args = hint.Args; }
+        else { args = CallInferCollection(mut w, body, expr, kind); }
+    }
+    let ty = w.Types.Make(kind, -1, args);
+    if (w.Probing) { return CallValue(ty); }
+    let isMap = CallMap(kind);
+    var first = Unknown();
+    var second = Unknown();
+    if (args.Count > 0) { first = args[0]; }
+    if (args.Count > 1 && isMap) { second = args[1]; }
+    if ((args.Count != 1 && !isMap) || (args.Count != 2 && isMap)) {
+        w.Error(at, "E1001", "type_argument_count", Absent());
+    }
+    foreach (let arg in args) {
+        if (Known(arg) && !Storable(w, arg)) {
+            var code = "E1001";
+            if (w.Types.Get(arg).Name == "fn") { code = "E1703"; }
+            w.Error(at, code, "invalid_collection_element", Absent());
+        }
+    }
+    if (kind != "List" && Known(first)) {
+        let key = w.Types.Basic("Key");
+        if (!Satisfies(mut w, first, key)) { w.Error(at, "E1501", "key_required", Absent()); }
+    }
+    foreach (let edge in expr.Children) {
+        if (edge.Role != "item") { continue; }
+        let item = Child(tree, edge.Child);
+        if (item.Kind == "Spread") {
+            CallCheckSpread(mut w, body, item, kind, first, second);
+        } else if (item.Kind == "Pair") {
+            Eval(mut w, body, Part(tree, item, "key"), first, "argument");
+            Eval(mut w, body, Part(tree, item, "value"), second, "argument");
+        } else {
+            Eval(mut w, body, item, first, "argument");
+        }
+    }
+    if (!Known(ty) && before == w.Errors.Count) {
+        w.Error(at, "E1301", "missing_collection_type", Absent());
+    }
+    if (isMap && Known(first)) {
+        var seen = DictionaryBuilder<string, Site>();
+        CallKeys(mut w, body, expr, mut seen);
+    }
+    return CallValue(ty);
+}
+
+Site CallBracket(string source, Site base, int end) {
+    var i = base.End;
+    while (i < end && i < source.ByteLength) {
+        if (source.ByteAt(i) == b'[') { return Site(base.File, i, i + 1); }
+        if (source.ByteAt(i) == b'/') {
+            while (i < end && source.ByteAt(i) != b'\n' && source.ByteAt(i) != b'\r') { i += 1; }
+        } else { i += 1; }
+    }
+    return base;
+}
+
+ValueInfo CallIndex(mut World w, int body, ast.Node expr) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, expr);
+    let base = Part(tree, expr, "target");
+    let value = Eval(mut w, body, base, Unknown(), "receiver");
+    let info = w.Types.Get(value.Type);
+    let single = expr.Kind == "Index";
+    let map = info.Def < 0 && CallMap(info.Name) && info.Args.Count == 2;
+    let list = info.Def < 0 && CallList(info.Name) && info.Args.Count == 1;
+    var result = Unknown();
+    var key = w.Types.Basic("int");
+    if (single && map) {
+        key = info.Args[0];
+        result = info.Args[1];
+    } else if (list && single) {
+        result = info.Args[0];
+    } else if (list && info.Name != "ListBuilder") {
+        result = w.Types.Make("ListView", -1, info.Args);
+    } else if (info.Name == "string" || info.Name == "StringView") {
+        w.Error(CallBracket(tree.Source, At(file, base), at.End), "E0008", "text_index", Absent());
+    } else if (Known(value.Type)) {
+        w.Error(at, "E1301", "invalid_index_receiver", Absent());
+    }
+    if (!w.Probing) {
+        foreach (let edge in expr.Children) {
+            if (edge.Role == "target") { continue; }
+            let arg = Child(tree, edge.Child);
+            if (map && arg.Kind == "FromEnd") {
+                w.Error(At(file, arg), "E1301", "dictionary_from_end", Absent());
+            }
+            Eval(mut w, body, arg, key, "argument");
+        }
+        if (list) { CallIndexBounds(mut w, body, expr, base); }
+    }
+    return ValueInfo(result, -1, single && CallBuilder(info.Name) && value.Writable, false);
+}

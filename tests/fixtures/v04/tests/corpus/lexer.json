@@ -1,0 +1,279 @@
+[
+  {
+    "name": "assignment",
+    "source": "x=42",
+    "events": [
+      ["Word",0,1], ["Symbol",1,2], ["Digits",2,4], ["Eof",4,4]
+    ]
+  },
+  {
+    "name": "interpolation",
+    "source": "$\"中{x}!\"",
+    "events": [
+      ["InterpolatedStart",0,2], ["Text",2,5,"中"], ["HoleStart",5,6],
+      ["Word",6,7], ["HoleEnd",7,8], ["Text",8,9,"!"], ["StringEnd",9,10],
+      ["Eof",10,10]
+    ]
+  },
+  {
+    "name": "uncommitted-text",
+    "source": "x \"a\\q\"",
+    "events": [
+      ["Word",0,1], ["StringStart",2,3], ["Error",4,6,"E0004"]
+    ]
+  },
+  {
+    "name": "baseline-bom-crlf",
+    "source": "\uFEFF// 中\r\nint Main() { return 42; }",
+    "events": [
+      ["Word",11,14], ["Word",15,19], ["Symbol",19,20], ["Symbol",20,21],
+      ["Symbol",22,23], ["Word",24,30], ["Digits",31,33], ["Symbol",33,34],
+      ["Symbol",35,36], ["Eof",36,36]
+    ]
+  },
+  {
+    "name": "baseline-nested",
+    "source": "int Main() { print($\"{{{$\"值{3}\"}}}\"); return 0; }",
+    "events": [
+      ["Word",0,3], ["Word",4,8], ["Symbol",8,9], ["Symbol",9,10],
+      ["Symbol",11,12], ["Word",13,18], ["Symbol",18,19],
+      ["InterpolatedStart",19,21], ["Text",21,23,"{"], ["HoleStart",23,24],
+      ["InterpolatedStart",24,26], ["Text",26,29,"值"], ["HoleStart",29,30],
+      ["Digits",30,31], ["HoleEnd",31,32], ["StringEnd",32,33],
+      ["HoleEnd",33,34], ["Text",34,36,"}"], ["StringEnd",36,37],
+      ["Symbol",37,38], ["Symbol",38,39], ["Word",40,46], ["Digits",47,48],
+      ["Symbol",48,49], ["Symbol",50,51], ["Eof",51,51]
+    ]
+  },
+  {
+    "name": "baseline-unknown",
+    "source": "int Main() { let 💡 = 1; return 0; }",
+    "events": [
+      ["Word",0,3], ["Word",4,8], ["Symbol",8,9], ["Symbol",9,10],
+      ["Symbol",11,12], ["Word",13,16], ["Error",17,21,"E0001"]
+    ]
+  },
+  {
+    "name": "baseline-unclosed",
+    "source": "int Main() { print(\"中",
+    "events": [
+      ["Word",0,3], ["Word",4,8], ["Symbol",8,9], ["Symbol",9,10],
+      ["Symbol",11,12], ["Word",13,18], ["Symbol",18,19],
+      ["StringStart",19,20], ["Error",19,20,"E0002"]
+    ]
+  },
+  {
+    "name": "baseline-unmatched-brace",
+    "source": "int Main() { print($\"x}\"); return 0; }",
+    "events": [
+      ["Word",0,3], ["Word",4,8], ["Symbol",8,9], ["Symbol",9,10],
+      ["Symbol",11,12], ["Word",13,18], ["Symbol",18,19],
+      ["InterpolatedStart",19,21], ["Error",22,23,"E0003"]
+    ]
+  },
+  {
+    "name": "baseline-bad-escape",
+    "source": "int Main() { print(\"中\\q\"); return 0; }",
+    "events": [
+      ["Word",0,3], ["Word",4,8], ["Symbol",8,9], ["Symbol",9,10],
+      ["Symbol",11,12], ["Word",13,18], ["Symbol",18,19],
+      ["StringStart",19,20], ["Error",23,25,"E0004"]
+    ]
+  },
+  {
+    "name": "baseline-invalid-utf8",
+    "hex": "696e74204d61696e2829207b202f2f20ff0a2072657475726e20303b207d",
+    "events": [["Error",16,17,"E0000"]]
+  },
+  {
+    "name": "empty",
+    "source": "",
+    "events": [["Eof",0,0]]
+  },
+  {
+    "name": "bom-only",
+    "source": "\uFEFF",
+    "events": [["Eof",3,3]]
+  },
+  {
+    "name": "io-raw-offsets",
+    "source": "\uFEFF// 中\r\nx=42",
+    "events": [
+      ["Word",11,12], ["Symbol",12,13], ["Digits",13,15], ["Eof",15,15]
+    ]
+  },
+  {
+    "name": "raw-controls",
+    "source": "\uFEFF\"中\u0000\u001a\"//\r\nx",
+    "events": [
+      ["StringStart",3,4], ["Text",4,9,"中\u0000\u001a"], ["StringEnd",9,10],
+      ["Word",14,15], ["Eof",15,15]
+    ]
+  },
+  {
+    "name": "tail-comment",
+    "source": " \t\r\n\f// \"'💡",
+    "events": [["Eof",14,14]]
+  },
+  {
+    "name": "not-syntax",
+    "source": "1_2a=>?(x)9!=999999999999",
+    "events": [
+      ["Digits",0,1], ["Word",1,4], ["Symbol",4,6], ["Symbol",6,7],
+      ["Symbol",7,8], ["Word",8,9], ["Symbol",9,10], ["Digits",10,11],
+      ["Symbol",11,13], ["Digits",13,25], ["Eof",25,25]
+    ]
+  },
+  {
+    "name": "byte-prefix",
+    "source": "b'A'b 'A'ab'A'",
+    "events": [
+      ["ByteLiteral",0,4,65], ["Word",4,5], ["CharLiteral",6,9,65],
+      ["Word",9,11], ["CharLiteral",11,14,65], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "empty-parts",
+    "source": "\"\"$\"\"$\"{x}{y}\"",
+    "events": [
+      ["StringStart",0,1], ["StringEnd",1,2], ["InterpolatedStart",2,4],
+      ["StringEnd",4,5], ["InterpolatedStart",5,7], ["HoleStart",7,8],
+      ["Word",8,9], ["HoleEnd",9,10], ["HoleStart",10,11], ["Word",11,12],
+      ["HoleEnd",12,13], ["StringEnd",13,14], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "hole-code-braces",
+    "source": "$\"{ { '}' b'}' \"}\" //}\n} } tail\"",
+    "events": [
+      ["InterpolatedStart",0,2], ["HoleStart",2,3], ["Symbol",4,5],
+      ["CharLiteral",6,9,125], ["ByteLiteral",10,14,125], ["StringStart",15,16],
+      ["Text",16,17,"}"], ["StringEnd",17,18], ["Symbol",23,24],
+      ["HoleEnd",25,26], ["Text",26,31," tail"], ["StringEnd",31,32], ["Eof",32,32]
+    ]
+  },
+  {
+    "name": "hole-eof",
+    "source": "$\"a{x // }",
+    "events": [
+      ["InterpolatedStart",0,2], ["Text",2,3,"a"], ["HoleStart",3,4],
+      ["Word",4,5], ["Error",3,4,"E0003"]
+    ]
+  },
+  {
+    "name": "nested-quote-eof",
+    "source": "$\"{x\"",
+    "events": [
+      ["InterpolatedStart",0,2], ["HoleStart",2,3], ["Word",3,4],
+      ["StringStart",4,5], ["Error",4,5,"E0002"]
+    ]
+  },
+  {
+    "name": "interpolated-eof",
+    "source": "$\"{x} tail",
+    "events": [
+      ["InterpolatedStart",0,2], ["HoleStart",2,3], ["Word",3,4],
+      ["HoleEnd",4,5], ["Error",0,2,"E0002"]
+    ]
+  },
+  {
+    "name": "utf8-before-lexical",
+    "hex": "efbbbf00f09f92",
+    "events": [["Error",4,7,"E0000"]]
+  },
+  {
+    "name": "utf8-invalid-third",
+    "hex": "78e4b820ff",
+    "events": [["Error",1,3,"E0000"]]
+  },
+  {
+    "name": "utf8-surrogate",
+    "hex": "eda080",
+    "events": [["Error",0,1,"E0000"]]
+  },
+  {
+    "name": "misplaced-bom",
+    "source": " \uFEFF",
+    "events": [["Error",1,4,"E0001"]]
+  },
+  {
+    "name": "invalid-byte-before-length",
+    "source": "b'a中'",
+    "events": [["Error",3,6,"E0010"]]
+  },
+  {
+    "name": "invalid-escape-before-length",
+    "source": "'a\\q'",
+    "events": [["Error",2,4,"E0004"]]
+  },
+  {
+    "name": "truncated-escape-before-missing-quote",
+    "source": "'ab\\u",
+    "events": [["Error",3,5,"E0004"]]
+  },
+  {
+    "name": "vertical-tab",
+    "source": "\u000b",
+    "events": [["Error",0,1,"E0001"]]
+  },
+  {
+    "name": "optional-range",
+    "source": "x?.y??a[1..^2]",
+    "events": [
+      ["Word",0,1], ["Symbol",1,3], ["Word",3,4], ["Symbol",4,6],
+      ["Word",6,7], ["Symbol",7,8], ["Digits",8,9], ["Symbol",9,11],
+      ["Symbol",11,12], ["Digits",12,13], ["Symbol",13,14], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "separated-symbols",
+    "source": "? . ? ? . . ?(",
+    "events": [
+      ["Symbol",0,1], ["Symbol",2,3], ["Symbol",4,5], ["Symbol",6,7],
+      ["Symbol",8,9], ["Symbol",10,11], ["Symbol",12,13], ["Symbol",13,14],
+      ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "adjacent-symbols",
+    "source": "???....?",
+    "events": [
+      ["Symbol",0,2], ["Symbol",2,4], ["Symbol",4,6], ["Symbol",6,7],
+      ["Symbol",7,8], ["Eof",8,8]
+    ]
+  },
+  {
+    "name": "destructure-bindings",
+    "source": "let P{X:x,Y:_}",
+    "events": [
+      ["Word",0,3], ["Word",4,5], ["Symbol",5,6], ["Word",6,7],
+      ["Symbol",7,8], ["Word",8,9], ["Symbol",9,10], ["Word",10,11],
+      ["Symbol",11,12], ["Word",12,13], ["Symbol",13,14], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "generic-close-and-comparison",
+    "source": "F<List<T>>(x)>=y",
+    "events": [
+      ["Word",0,1], ["Symbol",1,2], ["Word",2,6], ["Symbol",6,7],
+      ["Word",7,8], ["Symbol",8,9], ["Symbol",9,10], ["Symbol",10,11],
+      ["Word",11,12], ["Symbol",12,13], ["Symbol",13,15], ["Word",15,16],
+      ["Eof",16,16]
+    ]
+  },
+  {
+    "name": "symbols-in-text-and-hole",
+    "source": "\uFEFF$\"中?.{x?.y??z}..^:\"",
+    "events": [
+      ["InterpolatedStart",3,5], ["Text",5,10,"中?."], ["HoleStart",10,11],
+      ["Word",11,12], ["Symbol",12,14], ["Word",14,15], ["Symbol",15,17],
+      ["Word",17,18], ["HoleEnd",18,19], ["Text",19,23,"..^:"],
+      ["StringEnd",23,24], ["Eof",24,24]
+    ]
+  },
+  {
+    "name": "error-after-new-symbols",
+    "source": ":^@x",
+    "events": [["Symbol",0,1], ["Symbol",1,2], ["Error",2,3,"E0001"]]
+  }
+]

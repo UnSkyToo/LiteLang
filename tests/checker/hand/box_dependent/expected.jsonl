@@ -1,0 +1,3 @@
+{"event":"Diagnostic","file":"main.lite","start":120,"end":127,"code":"E0103"}
+{"event":"Binding","file":"main.lite","start":150,"end":153,"status":"blocked","reason":"receiver_type"}
+{"event":"Summary","version":1,"phase":"check","status":"error","truncated":false}

@@ -18,6 +18,7 @@ pub mod platform;
 pub mod project;
 pub mod report;
 pub mod sema;
+pub mod type_pool;
 
 use ast::{EnumDecl, Field, FileId, Name, Ty, TypeDecl, TypeRef, Variant};
 use ast::{Program, Span};
@@ -129,44 +130,60 @@ pub fn check_project(entry: &str, api: bool, no_gc: bool) -> Result<CheckedProgr
 }
 
 fn analyze(
+    sources: Sources,
+    program: Program,
+    no_gc: bool,
+) -> Result<CheckedProgram, ProjectError> {
+    inspect(sources, program, no_gc, analysis::DiagnosticBudget::Cli).map_err(|failure| failure.0)
+}
+
+type FailedAnalysis = Box<(ProjectError, analysis::PartialProgram)>;
+
+fn inspect(
     mut sources: Sources,
     mut program: Program,
     no_gc: bool,
-) -> Result<CheckedProgram, ProjectError> {
+    budget: analysis::DiagnosticBudget,
+) -> Result<CheckedProgram, FailedAnalysis> {
     collections(&mut program);
     let mut errors = std::mem::take(&mut sources.diagnostics);
-    let mut facts = match sema::check(&program) {
-        Ok(facts) => facts,
-        Err(semantic) => {
-            let entry = &sources.files[sources.entry_file].module;
-            let broken_entry = errors.iter().any(|d| {
-                d.code.starts_with("E00")
-                    && sources
-                        .files
-                        .get(d.primary.file)
-                        .is_some_and(|f| f.module == *entry)
-            });
-            for failure in semantic {
-                if failure.code == "E0102" && broken_entry && failure.primary == Span::default() {
-                    continue;
-                }
-                if errors.iter().any(|earlier| {
-                    earlier.primary.file == failure.primary.file
-                        && earlier.code.starts_with("E06")
-                        && failure.primary.start <= earlier.primary.end
-                        && failure.primary.end >= earlier.primary.start
-                }) {
-                    continue;
-                }
-                errors.push(failure);
-            }
-            return Err(source_errors(sources, errors));
-        }
+    let (mut facts, semantic) = sema::analyze(&program);
+    let failed = |sources, errors, program, facts, native| {
+        Box::new((
+            source_errors(sources, errors, budget),
+            analysis::PartialProgram {
+                program,
+                facts,
+                native,
+            },
+        ))
     };
-    if !errors.is_empty() || sources.truncated {
-        return Err(source_errors(sources, errors));
+    if !semantic.is_empty() {
+        let entry = &sources.files[sources.entry_file].module;
+        let broken_entry = errors.iter().any(|d| {
+            d.code.starts_with("E00")
+                && sources
+                    .files
+                    .get(d.primary.file)
+                    .is_some_and(|f| f.module == *entry)
+        });
+        for failure in semantic {
+            if failure.code == "E0102" && broken_entry && failure.primary == Span::default() {
+                continue;
+            }
+            if errors.iter().any(|earlier| {
+                earlier.primary.file == failure.primary.file
+                    && earlier.code.starts_with("E06")
+                    && failure.primary.start <= earlier.primary.end
+                    && failure.primary.end >= earlier.primary.start
+            }) {
+                continue;
+            }
+            errors.push(failure);
+        }
     }
-    let entries = graph::entry_points(&program);
+    // Platform signatures are trusted only when loaded from the embedded
+    // modules. Independent effects remain useful on a failed target.
     for f in &program.functions {
         if f.name.text == "Main" && !f.params.is_empty() {
             facts
@@ -192,23 +209,20 @@ fn analyze(
                 "std$io$RawWriteErrorLine" => "stderr",
                 "std$identity$RawNext" => continue,
                 _ => {
-                    return Err(source_errors(
-                        sources,
-                        vec![Diagnostic::new("E0604", f.name.span, "未授权的平台入口")],
-                    ));
+                    errors.push(Diagnostic::new("E0604", f.name.span, "未授权的平台入口"));
+                    continue;
                 }
             };
             facts.io.insert(f.name.text.clone(), vec![effect.into()]);
         }
     }
-    let roots = entries
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect::<Vec<_>>();
-    for (site, dispatch) in &facts.dispatch {
+    let mut sites = facts.dispatch.iter().collect::<Vec<_>>();
+    sites.sort_unstable_by_key(|(site, _)| **site);
+    for (site, dispatch) in sites {
         let owners = program
             .functions
             .iter()
+            .chain(facts.lambdas.values())
             .map(|f| (&f.span, f.name.text.clone()))
             .chain(program.types.iter().flat_map(|t| {
                 t.methods
@@ -217,7 +231,8 @@ fn analyze(
             }));
         if let Some((_, name)) = owners
             .into_iter()
-            .find(|(s, _)| s.file == site.file && s.start <= site.start && site.end <= s.end)
+            .filter(|(s, _)| s.file == site.file && s.start <= site.start && site.end <= s.end)
+            .min_by_key(|(s, _)| s.end - s.start)
         {
             facts.conditional.entry(name).or_default().push(format!(
                 "{}.{}",
@@ -226,10 +241,23 @@ fn analyze(
             ));
         }
     }
+    if !errors.is_empty() || sources.truncated {
+        // Growth is a property of the open call graph. Check it even when
+        // a separate body failed, without specializing an invalid program.
+        if let Err(d) = mono::check_growth(&program, &facts) {
+            errors.push(*d);
+        }
+        return Err(failed(sources, errors, program, facts, None));
+    }
+    let entries = graph::entry_points(&program);
+    let roots = entries
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
     let mut deps = Dependencies::from_roots(&facts, &roots);
     let native = match mono::prepare(&program, &facts) {
         Ok(native) => native,
-        Err(d) => return Err(source_errors(sources, vec![*d])),
+        Err(d) => return Err(failed(sources, vec![*d], program, facts, None)),
     };
     deps.include_instances(&native);
     if no_gc {
@@ -238,7 +266,7 @@ fn analyze(
             .filter_map(|(name, span)| deps.strict_error_for(name, *span))
             .collect::<Vec<_>>();
         if !errors.is_empty() {
-            return Err(source_errors(sources, errors));
+            return Err(failed(sources, errors, program, facts, Some(native)));
         }
     }
     Ok(CheckedProgram {
@@ -251,7 +279,11 @@ fn analyze(
     })
 }
 
-fn source_errors(mut sources: Sources, mut errors: Vec<Diagnostic>) -> ProjectError {
+fn source_errors(
+    mut sources: Sources,
+    mut errors: Vec<Diagnostic>,
+    budget: analysis::DiagnosticBudget,
+) -> ProjectError {
     sources.sort(&mut errors);
     errors.dedup_by(|a, b| {
         a.primary == b.primary
@@ -264,7 +296,7 @@ fn source_errors(mut sources: Sources, mut errors: Vec<Diagnostic>) -> ProjectEr
     errors.retain(|error| {
         if let Some(n) = counts.get_mut(error.primary.file) {
             *n += 1;
-            if *n > 100 {
+            if *n > 100 && matches!(budget, analysis::DiagnosticBudget::Cli) {
                 sources.truncated = true;
                 return false;
             }

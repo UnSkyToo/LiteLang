@@ -1,0 +1,227 @@
+import syntax.ast;
+
+bool BodyNumeric(string name) { return name == "byte" || name == "int"; }
+
+bool BodyNone(ast.Node expr) {
+    return expr.Kind == "Name" && expr.Data == "None" && expr.Children.Count == 0;
+}
+
+ValueInfo BodyUnary(mut World w, int body, ast.Node expr) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let operand = Part(tree, expr, "operand");
+    if (expr.Data == "move") {
+        let value = Eval(mut w, body, operand, Unknown(), "value");
+        // Ownership, including attempts to move a capture, is checked at
+        // the source place by the flow pass.
+        return BodyValue(value.Type);
+    }
+    if (expr.Data == "!") {
+        let boolean = w.Types.Basic("bool");
+        Eval(mut w, body, operand, boolean, "value");
+        return BodyValue(boolean);
+    }
+    let integer = w.Types.Basic("int");
+    // The signed minimum has no positive int counterpart.
+    if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) {
+        if (!w.Probing) {
+            let site = At(file, operand);
+            w.Expressions.Upsert(site, ExprInfo(body, site, "value", integer, integer, "identity", "known"));
+        }
+    } else {
+        Eval(mut w, body, operand, integer, "value");
+        if (!w.Probing) { BodyConstant(mut w, file, expr); }
+    }
+    return BodyValue(integer);
+}
+
+Ty BodyEqualityHint(mut World w, int body, ast.Node operand, ast.Node other) {
+    if (operand.Kind != "Null") { return Unknown(); }
+    let inferred = Probe(mut w, body, other);
+    if (w.Types.Get(inferred).Name == "Shared?") { return inferred; }
+    return Unknown();
+}
+
+void BodyEquatable(mut World w, Ty t, Site at) {
+    if (w.Probing) { return; }
+    let eq = w.Types.Basic("Equatable");
+    if (!Satisfies(mut w, t, eq)) { w.Error(at, "E1501", "not_equatable", Absent()); }
+}
+
+// A bare None has no evaluation effects. Its sole type dependency in an
+// equality is the opposite operand. Check that operand once, even when a
+// speculative probe could not determine its type.
+ValueInfo BodyNoneEquality(mut World w, int body, Site at, ast.Node lhs, ast.Node rhs) {
+    var empty = rhs;
+    var peer = lhs;
+    if (BodyNone(lhs)) { empty = lhs; peer = rhs; }
+    let site = At(at.File, empty);
+    if (BodyNone(peer)) {
+        if (!w.Probing) {
+            let other = At(at.File, peer);
+            let tree = w.Project.Files[at.File].Tree;
+            let primary = BodyIdentifier(tree, at.File, empty);
+            w.Error(primary, "E1101", "option_context_required", BodyIdentifier(tree, at.File, peer));
+            w.Expressions.Upsert(site, ExprInfo(body, site, "value", Unknown(), Unknown(), "", "error"));
+            w.Expressions.Upsert(other, ExprInfo(body, other, "value", Unknown(), Unknown(), "", "blocked"));
+        }
+        return BodyValue(Unknown());
+    }
+    let value = Eval(mut w, body, peer, Unknown(), "value");
+    if (!Known(value.Type)) {
+        if (!w.Probing) {
+            w.Expressions.Upsert(site, ExprInfo(body, site, "value", Unknown(), Unknown(), "", "blocked"));
+        }
+        return BodyValue(Unknown());
+    }
+    var hint = Unknown();
+    if (w.Types.Get(value.Type).Name == "Option") { hint = value.Type; }
+    Eval(mut w, body, empty, hint, "value");
+    if (!Known(hint)) { return BodyValue(Unknown()); }
+    BodyEquatable(mut w, hint, at);
+    return BodyValue(w.Types.Basic("bool"));
+}
+
+void BodyPromote(mut World w, int file, ast.Node operand, Ty actual, Ty integer) {
+    if (w.Probing || w.Types.Get(actual).Name != "byte") { return; }
+    let at = At(file, operand);
+    if (let info = w.Expressions.TryGet(at)) {
+        w.Expressions.Upsert(at, info with { Expected = integer, Conversion = "numeric_widening" });
+    }
+}
+
+ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let lhs = Part(tree, expr, "left");
+    let rhs = Part(tree, expr, "right");
+    let at = At(file, expr);
+    let op = expr.Data;
+    if (op == "??") {
+        let optional = Eval(mut w, body, lhs, Unknown(), "value");
+        let info = w.Types.Get(optional.Type);
+        var payload = Unknown();
+        if (info.Name == "Option" && info.Args.Count == 1) {
+            payload = info.Args[0];
+        } else if (Known(optional.Type)) {
+            w.Error(At(file, lhs), "E1101", "coalesce_requires_option", Absent());
+        }
+        Eval(mut w, body, rhs, payload, "value");
+        return BodyValue(payload);
+    }
+    let boolean = w.Types.Basic("bool");
+    if (op == "&&" || op == "||") {
+        Eval(mut w, body, lhs, boolean, "value");
+        Eval(mut w, body, rhs, boolean, "value");
+        return BodyValue(boolean);
+    }
+    let equality = op == "==" || op == "!=";
+    let order = op == "<" || op == ">" || op == "<=" || op == ">=";
+    var leftHint = Unknown();
+    var rightHint = Unknown();
+    if (equality) {
+        if (BodyNone(lhs) || BodyNone(rhs)) { return BodyNoneEquality(mut w, body, at, lhs, rhs); }
+        leftHint = BodyEqualityHint(mut w, body, lhs, rhs);
+        rightHint = BodyEqualityHint(mut w, body, rhs, lhs);
+    }
+    let left = Eval(mut w, body, lhs, leftHint, "value");
+    let right = Eval(mut w, body, rhs, rightHint, "value");
+    if (!Known(left.Type) || !Known(right.Type)) { return BodyValue(Unknown()); }
+    let a = w.Types.Get(left.Type).Name;
+    let b = w.Types.Get(right.Type).Name;
+    if (BodyNumeric(a) && BodyNumeric(b)) {
+        let integer = w.Types.Basic("int");
+        if (!equality || left.Type != right.Type) {
+            BodyPromote(mut w, file, lhs, left.Type, integer);
+            BodyPromote(mut w, file, rhs, right.Type, integer);
+        }
+        if (equality || order) { return BodyValue(boolean); }
+        if (!w.Probing) { BodyConstant(mut w, file, expr); }
+        return BodyValue(integer);
+    }
+    if (a == "string" && b == "string" && op == "+") { return BodyValue(left.Type); }
+    if (a == "char" && b == "char" && order) { return BodyValue(boolean); }
+    if (equality && left.Type == right.Type) {
+        if (a == "Shared?" && (lhs.Kind == "Null" || rhs.Kind == "Null")) { return BodyValue(boolean); }
+        BodyEquatable(mut w, left.Type, at);
+        return BodyValue(boolean);
+    }
+    w.Error(at, "E0104", "invalid_operands", Absent());
+    return BodyValue(Unknown());
+}
+
+// Fold only arithmetic on literal values. Never execute a potentially
+// trapping operation inside the checker, even on already broken input.
+int? BodyDigits(string text) {
+    var result = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let digit = text.ByteAt(i) - b'0';
+        if (digit < 0 || digit > 9 || result > (2147483647 - digit) / 10) { return None; }
+        result = result * 10 + digit;
+        i += 1;
+    }
+    return Some(result);
+}
+
+bool BodyKnownInteger(string text) {
+    if (let number = BodyDigits(text)) { return true; }
+    return false;
+}
+
+bool BodyMinimum(string digits) {
+    var i = 0;
+    while (i < digits.ByteLength && digits.ByteAt(i) == b'0') { i += 1; }
+    return digits.ByteLength - i == 10 && digits.ViewBytes(i, digits.ByteLength).Equals("2147483648");
+}
+
+int? BodyArithmetic(string op, int a, int b) {
+    let high = 2147483647;
+    let low = -2147483647 - 1;
+    if (op == "+") {
+        if ((b > 0 && a > high - b) || (b < 0 && a < low - b)) { return None; }
+        return Some(a + b);
+    }
+    if (op == "-") {
+        if ((b < 0 && a > high + b) || (b > 0 && a < low + b)) { return None; }
+        return Some(a - b);
+    }
+    if (op == "*") {
+        if (a > 0 && (b > high / a || b < low / a)) { return None; }
+        if (a < 0 && ((b > 0 && a < low / b) || (b < 0 && a < high / b))) { return None; }
+        return Some(a * b);
+    }
+    if (b == 0 || (a == low && b == -1)) { return None; }
+    if (op == "/") { return Some(a / b); }
+    if (op == "%") { return Some(a % b); }
+    return None;
+}
+
+int? BodyConstant(mut World w, int file, ast.Node expr) {
+    if (expr.Kind == "Integer" || expr.Kind == "Byte") { return BodyDigits(expr.Data); }
+    let tree = w.Project.Files[file].Tree;
+    let op = expr.Data;
+    if (expr.Kind == "Unary" && op == "-") {
+        let operand = Part(tree, expr, "operand");
+        if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) { return Some(-2147483647 - 1); }
+        if (let number = BodyConstant(mut w, file, operand)) {
+            if (number != -2147483647 - 1) { return Some(-number); }
+            w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
+        }
+    }
+    if (expr.Kind == "Binary" && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%")) {
+        let left = BodyConstant(mut w, file, Part(tree, expr, "left"));
+        let right = BodyConstant(mut w, file, Part(tree, expr, "right"));
+        if (let b = right) {
+            if (b == 0 && (op == "/" || op == "%")) {
+                w.Error(At(file, expr), "E0007", "division_by_zero", Absent());
+                return None;
+            }
+            if (let a = left) {
+                if (let result = BodyArithmetic(op, a, b)) { return Some(result); }
+                w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
+            }
+        }
+    }
+    return None;
+}

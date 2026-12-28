@@ -85,7 +85,10 @@ pub(super) fn explain(a: &Analysis, q: &Query, id: Option<usize>, out: &mut Valu
     let f = &a.snapshot.files[span.file];
     path.push(json!({"file":f.path,"module":f.module}));
     let dest = id
-        .or_else(|| hit.and_then(|u| u.definition))
+        .or_else(|| {
+            hit.filter(|_| out["resolution"] != "ambiguous")
+                .and_then(|u| u.definition)
+        })
         .map(|i| &a.index.symbols[i]);
     let alias = dest.filter(|s| s.kind == "alias").or_else(|| {
         let before = a
@@ -199,6 +202,9 @@ pub(super) fn implementations(
                     .collect();
                 let mut record = symbol(a, ty);
                 record["site"] = site(a, edge);
+                if !clause.args.is_empty() {
+                    record["interface"] = json!(context::bound(clause));
+                }
                 record["methods"] = Value::Array(methods);
                 results.push((edge.span, record));
             }
@@ -209,6 +215,18 @@ pub(super) fn implementations(
     // Monomorphisation records the actual call edge at the original AST span.
     // Preserve caller instances separately when a generic has multiple uses.
     let mut dispatches = Vec::new();
+    let calls = syntax::Evidence::collect(
+        a,
+        a.checked
+            .values()
+            .flat_map(|p| p.facts.dispatch.keys().map(|s| s.file))
+            .collect(),
+    );
+    let call_names: BTreeMap<_, _> = calls
+        .calls
+        .iter()
+        .map(|(name, call)| (call.span, *name))
+        .collect();
     for (target, p) in &a.checked {
         let Some(i) = p
             .program
@@ -224,9 +242,18 @@ pub(super) fn implementations(
                 let Some(dispatch) = p.facts.dispatch.get(&origin) else {
                     continue;
                 };
-                if dispatch.interface != i.name.text
-                    || method.is_some_and(|m| *m != dispatch.method)
-                {
+                let source = call_names
+                    .get(&origin)
+                    .and_then(|s| p.facts.contracts.get(s))
+                    .map_or_else(
+                        || dispatch.interface == i.name.text,
+                        |contracts| {
+                            i.methods.iter().any(|m| {
+                                m.name.text == dispatch.method && contracts.contains(&m.name.span)
+                            })
+                        },
+                    );
+                if !source || method.is_some_and(|m| *m != dispatch.method) {
                     continue;
                 }
                 let Some(instance) = p.native.instances.iter().find(|x| x.symbol == *callee) else {

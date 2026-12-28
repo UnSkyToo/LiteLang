@@ -1,0 +1,4 @@
+{"event":"CallEdge","file":"main.lite","start":377,"end":390,"declaration":{"file":"main.lite","start":263,"end":267,"kind":"method"}}
+{"event":"Instance","declaration":{"file":"main.lite","start":314,"end":318,"kind":"function"},"type_arguments":["Memory"]}
+{"event":"Effects","declaration":{"file":"main.lite","start":530,"end":534,"kind":"function"},"effects":[],"requires_gc":false}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

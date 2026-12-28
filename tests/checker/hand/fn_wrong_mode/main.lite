@@ -1,0 +1,1 @@
+int Main() { let f: fn(mut int) -> int = x => x; var n = 42; return f(mut n); }

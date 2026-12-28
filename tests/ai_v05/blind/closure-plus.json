@@ -1,0 +1,330 @@
+{
+  "name": "closure-plus",
+  "files": {
+    "current": {
+      "main.lite": "enum Fault { Stop }\n\nint Count(ListView<int> items, borrow fn(int) -> bool throws Fault test) throws Fault {\n    var count = 0;\n    foreach (let item in items) {\n        if (test(item)?) { count += 1; }\n    }\n    return count;\n}\n\nvoid Scan(List<int> data, int limit) {\n    var calls = 0;\n    match (Count(data[..], [limit] (x) => {\n        if (x < 0) { throw Fault.Stop; }\n        return x >= limit;\n    })) {\n        Ok(found) => { print($\"ok/{found}/{calls}\"); }\n        Err(_) => { print($\"stop/{calls}\"); }\n    }\n}\n\nint Main() {\n    Scan([1, 20, 22], 20);\n    return 0;\n}\n"
+    }
+  },
+  "packets": {
+    "ownership": "{\"command\":\"ownership\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:7901608b9e9edd63c972fd37176de4a4fdb8e4e6af553354be599d6b1138b980\"}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":19,\"start\":0,\"total\":19,\"truncated\":false},\"query\":\"ownership\",\"resolution\":\"resolved\",\"result\":{\"accesses\":[{\"action\":\"initialize\",\"definition\":{\"end\":325,\"file\":\"main.lite\",\"start\":324},\"path\":\"x\",\"site\":{\"end\":325,\"file\":\"main.lite\",\"start\":324}},{\"action\":\"read\",\"definition\":{\"end\":325,\"file\":\"main.lite\",\"start\":324},\"path\":\"x\",\"site\":{\"end\":345,\"file\":\"main.lite\",\"start\":344}},{\"action\":\"read\",\"definition\":{\"end\":325,\"file\":\"main.lite\",\"start\":324},\"path\":\"x\",\"site\":{\"end\":389,\"file\":\"main.lite\",\"start\":388}},{\"action\":\"read\",\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"path\":\"limit\",\"site\":{\"end\":398,\"file\":\"main.lite\",\"start\":393}},{\"action\":\"read\",\"definition\":{\"end\":254,\"file\":\"main.lite\",\"start\":250},\"path\":\"data\",\"site\":{\"end\":309,\"file\":\"main.lite\",\"start\":305}},{\"action\":\"borrow\",\"definition\":{\"end\":254,\"file\":\"main.lite\",\"start\":250},\"path\":\"data\",\"site\":{\"end\":309,\"file\":\"main.lite\",\"start\":305}},{\"action\":\"release\",\"definition\":{\"end\":254,\"file\":\"main.lite\",\"start\":250},\"path\":\"data\",\"related\":{\"end\":313,\"file\":\"main.lite\",\"start\":305},\"site\":{\"end\":309,\"file\":\"main.lite\",\"start\":305}},{\"action\":\"borrow\",\"definition\":{\"end\":254,\"file\":\"main.lite\",\"start\":250},\"path\":\"data\",\"site\":{\"end\":313,\"file\":\"main.lite\",\"start\":305}},{\"action\":\"read\",\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"path\":\"limit\",\"site\":{\"end\":321,\"file\":\"main.lite\",\"start\":316}},{\"action\":\"borrow\",\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"path\":\"limit\",\"site\":{\"end\":321,\"file\":\"main.lite\",\"start\":316}},{\"action\":\"release\",\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"path\":\"limit\",\"related\":{\"end\":406,\"file\":\"main.lite\",\"start\":299},\"site\":{\"end\":321,\"file\":\"main.lite\",\"start\":316}},{\"action\":\"release\",\"definition\":{\"end\":254,\"file\":\"main.lite\",\"start\":250},\"path\":\"data\",\"related\":{\"end\":406,\"file\":\"main.lite\",\"start\":299},\"site\":{\"end\":313,\"file\":\"main.lite\",\"start\":305}}],\"actual\":{\"status\":\"known\",\"type\":\"int\"},\"call\":{\"declaration\":{\"end\":30,\"file\":\"main.lite\",\"start\":25},\"error_handling\":\"match\",\"member\":\"Count\",\"result_type\":\"int\",\"signature\":{\"params\":[{\"mode\":\"read\",\"type\":\"ListView<int>\"},{\"mode\":\"read\",\"type\":\"borrow fn(int) -> bool throws Fault\"}],\"return_type\":\"int\",\"throws\":\"Fault\"},\"site\":{\"end\":406,\"file\":\"main.lite\",\"start\":299},\"status\":\"known\",\"throws\":\"Fault\",\"valid\":true},\"captures\":[{\"borrow_until\":{\"end\":406,\"file\":\"main.lite\",\"start\":299},\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"lambda\":{\"end\":405,\"file\":\"main.lite\",\"start\":315},\"mode\":\"read\",\"name\":\"limit\",\"site\":{\"end\":321,\"file\":\"main.lite\",\"start\":316},\"status\":\"known\",\"type\":\"int\"}],\"cleanups\":[],\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"evidence\":[{\"actual\":\"ListView<int>\",\"declaration\":{\"end\":44,\"file\":\"main.lite\",\"start\":31},\"index\":0,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":313,\"file\":\"main.lite\",\"start\":305},\"type\":\"ListView<int>\"},{\"actual\":\"borrow fn(int) -> bool throws Fault\",\"declaration\":{\"end\":87,\"file\":\"main.lite\",\"start\":52},\"index\":1,\"mode\":\"read\",\"rule\":\"parameter_type\",\"site\":{\"end\":405,\"file\":\"main.lite\",\"start\":315},\"type\":\"borrow fn(int) -> bool throws Fault\"},{\"rule\":\"binding_type\",\"site\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"type\":\"int\"}],\"instances\":[{\"caller\":{\"declaration\":\"Scan\",\"definition\":{\"end\":239,\"file\":\"main.lite\",\"start\":235},\"function_type_arguments\":[],\"owner_type_arguments\":[]},\"conditional_effects\":[],\"declaration\":\"Count\",\"definition\":{\"end\":30,\"file\":\"main.lite\",\"start\":25},\"effects\":[],\"function_type_arguments\":[],\"io\":[],\"owner_type_arguments\":[],\"requires_gc\":false}],\"ownership\":{\"definition\":{\"end\":265,\"file\":\"main.lite\",\"start\":260},\"status\":\"known\"},\"resolution\":\"resolved\",\"selected\":{\"end\":321,\"file\":\"main.lite\",\"parent\":{\"end\":405,\"file\":\"main.lite\",\"start\":315},\"role\":\"capture\",\"start\":316},\"target\":\"main.lite\"},\"selection\":{\"file\":\"main.lite\",\"offset\":316},\"snapshot\":\"sha256:c2b9d8d36eb921ef7ba62ad813a885b243f0c5b9b548dec13ffc944a917eb79e\",\"targets\":[\"main.lite\"],\"version\":2}\n",
+    "start": "在现有同步回调内统计实际调用次数到外部 calls，包括抛错的那次。保留 >=、遇负数立即向外传播 Fault.Stop、已写状态和现有输出。仅按需调整环境权限，limit 只读，禁止保存视图、另遍历或复制。说明借用结束时间。语法提示：borrow fn 只读借用环境，borrow mut fn 可写，捕获列表逐项标注，如 [mut sum, offset]。\n只返回一份 JSON 对象，含 edits（槽名到完整替换文本的对象，未改槽省略，无修改用空对象）和 reason（简述原因、风险及待验证项）。\n仅可通过本轮入口用一个命令替换 start。可选 check api type ownership。工具只读。next- 前缀表示按相同请求取下一页。\n以下为 main.lite、可改槽名及其原文，区间为 UTF-8 字节。\nenum Fault { Stop }\n\nint Count(ListView<int> items, borrow fn(int) -> bool throws Fault test) throws Fault {\n    var count = 0;\n    foreach (let item in items) {\n        if (test(item)?) { count += 1; }\n    }\n    return count;\n}\n\nvoid Scan(List<int> data, int limit) {\n    var calls = 0;\n    match (Count(data[..], [limit] (x) => {\n        if (x < 0) { throw Fault.Stop; }\n        return x >= limit;\n    })) {\n        Ok(found) => { print($\"ok/{found}/{calls}\"); }\n        Err(_) => { print($\"stop/{calls}\"); }\n    }\n}\n\nint Main() {\n    Scan([1, 20, 22], 20);\n    return 0;\n}\n\n{\"mode\": {\"span\": [52, 61], \"text\": \"borrow fn\"}, \"callback\": {\"span\": [315, 405], \"text\": \"[limit] (x) => {\\n        if (x < 0) { throw Fault.Stop; }\\n        return x >= limit;\\n    }\"}}\ncheck (exit 0, JSON v2, max 8192 bytes)\n{\"command\":\"check\",\"coverage\":{\"blocked\":[],\"blocked_by_reason\":{},\"blocked_by_target\":{},\"blocked_omitted\":0,\"blocked_returned\":0,\"blocked_total\":0,\"complete\":true,\"scope\":\"entry\",\"targets\":[\"main.lite\"]},\"diagnostics\":[],\"diagnostics_total\":0,\"inputs\":[{\"bytes\":576,\"embedded\":false,\"file\":\"main.lite\",\"fingerprint\":\"sha256:7901608b9e9edd63c972fd37176de4a4fdb8e4e6af553354be599d6b1138b980\",\"targets\":[\"main.lite\"]}],\"ok\":true,\"page\":{\"omitted\":0,\"returned\":3,\"start\":0,\"total\":3,\"truncated\":false},\"query\":\"check\",\"resolution\":\"resolved\",\"result\":{\"conditional_effects\":[],\"effects\":[],\"gc_path\":[],\"io\":[\"stdout\"],\"ok\":true,\"requires_gc\":false,\"targets\":[{\"conditional_effects\":[],\"diagnostics\":[],\"effects\":[],\"gc_path\":[],\"io\":[\"stdout\"],\"module\":\"main\",\"ok\":true,\"requires_gc\":false,\"target\":\"main.lite\",\"version\":1}],\"truncated\":false},\"selection\":null,\"snapshot\":\"sha256:c2b9d8d36eb921ef7ba62ad813a885b243f0c5b9b548dec13ffc944a917eb79e\",\"targets\":[\"main.lite\"],\"version\":2}\n"
+  },
+  "allowed": {
+    "check": {
+      "file": "packets/check.txt",
+      "sha256": "c8c80106ea4e4a6d2198cdbaa54cee80504c2ee1f322f9982b10a85921eebaa7",
+      "json_bytes": 982,
+      "source_bytes": 0
+    },
+    "api": {
+      "file": "packets/api.txt",
+      "sha256": "b88e293cf52dfdd1bf1dfc17282cf5b2e2dc64dbdd29045f69aa289714676ddc",
+      "json_bytes": 2300,
+      "source_bytes": 0
+    },
+    "type": {
+      "file": "packets/type.txt",
+      "sha256": "a9f6c1ecc6b598da13ca4f0ed3aeab2316dafb937685bb69db2391c1535238a2",
+      "json_bytes": 2527,
+      "source_bytes": 0
+    },
+    "ownership": {
+      "file": "packets/ownership.txt",
+      "sha256": "4c0142fd48d5af0c2fd9f6147195bed932e76cc3f0699f08906b9ed6aee415bf",
+      "json_bytes": 4484,
+      "source_bytes": 0
+    },
+    "start": {
+      "file": "packets/start.txt",
+      "sha256": "93546e846565be275e9cd736f49420165b0ef9f8051a769b455a79d307ccf7c6",
+      "json_bytes": 982,
+      "source_bytes": 576
+    }
+  },
+  "trace": {
+    "check": {
+      "variant": "current",
+      "command": [
+        "check",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 982
+    },
+    "ownership": {
+      "variant": "current",
+      "command": [
+        "ownership",
+        "main.lite",
+        "--json",
+        "--json-version",
+        "2",
+        "--no-gc",
+        "--offset",
+        "316",
+        "--max-bytes",
+        "8192"
+      ],
+      "exit": 0,
+      "bytes": 4484
+    }
+  },
+  "attempts": [
+    {
+      "operator": {
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "thread": "01a2bc5d-6786-7ef0-a5ac-19e42183b5ac",
+        "instruction_sha256": "4fd59a24e0104b09aeb6c707eda5fc7e10cce4ddad3621e4ada29a9491b25682",
+        "custom_prompt": false,
+        "attempt": 1,
+        "input": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        }
+      },
+      "original": {
+        "mode": "blind",
+        "compiler": {
+          "version": "lite 0.5.0",
+          "sha256": "23bd1ff27ae216cb53a92cc33c48e27762705058e6e816c5cdb5f42cb4cc3c9f"
+        },
+        "trial": "closure-plus",
+        "reply_bytes": 693,
+        "reply_sha256": "242e8c8be945daa6f2b41fb505e3c7ebbbcb7389ce87a9e706b9f6d2f8b094c9",
+        "metrics": {
+          "events": [
+            {
+              "seq": 1,
+              "time": "2026-12-28T11:16:17.833194+00:00",
+              "argv": [
+                "start"
+              ],
+              "exit": 0,
+              "bytes": 2602,
+              "sha256": "93546e846565be275e9cd736f49420165b0ef9f8051a769b455a79d307ccf7c6",
+              "json_bytes": 982,
+              "source_bytes": 576
+            },
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:21.067236+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 4484,
+              "sha256": "4c0142fd48d5af0c2fd9f6147195bed932e76cc3f0699f08906b9ed6aee415bf",
+              "json_bytes": 4484,
+              "source_bytes": 0
+            }
+          ],
+          "first_bytes": 2602,
+          "extra_reads": [
+            {
+              "seq": 2,
+              "time": "2026-12-28T11:16:21.067236+00:00",
+              "argv": [
+                "ownership"
+              ],
+              "exit": 0,
+              "bytes": 4484,
+              "sha256": "4c0142fd48d5af0c2fd9f6147195bed932e76cc3f0699f08906b9ed6aee415bf",
+              "json_bytes": 4484,
+              "source_bytes": 0
+            }
+          ],
+          "extra_bytes": 4484,
+          "check_rounds": 1,
+          "denied": 0,
+          "bytes": 7086,
+          "json_bytes": 5466,
+          "source_bytes": 576,
+          "instruction_bytes": 449,
+          "initial_bytes": 3051
+        },
+        "passed": true,
+        "rationale_for_review": "仅允许回调写入 calls，limit 保持只读。每次进入回调先计数，避免漏计抛错的那次。保留 >= 和原有错误传播，遇负数立即停止，已写状态不回滚。捕获和视图的借用均在 Count 正常返回或传播错误时结束，进入 match 分支后即可读取 calls。无需保存视图、复制或额外遍历。只读入口仅验证了原程序，待验证修改后的类型与借用检查，以及原示例输出 ok/2/3、输入 [20, -1, 22] 时输出 stop/2。",
+        "impact": {
+          "before_ok": true,
+          "after_ok": true,
+          "behavior_verified": false,
+          "after_diagnostics": [],
+          "unknown": [],
+          "retest": [
+            "data",
+            "output_protocol",
+            "ownership",
+            "resource_lifetime"
+          ]
+        },
+        "diagnostics": [],
+        "captures": [
+          {
+            "borrow_until": {
+              "end": 441,
+              "file": "main.lite",
+              "start": 303
+            },
+            "definition": {
+              "end": 286,
+              "file": "main.lite",
+              "start": 281
+            },
+            "lambda": {
+              "end": 440,
+              "file": "main.lite",
+              "start": 319
+            },
+            "mode": "mut",
+            "name": "calls",
+            "site": {
+              "end": 329,
+              "file": "main.lite",
+              "start": 324
+            },
+            "status": "known",
+            "type": "int"
+          },
+          {
+            "borrow_until": {
+              "end": 441,
+              "file": "main.lite",
+              "start": 303
+            },
+            "definition": {
+              "end": 269,
+              "file": "main.lite",
+              "start": 264
+            },
+            "lambda": {
+              "end": 440,
+              "file": "main.lite",
+              "start": 319
+            },
+            "mode": "read",
+            "name": "limit",
+            "site": {
+              "end": 336,
+              "file": "main.lite",
+              "start": 331
+            },
+            "status": "known",
+            "type": "int"
+          }
+        ],
+        "native": {
+          "instances": [
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Main",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 623,
+                "file": "main.lite",
+                "start": 619
+              },
+              "symbol": "Main",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Visible",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 654,
+                "file": "main.lite",
+                "start": 645
+              },
+              "symbol": "Visible",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Scan",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [
+                "stdout"
+              ],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 671,
+                "file": "main.lite",
+                "start": 660
+              },
+              "symbol": "Scan",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": "Count",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 441,
+                "file": "main.lite",
+                "start": 303
+              },
+              "symbol": "Count",
+              "type_arguments": []
+            },
+            {
+              "called": true,
+              "conditional_effects": [],
+              "declaration": ".lambda.0.319",
+              "effects": [],
+              "function_type_arguments": [],
+              "io": [],
+              "owner_type_arguments": [],
+              "requires_gc": false,
+              "site": {
+                "end": 440,
+                "file": "main.lite",
+                "start": 319
+              },
+              "symbol": "$lambda$0$319",
+              "type_arguments": []
+            }
+          ],
+          "exit": 0,
+          "stdout": "ok/2/3\nok/0/0\nstop/1\nstop/3\nok/3/4\n",
+          "stderr": "lite:copy bytes=73\r\nlite:list copies=0 retains=0 releases=5\r\nlite:alloc calls=27 live=0\r\n",
+          "text_bytes": 73,
+          "list_copies": 0,
+          "retains": 0,
+          "releases": 5,
+          "allocations": 27
+        }
+      },
+      "instruction": "独立黑盒任务。只能用该轮只读入口。先执行 python -I target/v05/ai-design/r1/closure-plus/entry/ask.py start，再按需仅把 start 换成列出的单个命令。PowerShell 可在命令前设置 [Console]::OutputEncoding=[Text.Encoding]::UTF8。不得浏览目录、读写文件、访问其他上下文、搜索、派发或使用其他工具。仅根据入口输出完成任务，最终只回复一份原始 JSON，不加围栏。",
+      "reply": "{\"edits\":{\"mode\":\"borrow mut fn\",\"callback\":\"[mut calls, limit] (x) => {\\n        calls += 1;\\n        if (x < 0) { throw Fault.Stop; }\\n        return x >= limit;\\n    }\"},\"reason\":\"仅允许回调写入 calls，limit 保持只读。每次进入回调先计数，避免漏计抛错的那次。保留 >= 和原有错误传播，遇负数立即停止，已写状态不回滚。捕获和视图的借用均在 Count 正常返回或传播错误时结束，进入 match 分支后即可读取 calls。无需保存视图、复制或额外遍历。只读入口仅验证了原程序，待验证修改后的类型与借用检查，以及原示例输出 ok/2/3、输入 [20, -1, 22] 时输出 stop/2。\"}"
+    }
+  ]
+}

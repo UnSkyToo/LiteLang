@@ -1,0 +1,27 @@
+import std.fs;
+import std.path;
+
+interface Reader<T> { T Read() throws fs.FsError; }
+
+type Disk : Reader<string> {
+    path.Path File;
+    pub string Read() throws fs.FsError { return fs.ReadUtf8(this.File, 4)?; }
+}
+
+type Memory : Reader<string> {
+    pub string Read() throws fs.FsError { return "中!"; }
+}
+
+int Load<R>(R source) where R : Reader<string> {
+    return match (source.Read()) {
+        Ok(text) => {
+            if (text != "中!") { yield 30; }
+            yield 42;
+        },
+        Err(_) => 31
+    };
+}
+
+int Main() {
+    return Load(Memory());
+}

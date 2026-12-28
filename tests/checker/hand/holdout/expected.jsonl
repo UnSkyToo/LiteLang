@@ -1,0 +1,3 @@
+{"event":"Capture","file":"main.lite","start":247,"end":252,"declaration":{"file":"main.lite","start":213,"end":218,"kind":"local"},"mode":"read"}
+{"event":"Call","file":"main.lite","start":235,"end":278,"declaration":{"file":"main.lite","start":66,"end":71,"kind":"method"},"receiver_type":"Choose<byte>","receiver_mode":"read","result_type":"int","valid":true,"type_arguments":["int"]}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

@@ -1,0 +1,2 @@
+int Read(List<int> xs) { return xs[0]; }
+int Main() { let xs = [b'*']; return Read(xs); }

@@ -15,7 +15,7 @@ corpus = driver["CORPUS"]
 main, hole, empty, *_ = corpus["manual"]()
 
 
-def events(case, version=2):
+def events(case, version=3):
     return [*case.nodes, *(dict(event="Diagnostic", **d) for d in case.diagnostics or []),
             dict(event="Summary", version=version, status="error" if case.exit else "ok",
                  bytes=len(case.data), nodes=len(case.nodes), errors=len(case.diagnostics or []),
@@ -26,7 +26,7 @@ def serialize(items):
     return b"".join(json.dumps(item, sort_keys=True).encode() + b"\n" for item in items)
 
 
-def validate(case, data, version=2):
+def validate(case, data, version=3):
     driver["validate"](case, data, driver["Result"](), version)
 
 
@@ -54,6 +54,7 @@ class Contract(unittest.TestCase):
                     seen.add(case.name)
                     if case.nodes is not None:
                         validate(case, serialize(events(case)))
+                        validate(case, serialize(events(case, 2)), 2)
                         validate(case, serialize(events(case, 1)), 1)
                     for expected in case.diagnostics or []:
                         if expected.get("found", "EOF") != "EOF":
@@ -62,16 +63,21 @@ class Contract(unittest.TestCase):
                             self.assertEqual(case.data[start:expected.get("end", start + len(value))], value)
 
     def test_protocol_version_is_mandatory(self):
-        for version in (1, 2):
-            with self.assertRaisesRegex(ValueError, "Summary"):
-                validate(main, serialize(events(main, version)), 3 - version)
+        for version in (1, 2, 3):
+            for wrong in {1, 2, 3} - {version}:
+                with self.assertRaisesRegex(ValueError, "Summary"):
+                    validate(main, serialize(events(main, version)), wrong)
 
     def test_source_coverage(self):
         root = driver["ROOT"]
         old = {case.name: case.data for case in driver["source_cases"](1)}
-        current = {case.name: case.data for case in driver["source_cases"](2)}
+        legacy = {case.name: case.data for case in driver["source_cases"](2)}
+        current = {case.name: case.data for case in driver["source_cases"](3)}
         for label, data in old.items():
             path = "tests/fixtures/v03/" + label if label.startswith("selfhost/") else label
+            self.assertEqual(legacy[path], data, path)
+        for label, data in legacy.items():
+            path = "tests/fixtures/v04/" + label if label.startswith(("selfhost/", "std/")) else label
             self.assertEqual(current[path], data, path)
         for folder in ("selfhost/src", "std"):
             for source in (root / folder).rglob("*.lite"):
@@ -85,12 +91,66 @@ class Contract(unittest.TestCase):
             with self.subTest(case=case.name):
                 self.assertNotIn(case.name, names)
                 names.add(case.name)
-                validate(case, serialize(events(case)))
+                validate(case, serialize(events(case, 2)), 2)
                 if case.name in ("v2/contextual-words", "v2/empty-call", "v2/plain-borrow", "v2/missing-alias"):
                     validate(case, serialize(events(case, 1)), 1)
                 else:
                     with self.assertRaisesRegex(ValueError, "v2 syntax"):
                         validate(case, serialize(events(case, 1)), 1)
+
+    def test_v3_handwritten_trees_and_projections(self):
+        legacy = {c.name: c for c in driver["V2"]["cases"](corpus)}
+        seen = set()
+        for case in driver["cases"]():
+            if case.name == "v3/batch":
+                break
+            self.assertNotIn(case.name, seen)
+            seen.add(case.name)
+            with self.subTest(case=case.name):
+                if case.name in legacy:
+                    old = legacy[case.name]
+                    self.assertEqual(old.data, case.data)
+                    if case.name == "v2/borrow-on-method":
+                        self.assertEqual((old.exit, case.exit), (1, 0))
+                        self.assertEqual(old.diagnostics[0]["code"], "E1503")
+                        with self.assertRaisesRegex(ValueError, "borrowed parameter mode"):
+                            validate(old, serialize(events(old)))
+                    else:
+                        self.assertEqual(events(old), events(case))
+                if case.nodes is not None:
+                    validate(case, serialize(events(case)))
+                    if case.name.startswith("v3/") and any(n["kind"] in driver["V3_KINDS"] for n in case.nodes):
+                        with self.assertRaises(ValueError):
+                            validate(case, serialize(events(case, 2)), 2)
+        self.assertFalse(set(legacy) - seen)
+
+    def test_archived_v2_inputs(self):
+        path = driver["FROZEN"] / "tests/v03_protocol"
+        for filename in ("parser_cases.py", "parser_v2_cases.py", "nodes.txt", "nodes-v2.txt"):
+            self.assertEqual((path / filename).read_bytes(), Path(__file__).with_name(filename).read_bytes())
+        self.assertEqual(sum(1 for _ in driver["cases"](2)), 199)
+
+    def test_v3_structure_without_an_oracle(self):
+        cases = {c.name: c for c in driver["V3"]["cases"](corpus)}
+        for label, selector, fields in (
+            ("contextual-fn", dict(role="annotation"), dict(role="value")),
+            ("callback", dict(mode="borrow_mut"), dict(mode="borrow")),
+            ("callback", dict(kind="FunctionArg", mode="mut"), dict(mode="read")),
+            ("callback", dict(kind="FunctionType", mode="borrow"), dict(mode="move")),
+            ("captures", dict(kind="Capture", mode="mut"), dict(mode="read")),
+            ("captures", dict(kind="LambdaParam"), dict(role="capture")),
+            ("captures", dict(kind="LambdaParam", mode="move"), dict(mode="mut")),
+            ("captures", dict(kind="Lambda"), dict(mode="read")),
+            ("method-call", dict(text="Attach"), dict(text="Att")),
+            ("implementation", dict(role="implements"), dict(text="api.Other")),
+            ("implementation", dict(role="bound"), dict(role="parameter")),
+            ("interface", dict(role="constraint"), dict(role="type_param")),
+        ):
+            original = cases["v3/" + label]
+            items = copy.deepcopy(events(original))
+            next(e for e in items if driver["matches"](e, selector)).update(fields)
+            with self.subTest(label=label, fields=fields), self.assertRaises(ValueError):
+                validate(corpus["Case"]("structure", original.data), serialize(items))
 
     def test_v2_structure_even_without_oracle(self):
         cases = {c.name: c for c in driver["V2"]["cases"](corpus)}
@@ -112,10 +172,10 @@ class Contract(unittest.TestCase):
         ]:
             original = cases["v2/" + label]
             case = corpus["Case"]("structure", original.data)
-            items = copy.deepcopy(events(original))
+            items = copy.deepcopy(events(original, 2))
             next(e for e in items if driver["matches"](e, selector)).update(fields)
             with self.subTest(label=label, fields=fields), self.assertRaises(ValueError):
-                validate(case, serialize(items))
+                validate(case, serialize(items), 2)
 
     def test_borrow_recovery_without_oracle(self):
         original = next(c for c in driver["V2"]["cases"](corpus) if c.name == "v2/borrow-on-record")

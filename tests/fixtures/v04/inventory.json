@@ -1,0 +1,218 @@
+{
+  "revision": "dd9983c5db0e8f173e668d0f8cc413d4d13be99b",
+  "assertions": {
+    "src/sema/lists.rs": [
+      713,
+      752
+    ],
+    "src/parser/tests.rs": [
+      664,
+      708
+    ],
+    "tests/v03/language.rs": [
+      11,
+      26
+    ]
+  },
+  "packages": {
+    "lite-0.1.0-windows-x64.zip": {
+      "bytes": 38673937,
+      "sha256": "172f0b2decfc97d7355b98ff25743b2cd675e041e1f68bc44f0a41472c8ea5e3"
+    },
+    "lite-0.2.0-windows-x64.zip": {
+      "bytes": 38941828,
+      "sha256": "18d2173583bf4feef03369d3de677eacd0588086db2f983552b532b04201fc31"
+    },
+    "lite-0.3.0-windows-x64.zip": {
+      "bytes": 39327330,
+      "sha256": "b6de896615027d624bdca229a001ad3bfe44db5e4f5339b6baa57bb0fba15847"
+    },
+    "lite-0.4.0-windows-x64.zip": {
+      "bytes": 40338610,
+      "sha256": "296b13bcb701650e9e55814b83d97a57c897893e8d8f83e4d5c17c0582146705"
+    },
+    "lite-samples-0.1.0-windows-x64.zip": {
+      "bytes": 305150,
+      "sha256": "aff30883eb6a214947975256aa810f72628e5be3765868f2ef7b4f283f41ae37"
+    },
+    "lite-samples-0.2.0-windows-x64.zip": {
+      "bytes": 394474,
+      "sha256": "3dc0987b673fdede167d9e07da2285608eaa454ee4ed2d4e8ae585544bfcd557"
+    },
+    "lite-samples-0.3.0-windows-x64.zip": {
+      "bytes": 518727,
+      "sha256": "c7a413644e4dbf0486b5ecb31d5b90acde9c07fed9462a1cd3ebb694497a1b83"
+    },
+    "lite-samples-0.4.0-windows-x64.zip": {
+      "bytes": 700346,
+      "sha256": "2940b3f603713b1f176988bffbf38e51f7614a8e5a9b23cebc83713d98883cb1"
+    }
+  },
+  "reports": {
+    "ai-0.2.0.json": {
+      "bytes": 3477,
+      "sha256": "d205026f66fb4fadcc1696815ed27c4eef3bf2a136e53813abd0c852dfee5057"
+    },
+    "ai-v03.json": {
+      "bytes": 21631,
+      "sha256": "342345ba5f5b79b494a99edb9882388a49a91f7af06eadb1b0b1d1fce41bc5ec"
+    },
+    "ai-v04.json": {
+      "bytes": 26934,
+      "sha256": "e80b0f5c99e6842ca4b11fb760f4d5aba3ef2d477663ca40392494a82da13ce2"
+    },
+    "ai.json": {
+      "bytes": 4808,
+      "sha256": "4283ae80d0404154e47da6117ba0bbd1d9accf7d0a610298fd6dc0ba933ec2a6"
+    },
+    "ast-replay.json": {
+      "bytes": 5335,
+      "sha256": "6350452fa677cd7b75b403014fd283ac21ceb469449ec36fc9725bf9820f94e2"
+    },
+    "baseline-0.1.0.json": {
+      "bytes": 4245,
+      "sha256": "c54d3ef41710a7d04707e59b3be1e6327fc8e4838f5a8fc79dc9c69ac9d68aab"
+    },
+    "baseline-0.2.0.json": {
+      "bytes": 19109,
+      "sha256": "fa5f2db9b4cf73cdc0474a6d5287120e34557024ca52ec8acf4c71b00fbace76"
+    },
+    "baseline-0.3.0.json": {
+      "bytes": 125958,
+      "sha256": "4017bddcc44dbe4fcfd06f9db659d6e41d90fa5258edb3947793c2e5c02e7abc"
+    },
+    "baseline.json": {
+      "bytes": 414378,
+      "sha256": "30f4cc780b71bc6df7db71fe3c4b9d525d6872423545ddfb4dc7223d4fae918a"
+    },
+    "conformance-0.2.0.json": {
+      "bytes": 1989673,
+      "sha256": "349c3feca8e23c062660aaae9e92e04305cd9d32fcff852eb67943938947d774"
+    },
+    "conformance.json": {
+      "bytes": 7376908,
+      "sha256": "a2208c359bfdfaeb6b229efdf9ddf0e783c4da3aa9e36fa1b4c1e2e007525f0a"
+    },
+    "cost.json": {
+      "bytes": 17293,
+      "sha256": "dd0de8d6c9c021eb30602a0acc80708683b43514c878dd9475bf6c0ff04323b6"
+    },
+    "delivery.json": {
+      "bytes": 925,
+      "sha256": "7f83789ea89ef16a7e83011b9d1765af63c1111c451ab7c3922c5742a937b0a8"
+    },
+    "git.json": {
+      "bytes": 59101,
+      "sha256": "a9a739890036208877512cfd0dd740815c899dfb7ef38f49c30654bef69c8d77"
+    },
+    "measurement-0.4.0.json": {
+      "bytes": 414387,
+      "sha256": "8f04b53752f7ffcf3cce5a7d24c41eadbc227779c52ad2645273e58252d99d50"
+    },
+    "parse.json": {
+      "bytes": 27446,
+      "sha256": "625b7613c656c4a3e8d31277d0ff194f3ff20fc6db20588206eb2f196e3b9523"
+    },
+    "parser-conformance.json": {
+      "bytes": 218988,
+      "sha256": "20f5753485798812e4ebfa0e631bbbcae1554e37801cecbe4d19e5ab678f8e03"
+    },
+    "previous-0.2.0.json": {
+      "bytes": 868,
+      "sha256": "3febe0393e15788f2d4750406e13f68c2f5a3278723117c4ddbd5605a3b4efb8"
+    },
+    "previous-0.3.0.json": {
+      "bytes": 1220,
+      "sha256": "ee49c130802927bb3c4158a49563ebc366ca8bca96a10a1ea33b636e1f174da1"
+    },
+    "resolve.json": {
+      "bytes": 220400,
+      "sha256": "4ab696647a09ef0a9b151e9e40ba383a93632da647867ffa64d96741376380ad"
+    },
+    "resolver-conformance.json": {
+      "bytes": 2405410,
+      "sha256": "2b1c19c7aeda18b7193ab025317b3073f68a7444eca1f52730047fcb695138a7"
+    },
+    "scan-0.2.0.json": {
+      "bytes": 2586,
+      "sha256": "e3d8d0e89775ec5b0dafac42f4e72d7b4ba8c32dd90777a880dfbaa151ddf97a"
+    },
+    "scan.json": {
+      "bytes": 2576,
+      "sha256": "46a88fe8f40b8c9935a893a1b9d0fd4702ad5352172b12d2a41cadbbed40b634"
+    },
+    "observations.json": {
+      "bytes": 17633,
+      "sha256": "e2779712f09ca9922decb04adab3ef46249bea46e401287741d9d9641ad9fc94"
+    },
+    "review.json": {
+      "bytes": 4329,
+      "sha256": "04965c18736fba8c3bef416aa9f69f5dffe63459cfd11b729a56484481d521af"
+    }
+  },
+  "programs": {
+    "lexer-reference.exe": {
+      "bytes": 304640,
+      "sha256": "24f7b57a1b943d66a58f9f7d3dd847b2471ccb2ffcd865b17bfb7ce53dfb30f1"
+    },
+    "lite.exe": {
+      "bytes": 4697088,
+      "sha256": "7e5a700daf02990482a31e30504d33baa21fbb242cc57ce9a4d39bf14462fe06"
+    },
+    "parser-reference.exe": {
+      "bytes": 645120,
+      "sha256": "e5f4060cada034975f3b335216af1c46880622d4e9cc02617ef7f664a04a098b"
+    },
+    "resolver-reference.exe": {
+      "bytes": 1103360,
+      "sha256": "f1347aa146a2bf800908af2e26da36736a5913b4b171d98f888d22fc03784736"
+    }
+  },
+  "inputs": {
+    "bindings.jsonl": {
+      "bytes": 569177,
+      "sha256": "fa377660143fee3432ee97c08eccb9c6b4f3802984c9554c9b73292a68246eb3"
+    },
+    "box.lite": {
+      "bytes": 161,
+      "sha256": "fb2c83a58848725af3b7680cab23b8507e16dec62d7e1ac97cefa00d33c92ad7"
+    },
+    "concrete.lite": {
+      "bytes": 83,
+      "sha256": "df23c1370fb36fff381acf30edeaf7b1a66c0bcabded061a3a0bd4b2093ecb4e"
+    },
+    "interface-method.lite": {
+      "bytes": 59,
+      "sha256": "8e17d01c208938ea58c1036a3fda4fe0eae5f91ef967aecc90c5dfae97a5dcfa"
+    },
+    "interface.lite": {
+      "bytes": 43,
+      "sha256": "cc5d9dd59135566a0be3dab785627fd309507df57883b531427ccad32478fd14"
+    },
+    "multi.lite": {
+      "bytes": 188,
+      "sha256": "343116948f612b760f11e481f7ed72944c78d67dd5736e4ea5b7894b65a39e04"
+    },
+    "sample.lite": {
+      "bytes": 674,
+      "sha256": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a"
+    },
+    "two-phase.lite": {
+      "bytes": 106,
+      "sha256": "0e51966614afb97d747f56dbfbedb31a22bb0ea4803f03c366c3ad14482fa298"
+    },
+    "rust-tests.txt": {
+      "bytes": 40355,
+      "sha256": "2b8d8b462c92d8af21ba199db1b0c62e34866d1c2f9c512fc0e4f6bb55ae0b59"
+    }
+  },
+  "corpus": [
+    "tests/corpus/echo.lite",
+    "tests/corpus/lexer.json",
+    "tests/v03_protocol/nodes-v2.txt",
+    "tests/v03_protocol/nodes.txt",
+    "tests/v03_protocol/parser_cases.py",
+    "tests/v03_protocol/parser_v2_cases.py",
+    "tests/v04_protocol/cases.py"
+  ]
+}

@@ -1,0 +1,5 @@
+interface Left<A> { int Test(A item); }
+interface Right<B> { int Test(B n); }
+type Twice : Left<int>, Right<int> { pub int Test(int n) { return n + n; } }
+int DoTest<T>(T subject) where T : Left<int>, Right<int> { return subject.Test(23); }
+int Main() { return DoTest(Twice()); }

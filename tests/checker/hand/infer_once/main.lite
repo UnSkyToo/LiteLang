@@ -1,0 +1,12 @@
+mutable type Counter { mut int Value; }
+int Step(mut Counter count, int n) {
+    print($"{n}");
+    count.Value += 1;
+    return n;
+}
+T Pick<T>(T a, T b) { return a; }
+int Main() {
+    var count = Counter(0);
+    let value = Pick(Step(mut count, 40), Step(mut count, 22));
+    return count.Value + value;
+}

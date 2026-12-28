@@ -1,0 +1,9 @@
+enum Side { Left, Right }
+int Read(Side s, bool full) {
+    let opt = match (s) { Side.Right => Some(42), Side.Left => None };
+    let xs = { if (full) { yield [42]; } yield []; };
+    if (None != opt && opt != None) { return opt ?? 0; }
+    if (opt == None && None == opt) { return xs.Count; }
+    return 1;
+}
+int Main() { return Read(Side.Left, false) + Read(Side.Right, true); }

@@ -1,0 +1,135 @@
+import syntax.ast;
+
+void FlowBind(mut World w, mut FlowGraph g, ast.Node node, ast.Node value) {
+    let tree = g.Tree;
+    let file = g.File;
+    let view = FlowExpr(mut w, mut g, value);
+    FlowCopyCheck(mut w, g, value);
+    let ty = w.TypeOf(At(file, value));
+    if (node.Kind == "Destructure") {
+        FlowDestructure(w, mut g, node, value, ty);
+        return;
+    }
+    let name = Part(tree, node, "name");
+    let at = At(file, name);
+    let def = w.Lookup(at);
+    if (FlowIsView(w, ty) && node.Data == "var") {
+        w.Error(at, "E0901", "mutable_view", view.Source);
+    }
+    if (node.Data == "let" && def >= 0 && w.Types.Get(ty).Name == "List") {
+        let count = FlowLength(w, g, value);
+        if (count >= 0) { g.Lengths.Upsert(def, count); }
+    }
+    FlowLocal(w, mut g, name, true, view);
+}
+
+void FlowDestructure(World w, mut FlowGraph g, ast.Node node, ast.Node value, Ty ty) {
+    let tree = g.Tree;
+    let file = g.File;
+    var source = value;
+    if (value.Kind == "Unary" && value.Data == "move") { source = Part(tree, value, "operand"); }
+    let place = FlowPath(w, g, source);
+    let record = w.Get(w.Types.Get(ty).Def);
+    var ignored = DictionaryBuilder<int, Site>();
+    foreach (let edge in node.Children) {
+        if (edge.Role != "field") { continue; }
+        let part = Child(tree, edge.Child);
+        let name = Part(tree, part, "name");
+        let binding = Part(tree, part, "binding");
+        let site = At(file, name);
+        if (binding.Data == "_") {
+            if (let selected = w.Bindings.TryGet(site)) {
+                ignored.Upsert(selected.Def, At(file, binding));
+            }
+        } else {
+            FlowLocal(w, mut g, binding, true, FlowNoView());
+        }
+    }
+    // The projection belongs to the consumed temporary, never to the
+    // now-empty source slot. Field spelling order is immaterial.
+    if (!Unique(w, ty)) { return; }
+    var i = record.Members.Count;
+    while (i > 0) {
+        i -= 1;
+        let field = record.Members[i];
+        if (let discard = ignored.TryGet(field)) {
+            if (!FlowResource(w, w.Get(field).Type)) { continue; }
+            var path = w.Name(field);
+            if (place.Def >= 0) { path = place.Path + "." + path; }
+            g.Op(discard, field, "read", path, At(file, source));
+            g.Clean(discard, -1, discard, "scope", "drop");
+        }
+    }
+}
+
+void FlowIndexAssign(mut World w, mut FlowGraph g, ast.Node node, ast.Node target, ast.Node value) {
+    let tree = g.Tree;
+    let file = g.File;
+    let base = Part(tree, target, "target");
+    let at = At(file, base);
+    let site = At(file, target);
+    let mark = g.Stack.Count;
+    let place = FlowPath(w, g, base);
+    let ty = w.TypeOf(at);
+    let name = w.Types.Get(ty).Name;
+    if (Known(ty) && (node.Data != "=" || (name != "ListBuilder" && name != "DictionaryBuilder"))) {
+        w.Error(site, "E1301", "invalid_index_assignment", at);
+    } else if (Known(ty)) { FlowWritable(mut w, g, place, at, true, false); }
+    // Indexed stores are explicit writes, not method reservations.
+    if (place.Def >= 0) { FlowAccess(mut g, place, at, "borrow_mut"); }
+    else { FlowExpr(mut w, mut g, base); }
+    FlowExpr(mut w, mut g, Part(tree, target, "index"));
+    FlowExpr(mut w, mut g, value);
+    FlowCopyCheck(mut w, g, value);
+    FlowFinish(mut g, mark, site);
+}
+
+void FlowAssign(mut World w, mut FlowGraph g, ast.Node node, ast.Node value) {
+    let tree = g.Tree;
+    let file = g.File;
+    let target = Part(tree, node, "target");
+    if (target.Kind == "Index") {
+        FlowIndexAssign(mut w, mut g, node, target, value);
+        return;
+    }
+    let at = At(file, target);
+    let place = FlowPath(w, g, target);
+    let ty = w.TypeOf(at);
+    if (place.Def >= 0 || Known(ty)) {
+        FlowWritable(mut w, g, place, at, false, true);
+    }
+    if (place.Def < 0) { FlowExpr(mut w, mut g, target); }
+    if (node.Data != "=") { FlowAccess(mut g, place, at, "read"); }
+    let replacement = node.Data == "=" && target.Kind == "Name" && FlowOwns(w, g, place);
+    if (value.Kind == "Unary" && value.Data == "move") {
+        let input = Part(tree, value, "operand");
+        let src = FlowPath(w, g, input);
+        if (place.Def >= 0 && src.Def == place.Def) {
+            w.Error(At(file, input), "E0203", "self_move", at);
+            g.Op(At(file, input), src.Def, "denied_move", src.Path, at);
+            return;
+        }
+    }
+    let before = w.Errors.Count;
+    FlowExpr(mut w, mut g, value);
+    FlowCopyCheck(mut w, g, value);
+    let from = At(file, value);
+    var complete = false;
+    if (let info = w.Expressions.TryGet(from)) {
+        complete = info.Status == "known" && w.Errors.Count == before;
+    }
+    if (replacement && (!complete || place.ReadOnly.File >= 0 || w.TypeOf(from) != ty)) {
+        // A failed initializer neither reads nor fills the destination.
+        // Preserve its reaching move for a later independent use.
+        FlowAccess(mut g, place, at, "failed_write");
+        return;
+    }
+    if (complete && FlowResource(w, ty) && node.Data == "=" && place.Def >= 0) {
+        g.Clean(at, place.Def, at, "scope", "drop");
+    }
+    if (replacement) {
+        FlowAccess(mut g, place, at, "reinitialize");
+    } else {
+        FlowAccess(mut g, place, at, "write");
+    }
+}

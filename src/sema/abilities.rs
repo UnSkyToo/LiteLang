@@ -32,7 +32,7 @@ impl<'a> Symbols<'a> {
         s
     }
 
-    pub(super) fn bounds(&self, param: &str) -> &'a [Name] {
+    pub(super) fn bounds(&self, param: &str) -> &'a [InterfaceRef] {
         self.constraints
             .iter()
             .find(|c| c.parameter.text == param)
@@ -44,27 +44,14 @@ impl<'a> Symbols<'a> {
     }
 
     fn prove(&self, ty: &Ty, capability: &str) -> Result<(), Vec<Name>> {
-        if !matches!(capability, "Key" | "Equatable") {
-            let implements = match ty {
-                Ty::Param(p) => self.bounds(p),
-                Ty::Named(n) | Ty::Generic(n, _) if let Some(t) = self.types.get(n.as_str()) => {
-                    &t.implements
-                }
-                _ => &[],
-            };
-            return implements
-                .iter()
-                .any(|n| n.text == capability)
-                .then_some(())
-                .ok_or_else(Vec::new);
-        }
+        debug_assert!(matches!(capability, "Key" | "Equatable"));
         let available = self
             .params
             .iter()
             .map(|p| {
                 self.bounds(&p.text)
                     .iter()
-                    .any(|b| b.text == capability || b.text == "Key")
+                    .any(|b| b.args.is_empty() && (b.text == capability || b.text == "Key"))
             })
             .collect::<Vec<_>>();
         Proof {
@@ -72,7 +59,7 @@ impl<'a> Symbols<'a> {
             key: capability == "Key",
             seen: HashMap::new(),
         }
-        .check(ty, self.params, available)
+        .check(ty, available)
     }
 
     pub(super) fn require_capability(
@@ -88,9 +75,8 @@ impl<'a> Symbols<'a> {
         let Err(path) = self.prove(ty, capability) else {
             return true;
         };
-        let builtin = matches!(capability, "Key" | "Equatable");
         let mut d = Diagnostic::new(
-            if builtin { "E1501" } else { "E1502" },
+            "E1501",
             site,
             format!("{ty} 不满足约束 {}", display_name(capability)),
         );
@@ -100,8 +86,10 @@ impl<'a> Symbols<'a> {
                 .push_str(&format!(" → {}", display_name(&at.text)));
             d = d.related(at.span, "capability_dependency");
         }
-        if let Some(i) = self.interfaces.get(capability) {
-            d = d.related(i.name.span, "interface_declaration");
+        if let Ty::Param(p) = ty {
+            for bound in self.bounds(p) {
+                d = d.related(bound.full_span, "available_bound");
+            }
         }
         errors.push(d);
         false
@@ -115,24 +103,120 @@ impl<'a> Symbols<'a> {
         site: Span,
         errors: &mut Vec<Diagnostic>,
     ) -> bool {
+        self.check_bounds_at(params, constraints, types, |_| site, errors)
+    }
+
+    pub(super) fn check_bounds_at(
+        &self,
+        params: &[Name],
+        constraints: &[Constraint],
+        types: &[Ty],
+        site: impl Fn(usize) -> Span,
+        errors: &mut Vec<Diagnostic>,
+    ) -> bool {
         let mut valid = true;
-        for c in constraints {
-            let Some(actual) = params
-                .iter()
-                .position(|p| p.text == c.parameter.text)
-                .and_then(|i| types.get(i))
-            else {
+        for clause in constraints {
+            let Some(index) = params.iter().position(|p| p.text == clause.parameter.text) else {
+                valid = false;
                 continue;
             };
-            for bound in &c.bounds {
+            let Some(actual) = types.get(index) else {
+                return false;
+            };
+            for bound in &clause.bounds {
                 let before = errors.len();
-                valid &= self.require_capability(actual, site, &bound.text, errors);
+                let at = site(index);
+                if matches!(bound.text.as_str(), "Key" | "Equatable") {
+                    valid &= bound.args.is_empty()
+                        && self.require_capability(actual, at, &bound.text, errors);
+                } else if let Some(required) = requirement(bound, params, types) {
+                    valid &= self.require_interface(actual, at, &required, errors);
+                } else {
+                    errors.push(Diagnostic::new(
+                        "E1003",
+                        at,
+                        "替换约束后类型嵌套过深或展开过大",
+                    ));
+                    valid = false;
+                }
                 if let Some(d) = errors.get_mut(before) {
-                    d.related.push((bound.span, "required_bound".into()));
+                    d.related.push((bound.full_span, "required_bound".into()));
                 }
             }
         }
         valid
+    }
+
+    // Check an explicit declaration, never search a set of possible
+    // implementations to infer arguments. Substitute on *both* sides:
+    // Buffer<U> : Sink<U> may have a different U than the callee.
+    fn require_interface(
+        &self,
+        ty: &Ty,
+        at: Span,
+        required: &Ty,
+        errors: &mut Vec<Diagnostic>,
+    ) -> bool {
+        let Some((name, args)) = generic::parts(required) else {
+            return false;
+        };
+        let Some(&interface) = self.interfaces.get(name) else {
+            return false;
+        };
+        if *ty == Ty::Error || args.len() != interface.type_params.len() {
+            return false;
+        }
+        let (bounds, formals, receiver): (&[InterfaceRef], &[Name], &[Ty]) = match ty {
+            Ty::Param(p) => (self.bounds(p), &[], &[]),
+            Ty::Named(n) | Ty::Generic(n, _) if let Some(t) = self.types.get(n.as_str()) => {
+                (&t.implements, &t.type_params, generic::parts(ty).unwrap().1)
+            }
+            _ => (&[], &[], &[]),
+        };
+        let mut d = Diagnostic::new("E1502", at, format!("{ty} 不满足约束 {required}"))
+            .related(interface.name.span, "interface_declaration");
+        d.actual_type = Some(ty.to_string());
+        d.expected_type = Some(required.to_string());
+        let mut matches = bounds.iter().filter(|b| b.text == name);
+        if let Some(bound) = matches.next() {
+            let Some(found) = requirement(bound, formals, receiver) else {
+                errors.push(
+                    Diagnostic::new("E1003", at, "替换接口实现后类型嵌套过深或展开过大")
+                        .related(bound.full_span, "implementation"),
+                );
+                return false;
+            };
+            if matches.next().is_some() || formals.len() != receiver.len() {
+                // There is no unique implementation to compare. The
+                // duplicate or wrong arity is diagnosed at its declaration.
+                return false;
+            }
+            if found == *required {
+                // The declaration pass reports the root mismatch. Do not
+                // turn that failed proof into a valid execution edge.
+                return match generic::parts(ty).and_then(|(n, _)| self.types.get(n)) {
+                    Some(owner) => interfaces::implements(owner, interface, bound),
+                    None => true,
+                };
+            }
+            d.message.push_str(&format!("，实际声明为 {found}"));
+            d.actual_type = Some(found.to_string());
+            d.candidates.push((found.to_string(), bound.full_span));
+            d = d.related(bound.full_span, "available_bound");
+        } else if let Some((name, _)) = generic::parts(ty)
+            && let Some(decl) = self.types.get(name)
+        {
+            d = d.related(decl.name.span, "type_declaration");
+        } else if let Ty::Param(param) = ty {
+            for bound in bounds {
+                d = d.related(bound.full_span, "available_bound");
+            }
+            if let Some(decl) = self.params.iter().find(|p| p.text == *param) {
+                d = d.related(decl.span, "type_parameter");
+            }
+        }
+        errors.push(d);
+        false
     }
 
     pub(super) fn applied_bounds(&self, ty: &Ty, site: Span, errors: &mut Vec<Diagnostic>) -> bool {
@@ -151,6 +235,11 @@ impl<'a> Symbols<'a> {
     }
 }
 
+pub(super) fn requirement(bound: &InterfaceRef, params: &[Name], types: &[Ty]) -> Option<Ty> {
+    let args = bound.args.iter().map(|r| r.ty.clone()).collect();
+    generic::substitute(&generic::applied(&bound.text, args), params, types)
+}
+
 // A field only needs one bit per actual argument. Evaluate arguments before
 // fields on an explicit stack: a long chain of nominal declarations shouldn't
 // consume the Rust call stack, and Pair<T,T> mustn't double the proof size.
@@ -163,22 +252,17 @@ struct Proof<'s, 'a> {
 }
 
 impl<'a> Proof<'_, 'a> {
-    fn check<'t>(
-        &mut self,
-        ty: &'t Ty,
-        params: &'a [Name],
-        available: Vec<bool>,
-    ) -> Result<(), Vec<Name>>
+    fn check<'t>(&mut self, ty: &'t Ty, available: Vec<bool>) -> Result<(), Vec<Name>>
     where
         'a: 't,
     {
         enum Step<'a, 't> {
-            Visit(&'t Ty, &'a [Name], std::rc::Rc<[bool]>),
+            Visit(&'t Ty, Option<&'a [Name]>, std::rc::Rc<[bool]>),
             Apply(&'a Name, &'a [Name], Vec<(&'a Name, &'a Ty)>),
             Finish(Instance<'a>, Vec<&'a Name>),
         }
         use Step::*;
-        let mut work = vec![Visit(ty, params, available.into())];
+        let mut work = vec![Visit(ty, None, available.into())];
         let mut results = Vec::<Result<(), Vec<Name>>>::new();
         while let Some(step) = work.pop() {
             match step {
@@ -229,10 +313,11 @@ impl<'a> Proof<'_, 'a> {
                     } else {
                         let valid = match ty {
                             Ty::Byte | Ty::Bool | Ty::Char | Ty::Int | Ty::String => true,
-                            Ty::Param(p) => params
-                                .iter()
-                                .position(|n| &n.text == p)
-                                .is_some_and(|i| bits[i]),
+                            Ty::Param(p) => match params {
+                                None => self.symbols.params.iter().position(|n| &n.text == p),
+                                Some(params) => params.iter().position(|n| &n.text == p),
+                            }
+                            .is_some_and(|i| bits[i]),
                             _ => false,
                         };
                         results.push(valid.then_some(()).ok_or_else(Vec::new));
@@ -258,7 +343,7 @@ impl<'a> Proof<'_, 'a> {
                         fields
                             .iter()
                             .rev()
-                            .map(|&(_, field)| Visit(field, formals, key.1.clone())),
+                            .map(|&(_, field)| Visit(field, Some(formals), key.1.clone())),
                     );
                 }
                 Finish(key, fields) => {

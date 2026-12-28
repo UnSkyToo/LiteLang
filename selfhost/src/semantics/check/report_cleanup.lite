@@ -1,0 +1,376 @@
+import syntax.ast;
+import std.io;
+
+// The flow graph conservatively stages nominal values. Only their stored
+// fields and active payloads can require a drop. Resolve type parameters by
+// declaration identity without creating new types during reporting.
+bool CleanupLayout(World w, Ty ty, List<int> params, List<bool> args, int depth) {
+    if (!Known(ty)) { return false; }
+    if (depth > 64) { return true; }
+    let info = w.Types.Get(ty);
+    let name = info.Name;
+    if (info.Mode != "") { return false; }
+    if (info.Def < 0) {
+        if (name == "Option" || name == "KeyValuePair" || name == "InsertResult") {
+            foreach (let part in info.Args) {
+                if (CleanupLayout(w, part, params, args, depth + 1)) { return true; }
+            }
+            return false;
+        }
+        return name == "Shared" || name == "Shared?" || name == "string" || name == "StringBuilder" ||
+            name == "List" || name == "ListBuilder" || name == "Dictionary" || name == "Set" ||
+            name == "DictionaryBuilder" || name == "SetBuilder";
+    }
+    if (w.Kind(info.Def) == "type_parameter") {
+        var i = 0;
+        foreach (let id in params) {
+            if (id == info.Def) { return args.TryGet(i) ?? true; }
+            i += 1;
+        }
+        return true;
+    }
+    let d = w.Get(info.Def);
+    var bits = ListBuilder<bool>();
+    foreach (let arg in info.Args) {
+        bits.Add(CleanupLayout(w, arg, params, args, depth + 1));
+    }
+    let values = List<bool>.From(move bits);
+    foreach (let field in d.Members) {
+        let kind = w.Kind(field);
+        if ((kind == "field" || kind == "variant") &&
+            CleanupLayout(w, w.Get(field).Type, d.Params, values, depth + 1)) { return true; }
+    }
+    return false;
+}
+
+type CleanupField { Site Pattern; int Order; }
+type CleanupEnd { Site At; string Exit; }
+type CleanupRow { int Body; Site At; Site Origin; string Exit; string Path; string Owner; string Action; }
+unique mutable type CleanupIndex {
+    mut DictionaryBuilder<Ty, bool> Resources;
+    mut DictionaryBuilder<Site, CleanupEnd> Ends;
+    mut DictionaryBuilder<Site, Access> Discards;
+    mut DictionaryBuilder<Site, Access> Moves;
+    mut SetBuilder<Site> Borrowed;
+    mut SetBuilder<Site> Subjects;
+    mut SetBuilder<Site> Consumed;
+    mut DictionaryBuilder<Site, Access> Writes;
+    mut DictionaryBuilder<Site, Site> Sources;
+    mut SetBuilder<Site> Finished;
+    mut DictionaryBuilder<Site, CleanupField> Fields;
+    mut ListBuilder<CleanupRow> Pending;
+
+    mut bool Resource(World w, Ty ty) {
+        if (let known = this.Resources.TryGet(ty)) { return known; }
+        let result = CleanupLayout(w, ty, List<int>(), List<bool>(), 0);
+        this.Resources.Upsert(ty, result);
+        return result;
+    }
+}
+
+// A pattern on a borrowed element projects storage in the collection.
+// A subsequent explicit local initialized from it is a new owner.
+bool CleanupBorrowed(World w, CleanupIndex index, int file, ast.Node subject) {
+    let tree = w.Project.Files[file].Tree;
+    var root = subject;
+    while (root.Kind == "Member") { root = Part(tree, root, "target"); }
+    return index.Borrowed.Contains(w.Location(w.Lookup(At(file, root))));
+}
+
+void CleanupSites(World w, mut CleanupIndex index, int file, ast.Node node) {
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, node);
+    let kind = node.Kind;
+    if (kind == "Lambda") { return; }
+    if (kind == "Name" && node.Data == "None" && w.Lookup(at) < 0) {
+        index.Consumed.Add(at);
+    } else if (kind == "Member") {
+        // A record field reached through a borrowed entry is still backed by
+        // the entry. Only the getter itself can produce an independent value.
+        let name = Part(tree, node, "name");
+        if (let field = w.Bindings.TryGet(At(file, name))) {
+            if (w.Kind(field.Def) == "field" && CleanupBorrowed(w, index, file, node)) {
+                index.Borrowed.Add(at);
+            }
+        }
+    } else if (kind == "Bind") {
+        let init = At(file, Part(tree, node, "value"));
+        if (let call = w.Calls.TryGet(init)) {
+            if (!call.Valid && Part(tree, node, "annotation").Kind == "Invalid") {
+                index.Consumed.Add(At(file, Part(tree, node, "name")));
+            }
+        }
+    } else if (kind == "Destructure") {
+        // Named fields are acquired together in layout order, independent
+        // of the order in which their aliases appear in the pattern.
+        foreach (let edge in node.Children) {
+            if (edge.Role != "field") { continue; }
+            let part = Child(tree, edge.Child);
+            let name = At(file, Part(tree, part, "name"));
+            if (let selected = w.Bindings.TryGet(name)) {
+                let binding = Part(tree, part, "binding");
+                if (binding.Data != "_" && selected.Def >= 0) {
+                    let order = w.Location(selected.Def).Start;
+                    index.Fields.Upsert(At(file, binding), CleanupField(at, order));
+                }
+            }
+        }
+    } else if (kind == "Foreach") {
+        let source = At(file, Part(tree, node, "source"));
+        index.Sources.Upsert(source, at);
+        index.Borrowed.Add(At(file, Part(tree, node, "binding")));
+        index.Ends.Upsert(at, CleanupEnd(source, "foreach"));
+        index.Ends.Upsert(At(file, Part(tree, node, "body")), CleanupEnd(source, "iteration"));
+    } else if (kind == "MatchStmt" || kind == "MatchExpr") {
+        let subject = Part(tree, node, "subject");
+        // The arm takes the active payload. The subject is not a second
+        // owner of that payload after dispatch.
+        index.Subjects.Add(At(file, subject));
+        let borrowed = CleanupBorrowed(w, index, file, subject);
+        foreach (let edge in node.Children) {
+            if (edge.Role != "arm") { continue; }
+            let arm = Child(tree, edge.Child);
+            let body = At(file, Part(tree, arm, "body"));
+            index.Ends.Upsert(body, CleanupEnd(At(file, arm), "arm"));
+            if (borrowed) { index.Borrowed.Add(At(file, Part(tree, arm, "binding"))); }
+        }
+    } else if (kind == "If") {
+        let binding = Part(tree, node, "binding");
+        if (binding.Kind == "Name") {
+            let name = At(file, binding);
+            if (CleanupBorrowed(w, index, file, Part(tree, node, "condition"))) {
+                index.Borrowed.Add(name);
+            }
+            let body = Part(tree, node, "then");
+            if (body.Children.Count == 0) { index.Ends.Upsert(At(file, body), CleanupEnd(name, "scope")); }
+        }
+    } else if (kind == "Block" && !index.Ends.ContainsKey(at)) {
+        var last = at;
+        foreach (let edge in node.Children) {
+            if (edge.Role == "stmt") { last = At(file, Child(tree, edge.Child)); }
+        }
+        index.Ends.Upsert(at, CleanupEnd(last, "scope"));
+    } else if (kind == "ExprStmt") {
+        index.Ends.Upsert(at, CleanupEnd(at, "statement"));
+    } else if (kind == "Assign") {
+        let target = At(file, Part(tree, node, "target"));
+        index.Ends.Upsert(target, CleanupEnd(target, "replace"));
+    } else if (kind == "Call" || kind == "Shared") {
+        if (let call = w.Calls.TryGet(at)) {
+            if (kind == "Shared" || w.Kind(call.Def) == "type" || w.Kind(call.Def) == "variant" ||
+                call.Builtin == "Some") {
+                foreach (let edge in node.Children) {
+                    if (edge.Role != "arg") { continue; }
+                    let arg = Child(tree, edge.Child);
+                    if (arg.Data != "move") { index.Consumed.Add(At(file, Part(tree, arg, "value"))); }
+                }
+            }
+        }
+    } else if (kind == "Index" || kind == "Slice") {
+        index.Ends.TryAdd(at, CleanupEnd(at, "index"));
+    }
+    foreach (let edge in node.Children) {
+        CleanupSites(w, mut index, file, Child(tree, edge.Child));
+    }
+}
+
+// A discarded move parameter has an ABI slot but no resolver symbol.
+// Its origin is the parameter token, including in expression lambdas.
+Ty CleanupParameter(World w, Body body, Site at) {
+    let tree = w.Project.Files[at.File].Tree;
+    let inputs = w.Get(body.Def).Inputs;
+    let signature = w.Types.Get(w.TypeOf(body.At));
+    var i = 0;
+    foreach (let edge in body.Node.Children) {
+        if (edge.Role != "param") { continue; }
+        let param = Child(tree, edge.Child);
+        let name = Part(tree, param, "name");
+        if (At(at.File, name) == at && name.Data == "_" && param.Data == "move") {
+            if (inputs.IsValidIndex(i)) { return inputs[i].Type; }
+            if (signature.Modes.IsValidIndex(i)) { return signature.Args[i]; }
+        }
+        i += 1;
+    }
+    return Unknown();
+}
+
+void CleanupProject(World w, mut CleanupIndex index, Cleanup item, mut ListBuilder<CleanupRow> rows) {
+    // Loan endpoints (including cancelled reservations) are Access events.
+    if (item.Action == "release") {
+        // A constructor has already initialized its earlier fields. Ending
+        // a source loan is separate from dropping that owned field copy.
+        if (item.Exit != "scope" && index.Consumed.Contains(item.Origin) &&
+            index.Resource(w, w.TypeOf(item.Origin))) {
+            rows.Add(CleanupRow(item.Body, item.At, item.Origin, item.Exit, "", "caller", "drop"));
+        }
+        return;
+    }
+    var at = item.At;
+    var exit = item.Exit;
+    var origin = item.Origin;
+    var action = item.Action;
+    var path = "";
+    var owner = "caller";
+    if (let field = index.Discards.TryGet(at)) {
+        let info = w.Types.Get(w.TypeOf(field.Related));
+        var params = ListBuilder<bool>();
+        foreach (let arg in info.Args) { params.Add(index.Resource(w, arg)); }
+        if (!CleanupLayout(w, w.Get(field.Def).Type, w.Get(info.Def).Params, List<bool>.From(move params), 0)) {
+            return;
+        }
+        path = field.Path;
+        exit = "destructure";
+        let base = w.Location(w.Lookup(field.Related));
+        origin = field.Related;
+        if (base.File >= 0) { origin = base; }
+    } else {
+        let def = w.Lookup(origin);
+        var local = w.Location(def) == origin;
+        var ty = w.TypeOf(origin);
+        if (!local && !Known(ty) && action == "drop") {
+            ty = CleanupParameter(w, w.Bodies[item.Body], origin);
+            if (Known(ty)) {
+                local = true;
+                path = "_";
+                owner = "callee";
+            }
+        } else if (local) {
+            if (index.Borrowed.Contains(origin) || index.Consumed.Contains(origin)) { return; }
+            if (let slot = w.Locals.TryGet(def)) { ty = slot.Type; }
+            path = w.Name(def);
+            if (w.Kind(def) == "parameter") { owner = "callee"; }
+        }
+        if (let moved = index.Moves.TryGet(origin)) {
+            origin = w.Location(moved.Def);
+            path = moved.Path;
+            if (let slot = w.Locals.TryGet(moved.Def)) { ty = slot.Type; }
+        }
+        if (exit == "scope") {
+            if (local && index.Ends.ContainsKey(at)) {
+                let end = index.Ends[at];
+                at = end.At;
+                exit = end.Exit;
+            } else if (let call = w.Calls.TryGet(at)) {
+                if (index.Consumed.Contains(item.Origin)) { return; }
+                exit = "call";
+                if (action == "transfer") {
+                    if (!call.Valid) { return; }
+                    owner = "callee";
+                }
+            } else if (let end = index.Ends.TryGet(at)) {
+                at = end.At;
+                exit = end.Exit;
+                if (exit == "replace") {
+                    // Overwriting a shared handle does not remove a GC root.
+                    if (FlowShared(w, ty)) { return; }
+                    if (let write = index.Writes.TryGet(at)) {
+                        origin = w.Location(write.Def);
+                        path = write.Path;
+                    }
+                }
+            } else { exit = "expression"; }
+        }
+        if (!local && action == "drop" && (index.Subjects.Contains(item.Origin) ||
+            (exit != "replace" && index.Borrowed.Contains(item.Origin)) ||
+            (exit == "expression" && index.Consumed.Contains(item.Origin)))) { return; }
+        if (!index.Resource(w, ty)) { return; }
+        if (local && FlowShared(w, ty)) { action = "release"; }
+        // A break and ordinary exhaustion join at the same source cleanup.
+        if (exit == "break" && index.Sources.ContainsKey(origin)) {
+            if (!index.Finished.Contains(origin)) {
+                index.Finished.Add(origin);
+                index.Pending.Add(CleanupRow(item.Body, origin, origin, "foreach", path, owner, action));
+            }
+            return;
+        }
+        if (exit == "foreach") {
+            if (index.Finished.Contains(origin)) { return; }
+            index.Finished.Add(origin);
+        }
+    }
+    let row = CleanupRow(item.Body, at, origin, exit, path, owner, action);
+    rows.Add(row);
+    if (let field = index.Fields.TryGet(origin)) {
+        var i = rows.Count - 1;
+        while (i > 0) {
+            let previous = rows[i - 1];
+            if (previous.At != at || previous.Exit != exit) { break; }
+            if (let prior = index.Fields.TryGet(previous.Origin)) {
+                if (prior.Pattern != field.Pattern || prior.Order >= field.Order) { break; }
+                rows.Set(i, previous);
+                i -= 1;
+            } else { break; }
+        }
+        rows.Set(i, row);
+    }
+}
+
+// The common loop epilogue follows every iteration edge, even if the
+// first branch visited by the checker was a break.
+void CleanupFinishLoops(mut CleanupIndex index, mut ListBuilder<CleanupRow> rows, Site next) {
+    while (index.Pending.Count > 0) {
+        let last = index.Pending[index.Pending.Count - 1];
+        let loop = index.Sources[last.Origin];
+        if (next.File == loop.File && loop.Start <= next.Start && next.End <= loop.End) { break; }
+        rows.Add(last);
+        index.Pending.RemoveLast();
+    }
+}
+
+List<CleanupRow> CleanupRows(World w) {
+    var index = CleanupIndex(DictionaryBuilder<Ty, bool>(), DictionaryBuilder<Site, CleanupEnd>(),
+        DictionaryBuilder<Site, Access>(), DictionaryBuilder<Site, Access>(), SetBuilder<Site>(),
+        SetBuilder<Site>(), SetBuilder<Site>(), DictionaryBuilder<Site, Access>(),
+        DictionaryBuilder<Site, Site>(), SetBuilder<Site>(), DictionaryBuilder<Site, CleanupField>(),
+        ListBuilder<CleanupRow>());
+    var rows = ListBuilder<CleanupRow>();
+    foreach (let access in w.Accesses) {
+        if (access.Action == "write" || access.Action == "reinitialize") {
+            index.Writes.Upsert(access.At, access);
+        }
+        if (access.Action == "move") { index.Moves.Upsert(access.At, access); }
+        if (access.Action == "read" && w.Kind(access.Def) == "field" && access.Related.File >= 0) {
+            index.Discards.Upsert(access.At, access);
+        }
+    }
+    var seen = SetBuilder<int>();
+    foreach (let item in w.Cleanups) {
+        if (item.Action == "release" && item.Exit == "scope") { continue; }
+        CleanupFinishLoops(mut index, mut rows, item.At);
+        if (!seen.Contains(item.Body)) {
+            seen.Add(item.Body);
+            let body = w.Bodies[item.Body];
+            let file = body.At.File;
+            let node = Part(w.Project.Files[file].Tree, body.Node, "body");
+            if (node.Kind == "Block") {
+                index.Ends.Upsert(At(file, node), CleanupEnd(body.At, "fallthrough"));
+            }
+            CleanupSites(w, mut index, file, node);
+        }
+        CleanupProject(w, mut index, item, mut rows);
+    }
+    CleanupFinishLoops(mut index, mut rows, Absent());
+    return List<CleanupRow>.From(move rows);
+}
+
+int ReportCleanupCount(World w) { return CleanupRows(w).Count; }
+
+void ReportCleanups(World w) throws io.OutputError {
+    var next = DictionaryBuilder<ReportPoint, int>();
+    foreach (let item in CleanupRows(w)) {
+        let ordinal = ReportOrdinal(mut next, item.Body, item.At);
+        // All normal completions, including end of call and iteration,
+        // use the protocol's scope exit with the precise consumer span.
+        var exit = item.Exit;
+        if (exit != "return" && exit != "throw" && exit != "propagate" &&
+            exit != "break" && exit != "continue" && exit != "yield") { exit = "scope"; }
+        ReportBegin(w, "Cleanup", item.At, "")?;
+        io.Write($",\"exit\":\"{exit}\",\"path\":")?;
+        if (item.Path == "") {
+            ReportString($"$temp[{item.Origin.Start}..{item.Origin.End}]")?;
+        } else { ReportString(item.Path)?; }
+        io.Write($",\"owner\":\"{item.Owner}\",\"action\":\"{item.Action}\",\"origin\":")?;
+        ReportPlace(w, item.Origin)?;
+        io.WriteLine($",\"ordinal\":{ordinal}}}")?;
+    }
+}

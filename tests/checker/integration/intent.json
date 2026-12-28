@@ -1,0 +1,114 @@
+{
+  "feed": {
+    "check": 0,
+    "exit": 32
+  },
+  "noImplicitCapture": {
+    "check": 1,
+    "exit": null
+  },
+  "noWrite": {
+    "check": 1,
+    "exit": null
+  },
+  "badConformance": {
+    "check": 1,
+    "exit": null
+  },
+  "skipEquality": {
+    "check": 0,
+    "exit": 3
+  },
+  "repeat": {
+    "check": 0,
+    "exit": 52
+  },
+  "noEscalation": {
+    "check": 1,
+    "exit": null
+  },
+  "return": {
+    "check": 0,
+    "exit": 47
+  },
+  "pick": {
+    "check": 1,
+    "exit": null
+  },
+  "chosen": {
+    "check": 0,
+    "exit": 81
+  },
+  "phase": {
+    "check": 0,
+    "exit": 42
+  },
+  "backedge": {
+    "check": 1,
+    "exit": null
+  },
+  "unrelated": {
+    "check": 1,
+    "exit": null
+  },
+  "promote": {
+    "check": 0,
+    "exit": 81
+  },
+  "callsig": {
+    "check": 1,
+    "exit": null
+  },
+  "throwsCapture": {
+    "check": 0,
+    "exit": 42
+  },
+  "unhappyPath": {
+    "check": 0,
+    "exit": 37
+  },
+  "noThrow": {
+    "check": 0,
+    "exit": 79
+  },
+  "both": {
+    "check": 0,
+    "exit": 46
+  },
+  "reverseBounds": {
+    "check": 0,
+    "exit": 46
+  },
+  "readOnlyMismatch": {
+    "check": 1,
+    "exit": null
+  },
+  "noneBoth": {
+    "check": 0,
+    "exit": 37
+  },
+  "noInfer": {
+    "check": 1,
+    "exit": null
+  },
+  "promoteList": {
+    "check": 0,
+    "exit": 29
+  },
+  "escape": {
+    "check": 1,
+    "exit": null
+  },
+  "explicit": {
+    "check": 1,
+    "exit": null
+  },
+  "moveWhileReserved": {
+    "check": 1,
+    "exit": null
+  },
+  "cancel": {
+    "check": 0,
+    "exit": 43
+  }
+}

@@ -1,0 +1,292 @@
+// A structural proof visits the instantiated fields, not the spelling or
+// just the arguments of the outer type. Remember successes at diamond joins.
+bool DeclStructural(mut World w, Ty actual, bool key, int depth,
+                    mut SetBuilder<Ty> active, mut SetBuilder<Ty> done) {
+    if (depth > 64 || !Known(actual)) { return false; }
+    if (done.Contains(actual)) { return true; }
+    let info = w.Types.Get(actual);
+    if (info.Def < 0) {
+        let name = info.Name;
+        if (name == "Option") {
+            return DeclStructural(mut w, info.Args[0], key, depth + 1, mut active, mut done);
+        }
+        if (!key && (name == "KeyValuePair" || name == "InsertResult")) {
+            foreach (let arg in info.Args) {
+                if (!DeclStructural(mut w, arg, false, depth + 1, mut active, mut done)) { return false; }
+            }
+            return true;
+        }
+        return name == "int" || name == "bool" || name == "byte" || name == "char" ||
+               name == "string" || (!key && (name == "ByteError" || name == "ScalarError"));
+    }
+    let d = w.Get(info.Def);
+    let kind = w.Kind(info.Def);
+    if (kind == "type_parameter") {
+        foreach (let req in w.Get(d.Owner).Bounds) {
+            if (req.Param == info.Def) {
+                let bound = w.Types.Get(req.Bound);
+                if (bound.Def < 0 && (bound.Name == "Key" || (!key && bound.Name == "Equatable"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (!Storable(w, actual) || !active.Add(actual)) { return false; }
+    if (key && kind == "type" && !d.IsKey) { return false; }
+    foreach (let member in d.Members) {
+        let field = w.Get(member);
+        if (field.Node.Kind == "Function") { continue; }
+        if (field.Node.Kind == "Variant" && field.Node.Children.Count == 1) { continue; }
+        if (field.Mutable || (key && !d.IsKey)) { return false; }
+        let value = w.Types.Sub(field.Type, d.Params, info.Args);
+        if (!DeclStructural(mut w, value, key, depth + 1, mut active, mut done)) { return false; }
+    }
+    active.Remove(actual);
+    done.Add(actual);
+    return true;
+}
+
+bool DeclCapability(mut World w, Ty actual, bool key) {
+    var active = SetBuilder<Ty>();
+    var done = SetBuilder<Ty>();
+    return DeclStructural(mut w, actual, key, 0, mut active, mut done);
+}
+
+key type DeclBoundKey { int Subject; int Contract; }
+type DeclMethod { int Def; Ty Receiver; }
+
+bool DeclSameType(mut World w, Ty a, TypeInfo left, Ty b, TypeInfo right) {
+    let lp = w.Get(left.Def).Params;
+    let rp = w.Get(right.Def).Params;
+    let x = w.Types.Sub(a, lp, left.Args);
+    let y = w.Types.Sub(b, rp, right.Args);
+    return Known(x) && x == y;
+}
+
+bool DeclComplete(Decl d) {
+    if (!Known(d.Type)) { return false; }
+    foreach (let input in d.Inputs) {
+        if (!Known(input.Type)) { return false; }
+    }
+    if (!Known(d.Throws)) {
+        foreach (let edge in d.Node.Children) {
+            if (edge.Role == "throws") { return false; }
+        }
+    }
+    return true;
+}
+
+// Exact comparison, including the error channel. Ordinary argument
+// conversions and callback reborrows are never used to satisfy a contract.
+bool DeclMatch(mut World w, DeclMethod a, DeclMethod b) {
+    let x = w.Get(a.Def);
+    let y = w.Get(b.Def);
+    if (x.Node.Kind != "Function" || y.Node.Kind != "Function" ||
+        x.Mode != y.Mode || x.Inputs.Count != y.Inputs.Count ||
+        x.Params.Count != 0 || y.Params.Count != 0 ||
+        x.Bounds.Count != 0 || y.Bounds.Count != 0) { return false; }
+    let left = w.Types.Get(a.Receiver);
+    let right = w.Types.Get(b.Receiver);
+    if (!DeclSameType(mut w, x.Type, left, y.Type, right)) { return false; }
+    if (Known(x.Throws) || Known(y.Throws)) {
+        if (!DeclSameType(mut w, x.Throws, left, y.Throws, right)) { return false; }
+    }
+    var i = 0;
+    while (i < x.Inputs.Count) {
+        let p = x.Inputs[i];
+        let q = y.Inputs[i];
+        if (p.Mode != q.Mode || !DeclSameType(mut w, p.Type, left, q.Type, right)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Diagnose a method against the whole implementation list, including later
+// contracts. If it satisfies one of two incompatible signatures, the error
+// belongs to their combination. This never proves the rejected obligation.
+bool DeclMatchesAnother(mut World w, DeclMethod implementation, int rejected) {
+    let owner = w.Types.Get(implementation.Receiver).Def;
+    let name = w.Name(implementation.Def);
+    let bounds = w.Get(owner).Implements;
+    foreach (let bound in bounds) {
+        let contract = w.Types.Get(bound).Def;
+        if (contract < 0 || contract == rejected) { continue; }
+        let method = w.Member(contract, name);
+        if (method >= 0 && !DeclGenericContract(w, w.Get(method)) && DeclComplete(w.Get(method)) &&
+            DeclMatch(mut w, DeclMethod(method, bound), implementation)) { return true; }
+    }
+    return false;
+}
+
+bool DeclImplements(mut World w, Ty actual, Ty bound, Site at, bool diagnose) {
+    let owner = w.Types.Get(actual).Def;
+    let contract = w.Types.Get(bound).Def;
+    let methods = w.Get(contract).Members;
+    var valid = true;
+    // A conflict may already occupy this site. Keep missing methods visible
+    // even when a different member of the same interface is in conflict.
+    var siteUsed = diagnose && w.Seen.Contains(IssueKey(at, "E1502"));
+    foreach (let method in methods) {
+        // An unsupported requirement blocks the proof, without making every
+        // implementation responsible for the interface declaration error.
+        if (DeclGenericContract(w, w.Get(method))) { valid = false; continue; }
+        let found = w.Member(owner, w.Name(method));
+        let related = w.Location(method);
+        if (found < 0) {
+            valid = false;
+            if (diagnose) {
+                // Issues are unique by (site, code). Preserve the remaining
+                // missing members at their individual contract declarations.
+                if (siteUsed) { w.Error(related, "E1502", "missing_method", at); }
+                else { w.Error(at, "E1502", "missing_method", related); }
+            }
+            siteUsed = true;
+        } else if (w.Kind(found) == "method" &&
+                   (!DeclComplete(w.Get(method)) || !DeclComplete(w.Get(found)))) {
+            // An unknown parameter or throws type is already diagnosed.
+            // Block the proof without inventing a signature mismatch.
+            valid = false;
+        } else if (!w.Index.SymbolAt(found).Public ||
+                   !DeclMatch(mut w, DeclMethod(method, bound), DeclMethod(found, actual))) {
+            valid = false;
+            let site = w.Location(found);
+            if (diagnose && (!w.Index.SymbolAt(found).Public ||
+                !DeclMatchesAnother(mut w, DeclMethod(found, actual), contract))) {
+                w.Error(site, "E1502", "method_contract", related);
+            }
+        }
+    }
+    return valid;
+}
+
+bool DeclExplicit(mut World w, Ty actual, Ty bound) {
+    let required = w.Types.Get(bound);
+    let info = w.Types.Get(actual);
+    let d = w.Get(info.Def);
+    if (w.Kind(info.Def) == "type_parameter") {
+        var found = false;
+        foreach (let req in w.Get(d.Owner).Bounds) {
+            if (req.Param == info.Def && w.Types.Get(req.Bound).Def == required.Def) {
+                if (found || req.Bound != bound) { return false; }
+                found = true;
+            }
+        }
+        return found;
+    }
+    if (w.Kind(info.Def) != "type" || info.Args.Count != d.Params.Count) { return false; }
+    var matched = false;
+    foreach (let candidate in d.Implements) {
+        if (w.Types.Get(candidate).Def == required.Def) {
+            if (matched || w.Types.Sub(candidate, d.Params, info.Args) != bound) { return false; }
+            // A method invalid for the open definition cannot become a
+            // valid implementation just because one substitution matches.
+            if (!DeclImplements(mut w, d.Type, candidate, Absent(), false)) { return false; }
+            matched = true;
+        }
+    }
+    return matched;
+}
+
+key type DeclProof { Ty Actual; Ty Bound; }
+
+bool DeclEnqueue(mut World w, TypeInfo instance, mut ListBuilder<DeclProof> work) {
+    let d = w.Get(instance.Def);
+    if (instance.Args.Count != d.Params.Count) { return false; }
+    var i = 0;
+    foreach (let arg in instance.Args) {
+        if (!Storable(w, arg)) { return false; }
+        foreach (let req in d.Bounds) {
+            if (req.Param == d.Params[i]) {
+                let bound = w.Types.Sub(req.Bound, d.Params, instance.Args);
+                if (!Known(bound)) { return false; }
+                work.Add(DeclProof(arg, bound));
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool Satisfies(mut World w, Ty actual, Ty bound) {
+    var work = ListBuilder<DeclProof>();
+    var checked = SetBuilder<DeclProof>();
+    work.Add(DeclProof(actual, bound));
+    while (work.Count > 0) {
+        let proof = work.RemoveLast();
+        if (!checked.Add(proof)) { continue; }
+        let required = w.Types.Get(proof.Bound);
+        if (required.Def < 0) {
+            if (required.Name != "Key" && required.Name != "Equatable") { return false; }
+            if (!DeclCapability(mut w, proof.Actual, required.Name == "Key")) { return false; }
+        } else {
+            if (w.Kind(required.Def) != "interface" ||
+                !DeclExplicit(mut w, proof.Actual, proof.Bound)) { return false; }
+            // Recursive constraints can close only on a pair whose explicit
+            // implementation or enclosing parameter bound was checked.
+            let info = w.Types.Get(proof.Actual);
+            if (!DeclEnqueue(mut w, required, mut work) ||
+                !DeclEnqueue(mut w, info, mut work)) { return false; }
+        }
+    }
+    return true;
+}
+
+// Group by parameter and method, retaining every source in Decl.Bounds.
+// The same definition with two argument lists is illegal even for markers.
+bool DeclCombine(mut World w, int subject, Ty bound, Site at,
+                 mut DictionaryBuilder<MemberKey, DeclMethod> methods,
+                 mut DictionaryBuilder<DeclBoundKey, Site> seen) {
+    let info = w.Types.Get(bound);
+    var identity = info.Def;
+    if (info.Def < 0 && info.Name == "Equatable") { identity = -2; }
+    let key = DeclBoundKey(subject, identity);
+    if (let previous = seen.TryGet(key)) {
+        w.Error(at, "E1502", "duplicate_interface", previous);
+        return false;
+    }
+    seen.Add(key, at);
+    let members = w.Get(info.Def).Members;
+    foreach (let method in members) {
+        if (DeclGenericContract(w, w.Get(method))) { continue; }
+        let name = MemberKey(subject, w.Name(method));
+        let current = DeclMethod(method, bound);
+        if (let prior = methods.TryGet(name)) {
+            if (!DeclComplete(w.Get(method))) { continue; }
+            if (!DeclComplete(w.Get(prior.Def))) {
+                // A damaged first signature cannot hide a later conflict.
+                methods.Upsert(name, current);
+            } else if (!DeclMatch(mut w, prior, current)) {
+                let source = w.Location(prior.Def);
+                w.Error(at, "E1502", "conflicting_contracts", source);
+            }
+        } else { methods.Add(name, current); }
+    }
+    return true;
+}
+
+void DeclContracts(mut World w, int def, Decl d) {
+    if (d.Bounds.Count == 0 && d.Implements.Count == 0) { return; }
+    var methods = DictionaryBuilder<MemberKey, DeclMethod>();
+    var seen = DictionaryBuilder<DeclBoundKey, Site>();
+    foreach (let req in d.Bounds) {
+        DeclCombine(mut w, req.Param, req.Bound, req.At, mut methods, mut seen);
+    }
+    if (d.Implements.Count == 0) { return; }
+    let file = w.Location(def).File;
+    let tree = w.Project.Files[file].Tree;
+    foreach (let edge in d.Node.Children) {
+        if (edge.Role != "implements") { continue; }
+        let node = Child(tree, edge.Child);
+        let at = At(file, node);
+        let bound = DeclRead(mut w, file, node, true);
+        if (!Known(bound)) { continue; }
+        if (w.Types.Get(bound).Def < 0) {
+            w.Error(at, "E1502", "builtin_implementation", Absent());
+            continue;
+        }
+        if (DeclCombine(mut w, def, bound, at, mut methods, mut seen)) {
+            DeclImplements(mut w, d.Type, bound, at, true);
+        }
+    }
+}

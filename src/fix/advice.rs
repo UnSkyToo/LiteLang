@@ -29,6 +29,21 @@ pub(super) fn classify(d: &mut Diagnostic) {
         add(suggested, title, effect);
     }
     match d.code {
+        "E1002" => add(
+            context,
+            "核对全部实参和所需的类型实例",
+            "显式指定类型或修改数据会影响转换、可表示范围和后续写入",
+        ),
+        "E1501" | "E1502" | "E1503" => add(
+            context,
+            "核对约束来源、接口实参及每个实现",
+            "变更契约会影响所有实现、调用权限、实际分派及错误出口",
+        ),
+        "E1701" | "E1702" | "E1703" => add(
+            context,
+            "核对回调签名、捕获项和借用期限",
+            "扩大捕获或改为可写会影响别名、外部状态及失败后的可见结果",
+        ),
         "E0201" | "E0202" if d.suggestions.is_empty() => add(
             suggested,
             "核对写入对象和权限",
@@ -93,6 +108,11 @@ fn permissions_and_data_choices_never_grant_write_access() {
         ("E0801", "requires_context"),
         ("E1101", "requires_context"),
         ("E1202", "requires_context"),
+        ("E1002", "requires_context"),
+        ("E1502", "requires_context"),
+        ("E1701", "requires_context"),
+        ("E1702", "requires_context"),
+        ("E1703", "requires_context"),
     ] {
         let mut d = Diagnostic::new(code, Default::default(), "");
         classify(&mut d);

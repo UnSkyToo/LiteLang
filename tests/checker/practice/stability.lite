@@ -1,0 +1,14 @@
+// Compiled in semantics.resolve to exercise the real private Order and
+// Ordered functions. Only Row distinguishes equal keys.
+pub int CheckOrder() {
+    var empty = ListBuilder<Order>();
+    if (Ordered(move empty).Count != 0) { return 1; }
+    var items = ListBuilder<Order>();
+    var i = 0;
+    foreach (let start in [2, 1, 2, 3, 1, 1, 3, 2, 1]) {
+        items.Add(Order("module", "file", start, 42, "label", "name", i));
+        i += 1;
+    }
+    foreach (let row in Ordered(move items)) { print($"{row.Row}"); }
+    return 0;
+}

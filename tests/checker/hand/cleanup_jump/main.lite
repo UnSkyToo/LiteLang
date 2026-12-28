@@ -1,0 +1,12 @@
+int Main() {
+    var total = 0;
+    foreach (let n in [20, 22, 7]) {
+        var b = ListBuilder<int>();
+        b.Add(n);
+        total += b[0];
+        print($"{total}");
+        if (n == 20) { continue; }
+        break;
+    }
+    return total;
+}

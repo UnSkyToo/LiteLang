@@ -1,0 +1,6 @@
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(41);
+    foreach (let n in b) { b.Add(n); }
+    return 42;
+}

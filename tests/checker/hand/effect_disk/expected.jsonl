@@ -1,0 +1,4 @@
+{"event":"CallEdge","file":"main.lite","start":377,"end":390,"declaration":{"file":"main.lite","start":150,"end":154,"kind":"method"}}
+{"event":"Instance","declaration":{"file":"main.lite","start":314,"end":318,"kind":"function"},"type_arguments":["Disk"]}
+{"event":"Effects","declaration":{"file":"main.lite","start":530,"end":534,"kind":"function"},"effects":["fs.read"],"requires_gc":false}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

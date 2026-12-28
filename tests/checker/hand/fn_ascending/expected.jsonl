@@ -1,0 +1,3 @@
+{"event":"Capture","file":"main.lite","start":223,"end":233,"declaration":{"file":"main.lite","start":177,"end":187,"kind":"local"},"mode":"read"}
+{"event":"Call","file":"main.lite","start":70,"end":82,"result_type":"bool","valid":true}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

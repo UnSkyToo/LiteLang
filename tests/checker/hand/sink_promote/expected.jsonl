@@ -1,0 +1,3 @@
+{"event":"Conversion","file":"main.lite","start":217,"end":221,"role":"argument","from":"byte","to":"int","kind":"numeric_widening"}
+{"event":"CallEdge","file":"main.lite","start":208,"end":222,"declaration":{"file":"main.lite","start":114,"end":120,"kind":"method"}}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

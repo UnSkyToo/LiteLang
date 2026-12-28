@@ -72,17 +72,67 @@ fn type_parameters(params: &[Name], borrowed: &[Name]) -> Value {
     )
 }
 
-fn names(items: &[Name]) -> Vec<String> {
-    items.iter().map(|n| display_name(&n.text)).collect()
+fn interface_names(items: &[InterfaceRef]) -> Vec<String> {
+    items
+        .iter()
+        .map(|bound| {
+            let mut name = display_name(&bound.name.text);
+            if !bound.args.is_empty() {
+                name.push('<');
+                for (i, arg) in bound.args.iter().enumerate() {
+                    if i > 0 {
+                        name.push_str(", ");
+                    }
+                    write!(name, "{}", arg.ty).unwrap();
+                }
+                name.push('>');
+            }
+            name
+        })
+        .collect()
 }
 
 fn constraints(clauses: &[Constraint]) -> Value {
     Value::Array(
         clauses
             .iter()
-            .map(|c| json!({"parameter": c.parameter.text, "bounds": names(&c.bounds)}))
+            .map(|c| json!({"parameter": c.parameter.text, "bounds": interface_names(&c.bounds)}))
             .collect(),
     )
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Read => "read",
+        Mode::Mut => "mut",
+        Mode::Move => "move",
+    }
+}
+
+// Keep the display spelling in the v1 type fields. Clients need not parse
+// that spelling to tell an environment loan from a writable argument.
+fn describe_function_type(item: &mut Value, field: &str, ty: &Ty) {
+    let Ty::Function(signature) = ty else { return };
+    let mode = match signature.mode {
+        FnMode::Plain => "fn",
+        FnMode::Borrow => "borrow fn",
+        FnMode::BorrowMut => "borrow mut fn",
+    };
+    let params = signature
+        .params
+        .iter()
+        .map(|(mode, ty)| {
+            let mut param = json!({"mode": mode_name(*mode), "type":ty.to_string()});
+            describe_function_type(&mut param, "function_type", ty);
+            param
+        })
+        .collect::<Vec<_>>();
+    let mut result = json!({
+        "mode": mode, "params": params, "return_type": signature.ret.to_string(),
+        "throws":signature.throws.as_ref().map(ToString::to_string)
+    });
+    describe_function_type(&mut result, "return_function_type", &signature.ret);
+    item[field] = result;
 }
 
 struct Api<'a> {
@@ -160,6 +210,7 @@ impl Api<'_> {
                 .flat_map(|&id| match &self.files {
                     Files::Single(..) => &p.imports,
                     Files::Project(sources) => &sources.files[id].imports,
+                    Files::Snapshot(s) => &s.files[id].tree.imports,
                 })
                 .map(|import| {
                     let mut item =
@@ -195,12 +246,9 @@ impl Api<'_> {
             .params
             .iter()
             .map(|p| {
-                let mode = match p.mode {
-                    Mode::Read => "read",
-                    Mode::Mut => "mut",
-                    Mode::Move => "move",
-                };
-                json!({"name":p.name.text, "mode":mode, "type":p.ty.ty.to_string()})
+                let mut item = json!({"name":p.name.text, "mode":mode_name(p.mode), "type":p.ty.ty.to_string()});
+                describe_function_type(&mut item, "function_type", &p.ty.ty);
+                item
             })
             .collect::<Vec<_>>();
         let conditional = self
@@ -222,6 +270,7 @@ impl Api<'_> {
         if owner.is_some() {
             result["receiver"] = json!(if function.mutable { "mut" } else { "read" });
         }
+        describe_function_type(&mut result, "return_function_type", &function.ret.ty);
         result
     }
 
@@ -239,6 +288,8 @@ impl Api<'_> {
             .collect::<Vec<_>>();
         json!({
             "name": short(&i.name), "module": self.module, "public": i.public,
+            "type_parameters": type_parameters(&i.type_params, &[]),
+            "constraints": constraints(&i.constraints),
             "definition": self.files.location(i.name.span), "methods": methods,
         })
     }
@@ -262,7 +313,7 @@ impl Api<'_> {
         let mut result = json!({
             "name": short(&t.name), "module": self.module, "public": t.public,
             "type_parameters": type_parameters(&t.type_params, &[]),
-            "constraints": constraints(&t.constraints), "implements": names(&t.implements),
+            "constraints": constraints(&t.constraints), "implements": interface_names(&t.implements),
             "unique": t.unique, "constructible": t.public && t.constructor.is_some(),
             "definition": self.files.location(t.name.span),
             "mutable": t.mutable, "fields": fields, "methods": methods,

@@ -1,0 +1,2 @@
+List<T> Empty<T>() { return []; }
+int Main() { let xs: List<int> = Empty(); return xs.Count; }

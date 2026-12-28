@@ -1,0 +1,2 @@
+mutable type Node { mut Shared<Node>? Next; }
+int Main() { let bad: Option<Shared<Node>> = None; return 0; }

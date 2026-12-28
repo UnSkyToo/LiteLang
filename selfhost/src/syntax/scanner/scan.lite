@@ -95,7 +95,7 @@ bool SymbolPair(byte first, byte second) {
     }
     return (first == b'?' && (second == b'.' || second == b'?')) ||
            (first == b'.' && second == b'.') ||
-           (first == b'=' && second == b'>') ||
+           ((first == b'=' || first == b'-') && second == b'>') ||
            (first == b'&' && second == b'&') ||
            (first == b'|' && second == b'|');
 }

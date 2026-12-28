@@ -1,0 +1,215 @@
+import std.io;
+
+bool ReportSite(World w, Site at) {
+    if (!w.Project.Files.IsValidIndex(at.File) || at.Start < 0 || at.End < at.Start) { return false; }
+    let file = w.Project.Files[at.File];
+    if (let bad = file.Invalid) { return at.End <= bad.InputLength; }
+    return at.End <= file.Text.ByteLength && file.Text.IsBoundary(at.Start) && file.Text.IsBoundary(at.End);
+}
+
+bool ReportInBody(World w, int row, Site at) {
+    if (row < 0 || row >= w.Bodies.Count || !ReportSite(w, at)) { return false; }
+    let span = w.Bodies[row].At;
+    return span.File == at.File && span.Start <= at.Start && span.End >= at.End;
+}
+
+bool ReportValidRef(World w, int def, List<int> contracts) {
+    if (def < -1 || def >= w.Decls.Count) { return false; }
+    foreach (let id in contracts) {
+        if (id < 0 || id >= w.Decls.Count) { return false; }
+    }
+    return true;
+}
+
+// Internal row references are not wire identities. Reject an inconsistent
+// snapshot before starting a stream, including in summary-only mode.
+bool ReportValid(World w) {
+    if (w.Decls.Count != w.Index.SymbolCount() || w.Types.Owner != w.Owner) { return false; }
+    foreach (let issue in w.Errors) {
+        if (!ReportSite(w, issue.At) || (issue.Related.File >= 0 && !ReportSite(w, issue.Related))) { return false; }
+    }
+    foreach (let body in w.Bodies) {
+        if (!ReportSite(w, body.At) || body.Def >= w.Decls.Count) { return false; }
+        if (body.Def < 0 && !ReportInBody(w, body.Parent, body.At)) { return false; }
+    }
+    foreach (let row in w.Expressions) {
+        if (row.Key != row.Value.At || !ReportInBody(w, row.Value.Body, row.Key)) { return false; }
+    }
+    foreach (let row in w.Bindings) {
+        if (!ReportValidRef(w, row.Value.Def, row.Value.Contracts)) { return false; }
+    }
+    foreach (let row in w.Calls) {
+        if (row.Key != row.Value.At || !ReportInBody(w, row.Value.Body, row.Key) ||
+            !ReportValidRef(w, row.Value.Def, row.Value.Contracts)) { return false; }
+    }
+    foreach (let item in w.Captures) {
+        if (!ReportInBody(w, item.Body, item.At) || item.Def >= w.Decls.Count) { return false; }
+    }
+    foreach (let item in w.Accesses) {
+        if (!ReportInBody(w, item.Body, item.At) || item.Def >= w.Decls.Count ||
+            (item.Related.File >= 0 && !ReportSite(w, item.Related))) { return false; }
+    }
+    foreach (let item in w.Cleanups) {
+        if (!ReportInBody(w, item.Body, item.At) || !ReportSite(w, item.Origin)) { return false; }
+    }
+    foreach (let item in w.Instances) {
+        if (item.Body < 0 || item.Body >= w.Bodies.Count || item.Target == "") { return false; }
+    }
+    foreach (let edge in w.Edges) {
+        if (edge.Caller < 0 || edge.Caller >= w.Instances.Count || edge.Callee >= w.Instances.Count ||
+            !ReportSite(w, edge.At)) { return false; }
+        if (edge.Callee >= 0 && w.Instances[edge.Caller].Target != w.Instances[edge.Callee].Target) { return false; }
+    }
+    if (w.Effects.Count != w.Instances.Count) { return false; }
+    var index = 0;
+    foreach (let effect in w.Effects) {
+        if (effect.Instance != index) { return false; }
+        foreach (let at in effect.Path) { if (!ReportSite(w, at)) { return false; } }
+        index += 1;
+    }
+    return true;
+}
+
+type ReportAnalysis { int Conversions; bool Failed; }
+
+ReportAnalysis ReportAnalyze(World w, List<ReportKey> issues, mut ListBuilder<string> states) {
+    var failed = w.Truncated || w.Errors.Count > 0;
+    foreach (let body in w.Bodies) {
+        var status = "known";
+        if (ReportHasError(w, issues, body.At)) { status = "error"; }
+        else if (!Known(body.Result)) { status = "blocked"; failed = true; }
+        states.Add(status);
+    }
+    var conversions = 0;
+    foreach (let row in w.Expressions) {
+        let item = row.Value;
+        if (ReportHasConversion(w, item)) { conversions += 1; }
+        if (item.Status != "known") {
+            failed = true;
+            let previous = states[item.Body];
+            if (w.Truncated && item.Conversion == "no_implicit_conversion") {
+                states.Set(item.Body, "error");
+                continue;
+            }
+            // A rejected dependency can invalidate a use in this body
+            // without introducing another local root diagnostic.
+            if (previous == "known" || previous == "unchecked") {
+                var status = "blocked";
+                if (item.Status == "unchecked") { status = "unchecked"; }
+                states.Set(item.Body, status);
+            }
+        }
+    }
+    foreach (let row in w.Calls) {
+        if (!row.Value.Valid) {
+            failed = true;
+            if (states[row.Value.Body] != "error") { states.Set(row.Value.Body, "blocked"); }
+        }
+    }
+    foreach (let edge in w.Edges) { if (edge.Callee < 0) { failed = true; } }
+    foreach (let effect in w.Effects) { if (effect.Unknown) { failed = true; } }
+    return ReportAnalysis(conversions, failed);
+}
+
+int ReportSummary(World w, ReportAnalysis analysis, ReportBindingCounts bindings, int bodies, int errors)
+    throws io.OutputError
+{
+    var status = "ok";
+    if (analysis.Failed || bindings.Blocked > 0) { status = "error"; }
+    let types = w.Types.Count();
+    let args = w.Types.ArgsCount();
+    let hits = w.Types.Hits();
+    let cleanups = ReportCleanupCount(w);
+    io.Write("{\"event\":\"Summary\",\"version\":1,\"phase\":\"check\",\"targets\":")?;
+    ReportStrings(ReportTargets(w))?;
+    io.Write($",\"status\":\"{status}\",\"files\":{w.Project.Files.Count},\"counts\":{{")?;
+    io.Write($"\"Declaration\":{w.Decls.Count},\"Body\":{bodies}")?;
+    let expressions = ReportExpressionCount(w);
+    io.Write($",\"Expression\":{expressions},\"Conversion\":{analysis.Conversions}")?;
+    io.Write($",\"Binding\":{bindings.Total},\"Call\":{w.Calls.Count},\"Capture\":{w.Captures.Count}")?;
+    io.Write($",\"Access\":{w.Accesses.Count},\"Cleanup\":{cleanups},\"Instance\":{w.Instances.Count}")?;
+    io.Write($",\"CallEdge\":{w.Edges.Count},\"Effects\":{w.Effects.Count},\"Diagnostic\":{errors}}}")?;
+    io.Write($",\"errors\":{errors},\"blocked\":{bindings.Blocked},\"truncated\":{w.Truncated}")?;
+    io.WriteLine($",\"stats\":{{\"types\":{types},\"type_args\":{args},\"hits\":{hits},\"blocks\":{w.Blocks}}}}}")?;
+    io.FlushStdout()?;
+    if (status == "error") { return 1; }
+    return 0;
+}
+
+int Report(World w, bool countOnly) throws io.OutputError {
+    if (!ReportValid(w)) {
+        io.WriteErrorLine("checker: inconsistent semantic snapshot")?;
+        return 2;
+    }
+    let diagnostics = ReportAnalyzeIssues(w);
+    let issues = ReportIssues(w, diagnostics.Details);
+    var states = ListBuilder<string>();
+    var common = issues;
+    if (issues.Count > 0) {
+        var source = ListBuilder<ReportKey>();
+        foreach (let issue in issues) {
+            // The target's no-GC policy rejects an otherwise well-typed
+            // dependency. Keep that diagnostic and its Effects path while
+            // preserving the independently checked body.
+            if (issue.Code != "E0501" && !diagnostics.Targets.ContainsKey(issue.Row)) { source.Add(issue); }
+        }
+        common = List<ReportKey>.From(move source);
+    }
+    let analysis = ReportAnalyze(w, common, mut states);
+    if (!countOnly) { ReportDeclarations(w)?; }
+    let bodies = ReportBodyRows(w, states, issues, diagnostics.Targets, countOnly)?;
+    if (!countOnly) { ReportExpressions(w)?; }
+    let bindings = ReportBindings(w, countOnly)?;
+    if (!countOnly) {
+        ReportCalls(w)?;
+        ReportFlow(w)?;
+        ReportGraph(w)?;
+        ReportDiagnostics(w, issues, diagnostics)?;
+    }
+    return ReportSummary(w, analysis, bindings, bodies, diagnostics.Details.Count)?;
+}
+
+void ReportBodyRow(World w, Body body, string status, string target) throws io.OutputError {
+    ReportBegin(w, "Body", body.At, target)?;
+    io.Write(",\"declaration\":")?;
+    ReportBodyDef(w, body)?;
+    io.WriteLine($",\"status\":\"{status}\"}}")?;
+}
+
+int ReportBodyRows(World w, ListBuilder<string> states, List<ReportKey> issues,
+                   Dictionary<int, string> targets, bool countOnly) throws io.OutputError {
+    let count = InstBodyCount(w);
+    if (targets.Count == 0) {
+        if (!countOnly) { ReportBodies(w, states)?; }
+        return count;
+    }
+    var total = 0;
+    var i = 0;
+    var failures = SetBuilder<string>();
+    while (i < count) {
+        let body = w.Bodies[i];
+        let file = w.Project.Files[body.At.File];
+        let status = states[i];
+        i += 1;
+        failures.Clear();
+        var j = ReportLowerBound(w, issues, body.At);
+        while (j < issues.Count && issues[j].File == file.Path && issues[j].Start < body.At.End) {
+            if (issues[j].Code != "E0501") {
+                if (let target = targets.TryGet(issues[j].Row)) { failures.Add(target); }
+            }
+            j += 1;
+        }
+        if (failures.Count == 0 || status == "error") {
+            if (!countOnly) { ReportBodyRow(w, body, status, "")?; }
+            total += 1;
+        } else {
+            foreach (let target in file.Targets) {
+                var state = status;
+                if (failures.Contains(target)) { state = "error"; }
+                if (!countOnly) { ReportBodyRow(w, body, state, target)?; }
+                total += 1;
+            }
+        }
+    }
+    return total;
+}

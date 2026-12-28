@@ -1,0 +1,8 @@
+{"event":"CallEdge","file":"main.lite","start":220,"end":232,"declaration":{"file":"main.lite","start":63,"end":66,"kind":"method"}}
+{"event":"Instance","declaration":{"file":"main.lite","start":175,"end":179,"kind":"method"},"receiver_type":"Store<int>","type_arguments":["High"]}
+{"event":"Call","file":"main.lite","start":365,"end":383,"declaration":{"file":"main.lite","start":175,"end":179,"kind":"method"},"receiver_type":"Store<int>","receiver_mode":"read","result_type":"int","valid":true,"type_arguments":["High"]}
+{"event":"CallEdge","file":"main.lite","start":220,"end":232,"declaration":{"file":"main.lite","start":117,"end":120,"kind":"method"}}
+{"event":"Instance","declaration":{"file":"main.lite","start":175,"end":179,"kind":"method"},"receiver_type":"Store<int>","type_arguments":["Low"]}
+{"event":"Call","file":"main.lite","start":345,"end":362,"declaration":{"file":"main.lite","start":175,"end":179,"kind":"method"},"receiver_type":"Store<int>","receiver_mode":"read","result_type":"int","valid":true,"type_arguments":["Low"]}
+{"event":"Call","file":"main.lite","start":290,"end":312,"declaration":{"file":"main.lite","start":175,"end":179,"kind":"method"},"receiver_type":"Store<int>","receiver_mode":"read","result_type":"int","valid":true,"type_arguments":["Low"]}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}

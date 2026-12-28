@@ -1,0 +1,5 @@
+{"event":"Call","file":"main.lite","start":251,"end":263,"declaration":{"file":"main.lite","start":97,"end":103,"kind":"function"},"result_type":"fn(int) -> int","valid":true}
+{"event":"Expression","file":"main.lite","start":295,"end":305,"type":"fn(int) -> int"}
+{"event":"CallEdge","file":"main.lite","start":217,"end":221,"declaration":{"file":"main.lite","start":45,"end":48,"kind":"function"}}
+{"event":"CallEdge","file":"main.lite","start":217,"end":221,"declaration":{"file":"main.lite","start":2,"end":10,"kind":"function"}}
+{"event":"Summary","version":1,"phase":"check","status":"ok","errors":0,"blocked":0,"truncated":false}
