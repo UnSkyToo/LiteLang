@@ -84,10 +84,23 @@ fn a06_character_errors_retain_original_utf8_spans() {
 
 #[test]
 fn a06_no_implicit_narrowing_character_coercion_or_writable_promotion() {
+    // A reserved helper name would make every negative below fail before
+    // checking the actual expression, including the writable byte argument.
+    let program = |stmt: &str| {
+        format!(
+            "void Use(byte b) {{}} void Put(mut int n) {{}} void F(bool flag) {{ {stmt} }} int Main() {{ return 0; }}"
+        )
+    };
+    Case::new("main", &program("var n = 65; Put(mut n);")).check(true, 0);
+    let source = program("var b = b'A'; Put(mut b);");
+    let d = Case::new("main", &source).error("E0104");
+    assert_eq!(d["expected_type"], "int");
+    assert_eq!(d["actual_type"], "byte");
+    assert_eq!(span(&source, "main.lite", &d["primary"]), "b");
+    assert_eq!(d["primary"]["start"], source.rfind("b);").unwrap());
     for stmt in [
         "var b = b'A'; b = 65;",
         "var b = b'A'; b += 1;",
-        "var b = b'A'; Set(mut b);",
         "Use(1);",
         "let x = 'A' == b'A';",
         "let x = 'A' == 65;",
@@ -97,9 +110,7 @@ fn a06_no_implicit_narrowing_character_coercion_or_writable_promotion() {
         "Use({ if (flag) { yield b'A'; } yield 1; });",
         "Use({ if (flag) { yield 1; } yield b'A'; });",
     ] {
-        semantic_error(&format!(
-            "void Use(byte b) {{}} void Set(mut int n) {{}} void F(bool flag) {{ {stmt} }} int Main() {{ return 0; }}"
-        ));
+        semantic_error(&program(stmt));
     }
     Case::new("main","void Use(byte b) {} void F(bool flag) { Use({ if (flag) { yield b'A'; } yield b'B'; }); } int Main() { F(false); return 0; }").check(true,0);
 }

@@ -1,16 +1,28 @@
+mod changes;
+mod cli;
 mod fix;
+mod impact;
 mod native;
+mod rename;
 
 use lite::{ProjectError, report};
 use serde_json::json;
 use std::{env, path::Path, process::ExitCode};
 
 const USAGE: &str = "lite check FILE.lite [--no-gc] [--json]
-lite api   FILE.lite|std.io|std.ascii [--no-gc] [--json]
+lite api   FILE.lite|std.io|std.ascii|std.identity|std.env|std.fs|std.path [--no-gc] [--json]
 lite build FILE.lite [--no-gc] [--json] [--test-runtime]
 lite fix   FILE.lite [--no-gc] [--json] [--apply]
 
---apply         仅用于 fix，复查后写入可靠的自动修复。默认只预览
+也可用 --project lite.toml (--target NAME | --all-targets) 替代文件入口。build 只选单个目标。
+查询命令 definition references symbols deps implementations resolve context impact rename
+定位使用 --symbol QUALIFIED 或 --file PATH --offset BYTE
+symbols         按 --name NAME 筛选
+context         --intent inspect|change-signature|rename|extend  --level summary|direct|expanded
+impact          可用 --patch FILE.json 只读对比候选 ChangeSet
+rename          --to NAME 预览，应用需要完整目标覆盖
+分页            --max-bytes N  --cursor TOKEN
+--apply         复查后写入。rename 还需 --plan-id ID，公开函数另需 --allow-public
 --no-gc         拒绝从 Main 或库的公开入口可达的追踪式 GC 依赖
 --json          写出版本 1 的 JSON 结果，api 默认启用
 --test-runtime  仅用于验收，强制回收并向 stderr 报告分配与存活计数";
@@ -42,7 +54,7 @@ fn main() -> ExitCode {
                     json!({
                         "version":1, "ok": false, "diagnostics":[{
                             "code":"E9001", "severity":"error", "message":message,
-                            "primary": null, "related":[], "suggestions":[]
+                            "primary": lite::workspace::Snapshot::manifest_location(&message), "related":[], "suggestions":[]
                         }]
                     })
                 );
@@ -67,7 +79,13 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
             println!("lite {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
-        "check" | "api" | "build" | "fix" => (),
+        "check" | "api" | "build" | "fix" => {
+            if rest.iter().any(|s| s == "--project") {
+                return cli::run(command, rest, json);
+            }
+        }
+        "definition" | "references" | "symbols" | "deps" | "implementations" | "resolve"
+        | "context" | "impact" | "rename" => return cli::run(command, rest, json),
         _ => return Err(USAGE.into()),
     }
     let mut file = None;

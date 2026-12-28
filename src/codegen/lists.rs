@@ -90,6 +90,30 @@ impl Emitter<'_, '_> {
         self.own(dst);
         let value = self.list_element_slot(element(&dst.ty)?, None);
         for item in items {
+            if let ExprKind::Spread(source) = &item.kind {
+                self.for_each_element(source, |e, borrowed| {
+                    // Add consumes one reference. Transfer a new reference,
+                    // never the original owner's. Byte promotion needs a
+                    // wider slot, while a matching layout can be read in situ.
+                    let addr = if borrowed.ty == value.ty {
+                        e.adjust(&borrowed, "retain");
+                        &borrowed.addr
+                    } else if borrowed.ty == Ty::Byte && value.ty == Ty::Int {
+                        e.move_to(&value, &borrowed);
+                        &value.addr
+                    } else {
+                        return Err(format!(
+                            "invalid list spread of {} into {}",
+                            borrowed.ty, dst.ty
+                        ));
+                    };
+                    e.line(format!(
+                        "call void @lite_list_add(ptr {handle}, ptr {addr})"
+                    ));
+                    Ok(true)
+                })?;
+                continue;
+            }
             self.transfer(&value, item)?;
             self.line(format!(
                 "call void @lite_list_add(ptr {handle}, ptr {})",

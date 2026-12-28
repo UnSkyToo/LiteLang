@@ -1,0 +1,41 @@
+import std.io;
+import semantics.source;
+import semantics.resolve;
+
+int Failure(string message) {
+    return match (io.WriteErrorLine($"resolver: {message}")) {
+        Ok => 2,
+        Err(_) => 2
+    };
+}
+
+int Main(List<string> args) {
+    var countOnly = false;
+    var options = true;
+    var value = false;
+    var inputs = ListBuilder<string>();
+    foreach (let arg in args) {
+        if (options && !value && arg == "--count-only") {
+            if (countOnly) { return Failure("duplicate --count-only"); }
+            countOnly = true;
+        } else {
+            inputs.Add(arg);
+            if (options && !value && arg == "--") { options = false; }
+            value = !value && (arg == "--project" || arg == "--target");
+        }
+    }
+    let command = List<string>.From(move inputs);
+    return match (source.Load(command)) {
+        Ok(project) => match (resolve.Run(project, countOnly)) {
+            Ok(status) => status,
+            Err(error) => match (error) {
+                io.OutputError.Stdout(code) => Failure($"stdout {code}"),
+                io.OutputError.Stderr(_) => 2
+            }
+        },
+        Err(error) => match (error) {
+            source.SourceError.Failure(message) => Failure(message),
+            source.SourceError.InvalidUtf8(at) => Failure($"invalid UTF-8 [{at.Start},{at.End})")
+        }
+    };
+}

@@ -1,0 +1,137 @@
+// All strategies see exactly the same reachable Name nodes, including the
+// parser's existing Data strings. No parser output is fed back into the tool.
+import std.fs;
+import std.path;
+import syntax.ast;
+import syntax.parse;
+import semantics.names;
+
+bool Collect(ast.Tree tree, ast.NodeId id, mut ListBuilder<string> words) {
+    if (let node = tree.Get(id)) {
+        if (node.Kind == "Name") { words.Add(node.Data); }
+        foreach (let edge in node.Children) {
+            if (!Collect(tree, edge.Child, mut words)) { return false; }
+        }
+        return true;
+    }
+    return false;
+}
+
+string? Read(string file) {
+    return match (path.Parse(file)) {
+        Err(_) => None,
+        Ok(input) => match (fs.ReadUtf8(input, 16777216)) {
+            Err(_) => None,
+            Ok(text) => Some(text)
+        }
+    };
+}
+
+type Result {
+    int Spellings;
+    int Checksum;
+}
+
+// Use a separate first-position index for each file in all three modes.
+// Recursion keeps every file's index, occurrence vector and pool alive
+// together until the last file is built. Look up on the way back out.
+Result Strings(List<List<string>> files, int file) {
+    if (file == files.Count) { return Result(0, 0); }
+    let words = files[file];
+    print("build");
+    var keys = ListBuilder<string>();
+    var first = DictionaryBuilder<string, int>();
+    foreach (let word in words) {
+        let text = word.ViewBytes(0, word.ByteLength).ToOwned();
+        first.TryAdd(text, keys.Count);
+        keys.Add(text);
+    }
+    print("end");
+    let rest = Strings(files, file + 1);
+    print("lookup");
+    var sum = rest.Checksum;
+    var i = 0;
+    foreach (let word in words) {
+        let at = first.TryGetView(word.ViewBytes(0, word.ByteLength)) ?? -1;
+        if (at < 0 || at > i || keys[at] != word || keys[i] != word) { return Result(-1, -1); }
+        sum += at;
+        i += 1;
+    }
+    print("end");
+    return Result(rest.Spellings + keys.Count, sum);
+}
+
+Result Interned(List<List<string>> files, int file, mut names.Pool pool, bool sharedPool) {
+    let words = files[file];
+    print("build");
+    let before = pool.Count();
+    var keys = ListBuilder<names.NameId>();
+    var first = DictionaryBuilder<names.NameId, int>();
+    foreach (let word in words) {
+        let id = pool.InternView(word.ViewBytes(0, word.ByteLength));
+        first.TryAdd(id, keys.Count);
+        keys.Add(id);
+    }
+    let added = pool.Count() - before;
+    print("end");
+    var rest = Result(0, 0);
+    if (file + 1 < files.Count) {
+        if (sharedPool) {
+            rest = Interned(files, file + 1, mut pool, true);
+        } else {
+            rest = Fresh(files, file + 1, false);
+        }
+    }
+    print("lookup");
+    var sum = rest.Checksum;
+    var i = 0;
+    foreach (let word in words) {
+        let id = pool.InternView(word.ViewBytes(0, word.ByteLength));
+        let at = first[id];
+        if (at > i || keys[at] != id || keys[i] != id || (pool.Text(id) ?? "") != word) {
+            return Result(-1, -1);
+        }
+        sum += at;
+        i += 1;
+    }
+    print("end");
+    return Result(rest.Spellings + added, sum);
+}
+
+Result Fresh(List<List<string>> files, int file, bool sharedPool) {
+    print("build");
+    var pool = names.Start();
+    print("end");
+    return Interned(files, file, mut pool, sharedPool);
+}
+
+int Main(List<string> args) {
+    if (args.Count < 2) { return 1; }
+    var session = ast.NewSession();
+    var groups = ListBuilder<List<string>>();
+    var count = 0;
+    var bytes = 0;
+    var nodes = 0;
+    foreach (let file in args[1..]) {
+        if (let text = Read(file)) {
+            print("tree");
+            let tree = parse.Parse(text, mut session);
+            print("end");
+            if (tree.Truncated || tree.ErrorCount() != 0) { return 2; }
+            nodes += tree.StoredCount();
+            var words = ListBuilder<string>();
+            if (!Collect(tree, tree.Root, mut words)) { return 3; }
+            count += words.Count;
+            let row = List<string>.From(move words);
+            foreach (let word in row) { bytes += word.ByteLength; }
+            groups.Add(row);
+        } else { return 4; }
+    }
+    let files = List<List<string>>.From(move groups);
+    let mode = args[0];
+    var result = Result(0, 0);
+    if (mode == "strings") { result = Strings(files, 0); }
+    else { result = Fresh(files, 0, mode == "project"); }
+    print($"result {files.Count} {nodes} {count} {bytes} {result.Spellings} {result.Checksum}");
+    return 0;
+}

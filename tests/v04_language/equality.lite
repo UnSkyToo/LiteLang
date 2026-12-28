@@ -1,0 +1,39 @@
+import ids;
+
+type Record<T> { bool Flag; T Value; }
+key type Box<T> where T : Key { T Value; }
+key enum Label { Unknown, Text(string), Number(int) }
+enum State { Idle, Ready }
+
+bool Same<T>(T a, T b) where T : Equatable { return a == b; }
+
+V? Lookup<K, V>(Dictionary<K, V> entries, K name) where K : Key {
+    return entries.TryGet(name);
+}
+
+int Main() {
+    let a = ids.Make(7, 3);
+    let b = ids.Make(8, 3);
+    if (!Same(a, ids.Make(7, 3)) || a == b || a == ids.Make(7, 4)) { return 1; }
+    if (Same(Record<ids.Id>(true, a), Record<ids.Id>(true, b))) { return 2; }
+    let byId = Dictionary { a: 20, b: 22 };
+    if ((Lookup(byId, ids.Make(7, 3)) ?? -1) != 20) { return 3; }
+
+    let left = Box<Label>(Label.Text("A" + "B"));
+    let right = Box<Label>(Label.Text("xAB".SliceBytes(1, 3)));
+    let values = Dictionary { left: 6, Box<Label>(Label.Number(0)): 7 };
+    if (left != right || values[right] != 6) { return 4; }
+    if (values.ContainsKey(Box<Label>(Label.Text("ab")))) { return 5; }
+    if (Label.Unknown == Label.Number(0) || Label.Number(7) == Label.Number(8)) { return 6; }
+    if (Label.Text("é") == Label.Text("é")) { return 7; }
+
+    let missing = Option<Option<int>>.None;
+    let empty = Some(Option<int>.None);
+    let zero = Some(Some(0));
+    if (missing == empty || empty == zero || zero != Some(Some(0))) { return 8; }
+    let states = Dictionary { missing: 1, empty: 2, zero: 3 };
+    if (states[missing] != 1 || states[empty] != 2 || states[zero] != 3) { return 9; }
+    let flags = Set { State.Idle, State.Ready, State.Idle };
+    if (flags.Count != 2 || b'A' != 65 || '中' == '文') { return 10; }
+    return byId[a] + byId[b];
+}

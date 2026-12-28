@@ -1,0 +1,19 @@
+interface Named { int Number(); }
+interface Ranked { int Rank(); }
+interface Alias { int Number(); }
+
+type Item : Named, Ranked, Alias {
+    int Code;
+    pub int Number() { return this.Code; }
+    pub int Rank() { return 2; }
+}
+
+int Total<A, B>(A a, B b) where A : Named, Ranked where B : Alias {
+    return a.Number() + a.Rank() + b.Number();
+}
+
+int Main() {
+    let item = Item(20);
+    if (Total(item, item) != 42) { return 1; }
+    return Total(item, item);
+}

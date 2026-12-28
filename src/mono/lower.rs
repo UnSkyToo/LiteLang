@@ -1,6 +1,7 @@
 use super::*;
 
 struct Body<'m, 'a> {
+    symbol: String,
     planner: &'m mut Planner<'a>,
     params: &'a [Name],
     args: Vec<Ty>,
@@ -31,6 +32,12 @@ impl Planner<'_> {
         if let Some(streams) = self.facts.io.get(&decl) {
             self.plan.facts.io.insert(symbol.clone(), streams.clone());
         }
+        if let Some(effects) = self.facts.effects.get(&decl) {
+            self.plan
+                .facts
+                .effects
+                .insert(symbol.clone(), effects.clone());
+        }
         let calls = self
             .facts
             .calls
@@ -40,6 +47,7 @@ impl Planner<'_> {
             .map(|(name, span)| (*span, name.clone()))
             .collect();
         let mut body = Body {
+            symbol: symbol.clone(),
             planner: self,
             params,
             args,
@@ -158,16 +166,25 @@ impl Body<'_, '_> {
                 e.kind = ExprKind::Member(Box::new(static_type(&ty, origin)?), n.clone());
             }
             ExprKind::Generic(_, args) => self.type_arguments(args)?,
+            ExprKind::Collection(_, refs, items) => {
+                self.type_arguments(refs)?;
+                for item in items {
+                    self.expr(item)?;
+                }
+            }
             ExprKind::List(items) | ExprKind::Interpolate(items) => {
                 for item in items {
                     self.expr(item)?;
                 }
             }
-            ExprKind::Binary(_, x, y) | ExprKind::Index(x, y) => {
+            ExprKind::Pair(x, y) | ExprKind::Binary(_, x, y) | ExprKind::Index(x, y) => {
                 self.expr(x)?;
                 self.expr(y)?;
             }
-            ExprKind::Unary(_, x) | ExprKind::FromEnd(x) | ExprKind::Move(x) => self.expr(x)?,
+            ExprKind::Spread(x)
+            | ExprKind::Unary(_, x)
+            | ExprKind::FromEnd(x)
+            | ExprKind::Move(x) => self.expr(x)?,
             ExprKind::Slice(base, start, end) => {
                 self.expr(base)?;
                 if let Some(x) = start {
@@ -227,6 +244,36 @@ impl Body<'_, '_> {
     }
 
     fn callee(&mut self, callee: &mut Expr, origin: Span, ty: &Ty) -> Result<()> {
+        // Only this concrete receiver contributes an edge. Other implementations
+        // of the same interface must not bring in unrelated I/O or GC.
+        if let Some(dispatch) = self.planner.facts.dispatch.get(&origin) {
+            let target = self.subst(&dispatch.receiver);
+            let (owner, args) = match target {
+                Ty::Named(n) => (n, vec![]),
+                Ty::Generic(n, args) => (n, args),
+                _ => {
+                    return Err(invalid(
+                        origin,
+                        format!("无法静态分派 {}.{}", target, dispatch.method),
+                    ));
+                }
+            };
+            let key = format!("{owner}.{}", dispatch.method);
+            let symbol = self.planner.request(&key, args, origin)?;
+            self.planner
+                .plan
+                .facts
+                .calls
+                .entry(self.symbol.clone())
+                .or_default()
+                .push((symbol, origin));
+            if let ExprKind::Member(receiver, _) | ExprKind::OptionalMember(receiver, _) =
+                &mut callee.kind
+            {
+                self.expr(receiver)?;
+            }
+            return Ok(());
+        }
         if let Some(target) = self.calls.get(&origin) {
             let mut arguments = self
                 .planner
@@ -249,6 +296,13 @@ impl Body<'_, '_> {
                 }
             }
             let symbol = self.planner.request(target, arguments, origin)?;
+            self.planner
+                .plan
+                .facts
+                .calls
+                .entry(self.symbol.clone())
+                .or_default()
+                .push((symbol.clone(), origin));
             match &mut callee.kind {
                 ExprKind::Member(receiver, _) | ExprKind::OptionalMember(receiver, _) => {
                     self.expr(receiver)?
@@ -266,7 +320,9 @@ impl Body<'_, '_> {
             ExprKind::Name(n) if n.text == "Some" && self.is_enum(ty) => {
                 callee.kind = ExprKind::Member(Box::new(static_type(ty, callee.span)?), n.clone());
             }
-            ExprKind::Generic(_, args) if matches!(ty, Ty::List(_) | Ty::ListBuilder(_)) => {
+            ExprKind::Generic(_, args)
+                if ty.table().is_some() || matches!(ty, Ty::List(_) | Ty::ListBuilder(_)) =>
+            {
                 self.type_arguments(args)?
             }
             ExprKind::Generic(..) => {

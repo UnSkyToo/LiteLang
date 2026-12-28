@@ -2,6 +2,19 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.4.0 · 名称解析自举与 AI 语义查询
+
+**[v0.4.0](design/v0.4.0/README.md) 已批准并实现。** 由 LiteLang 编写的 `resolver.exe` 直接分析自身多目标工程，支持从定位声明到验证修改的工作流程。见[集成决策](decisions/0032-resolver-integration.md)、[名称事件 v1](design/v0.4.0/events.md)和[本版验收](experiments/v0.4.0-windows-x64.md)。[前置实验](experiments/resolver-v0.3.0-baseline.md)记录旧版在重复声明、相等性、借用泛型和跨模块定位上的表现。
+
+| 讨论方向 | 已采纳决策 | 实现与验收 |
+| --- | --- | --- |
+| 结构相等、哈希、接口与泛型 | [0029 相等与键](decisions/0029-equality-and-keys.md) · [0030 静态接口](decisions/0030-static-interfaces.md) · [0031 借用泛型](decisions/0031-borrow-generics.md) | [语言与调用权限](design/v0.4.0/language.md) |
+| 保留首次声明，按插入顺序遍历 | [0022 集合与展开](decisions/0022-ordered-collections.md) | [集合与构建器](design/v0.4.0/collections.md) |
+| 跨文件加载和多入口构建 | [0024 路径、参数与效果](decisions/0024-paths-arguments-and-effects.md) · [0025 目录模块](decisions/0025-directory-modules.md) | [文件系统](design/v0.4.0/files.md) · [模块与项目](design/v0.4.0/modules.md) |
+| 名称驻留、声明身份、作用域和遮蔽 | [0023 身份](decisions/0023-name-and-symbol-identity.md) · [0026 作用域](decisions/0026-scope-and-name-resolution.md) | [身份管理](design/v0.4.0/identity.md) · [查找规则](design/v0.4.0/resolution.md) · [独立 resolver](design/v0.4.0/resolver.md) |
+| 查询、上下文、影响与重命名 | [0027 统一查询](decisions/0027-semantic-queries.md) · [0028 上下文和修改](decisions/0028-context-impact-and-changes.md) | [查询协议](design/v0.4.0/queries.md) · [受限重命名与 ChangeSet](design/v0.4.0/context.md) |
+| 集成与交付 | [编译器优先](decisions/0003-compiler-first.md) | [迁移清单](design/v0.4.0/migration.md) · [M0–M6 实施](design/v0.4.0/implementation.md) · [A01–A21 验收](design/v0.4.0/acceptance.md) |
+
 ## v0.3.0 · 解析器自举与 AI 修复
 
 本版已批准并通过 Windows x64 验收。先读[双文件样例](design/v0.3.0/README.md)和[验收记录](experiments/v0.3.0-windows-x64.md)。[旧版前置实验](experiments/parser-v0.2.0-baseline.md)仅供回归对照，跨任务实现约定见[内部接口](design/v0.3.0/m0.md)。

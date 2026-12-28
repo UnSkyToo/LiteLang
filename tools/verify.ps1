@@ -26,24 +26,34 @@ try {
         Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=amd64 -host_arch=amd64" | Out-Null
     }
     & "$root\runtime\tests\run.ps1"
+    & "$root\runtime\tests\table.ps1"
+    & "$root\runtime\tests\platform.ps1"
     $python = if ($env:LITE_PYTHON) { $env:LITE_PYTHON } else { "python" }
+    Invoke-LiteCheck $python @("-I", "$root\tools\embed_std.py", "--check")
     Invoke-LiteCheck $python @("-I", "$root\tests\v03_protocol\test_conformance.py")
+    Invoke-LiteCheck $python @("-I", "$root\tests\v04_protocol\test_conformance.py")
+    $profileName = if ($Release) { "release" } else { "debug" }
+    $buildArgs = @("build", "--locked", "--bins")
+    if ($Release) { $buildArgs += "--release" }
+    Invoke-LiteCheck cargo $buildArgs
+    $lite = "$root\target\$profileName\lite.exe"
+    Invoke-LiteCheck $python @("-I", "$root\tests\v04_provider\check.py", $lite)
+    foreach ($name in "lexer","parser","resolver") {
+        Invoke-LiteCheck $lite @("build", "--project", "selfhost/lite.toml", "--target", $name, "--no-gc")
+    }
     if ($Release) {
-        Invoke-LiteCheck cargo @("build", "--locked", "--release", "--bins")
-        Invoke-LiteCheck "$root\target\release\lite.exe" @("build", "selfhost/lexer.lite", "--no-gc")
-        Invoke-LiteCheck "$root\target\release\lite.exe" @("build", "selfhost/parser.lite", "--no-gc")
         Invoke-LiteCheck $python @("-I", "$root\tools\release.py")
+        Invoke-LiteCheck $python @("-I", "$root\tools\check_delivery.py", "--packages")
     } else {
-        Invoke-LiteCheck cargo @("build", "--locked", "--bins")
-        $lite = "$root\target\debug\lite.exe"
-        Invoke-LiteCheck $lite @("build", "selfhost/lexer.lite", "--no-gc")
-        Invoke-LiteCheck $lite @("build", "selfhost/parser.lite", "--no-gc")
         Invoke-LiteCheck $python @("-I", "$root\tools\parser_conformance.py",
-            "--parser", "$root\selfhost\parser.exe", "--reference", "$root\target\debug\parser-reference.exe",
+            "--parser", "$root\selfhost\.lite\parser\parser.exe", "--reference", "$root\target\debug\parser-reference.exe",
             "--out", "$root\target\parser-conformance.json")
         Invoke-LiteCheck $python @("-I", "$root\tools\conformance.py", "--lite", $lite,
-            "--lexer", "$root\selfhost\lexer.exe", "--reference", "$root\target\debug\lexer-reference.exe",
+            "--lexer", "$root\selfhost\.lite\lexer\lexer.exe", "--reference", "$root\target\debug\lexer-reference.exe",
             "--out", "$root\target\conformance.json")
+        Invoke-LiteCheck $python @("-I", "$root\tools\resolver_conformance.py", "--project", "$root\selfhost\lite.toml",
+            "--resolver", "$root\selfhost\.lite\resolver\resolver.exe", "--reference", "$root\target\debug\resolver-reference.exe",
+            "--out", "$root\target\resolver-conformance.json")
     }
 } finally {
     Pop-Location

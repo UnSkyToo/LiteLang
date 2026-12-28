@@ -2,16 +2,29 @@ use super::*;
 
 type Names<'a> = HashMap<&'a str, Span>;
 
-fn declare<'a>(names: &mut Names<'a>, name: &'a Name, errors: &mut Vec<Diagnostic>) {
-    if reserved(name.text.rsplit('$').next().unwrap())
-        && !matches!(name.text.as_str(), "Some" | "None")
-    {
+fn declare<'a>(names: &mut Names<'a>, name: &'a Name, member: bool, errors: &mut Vec<Diagnostic>) {
+    let short = name.text.rsplit('$').next().unwrap();
+    let allowed_member = member
+        && matches!(
+            short,
+            "Some"
+                | "None"
+                | "Key"
+                | "Set"
+                | "Equatable"
+                | "Dictionary"
+                | "DictionaryBuilder"
+                | "SetBuilder"
+                | "KeyValuePair"
+                | "InsertResult"
+        );
+    if name.span.file != FileId::MAX && reserved(short) && !allowed_member {
         errors.push(Diagnostic::new(
             "E0101",
             name.span,
             format!("不能重定义内置名称 {}，请重命名", display_name(&name.text)),
         ));
-    } else if let Some(first) = names.insert(&name.text, name.span) {
+    } else if let Some(&first) = names.get(name.text.as_str()) {
         errors.push(
             Diagnostic::new(
                 "E0101",
@@ -20,32 +33,34 @@ fn declare<'a>(names: &mut Names<'a>, name: &'a Name, errors: &mut Vec<Diagnosti
             )
             .related(first, "previous_declaration"),
         );
+    } else {
+        names.insert(&name.text, name.span);
     }
+}
+
+fn entry(f: &Function) -> bool {
+    f.ret.ty == Ty::Int
+        && f.type_params.is_empty()
+        && (f.params.is_empty()
+            || matches!(f.params.as_slice(), [p] if p.mode == Mode::Read && matches!(&p.ty.ty, Ty::List(t) if **t == Ty::String)))
 }
 
 impl<'a> Symbols<'a> {
     pub(super) fn collect(program: &'a Program) -> Result<Self, Vec<Diagnostic>> {
-        let mut symbols = Self::default();
+        let mut symbols = Self::index(program);
         let mut globals = Names::new();
         let mut errors = vec![];
-        for ty in &program.types {
-            // Synthetic ByteError and ScalarError have no source declaration.
-            if ty.name.span.file == FileId::MAX
-                && matches!(ty.name.text.as_str(), "ByteError" | "ScalarError")
-            {
-                globals.insert(&ty.name.text, ty.name.span);
-            } else {
-                declare(&mut globals, &ty.name, &mut errors);
-            }
-            symbols.types.insert(&ty.name.text, ty);
-        }
-        for en in &program.enums {
-            declare(&mut globals, &en.name, &mut errors);
-            symbols.enums.insert(&en.name.text, en);
-        }
-        for f in &program.functions {
-            declare(&mut globals, &f.name, &mut errors);
-            symbols.functions.insert(&f.name.text, f);
+        let mut headers = program
+            .types
+            .iter()
+            .map(|t| &t.name)
+            .chain(program.enums.iter().map(|e| &e.name))
+            .chain(program.functions.iter().map(|f| &f.name))
+            .chain(program.interfaces.iter().map(|i| &i.name))
+            .collect::<Vec<_>>();
+        headers.sort_by_key(|n| n.span);
+        for name in headers {
+            declare(&mut globals, name, false, &mut errors);
         }
         match symbols.functions.get("Main") {
             None if program.allow_library => {}
@@ -54,13 +69,11 @@ impl<'a> Symbols<'a> {
                 Span::default(),
                 "缺少入口 int Main()",
             )),
-            Some(f) if f.ret.ty != Ty::Int || !f.params.is_empty() || !f.type_params.is_empty() => {
-                errors.push(Diagnostic::new(
-                    "E0102",
-                    f.name.span,
-                    "入口签名必须为 int Main()",
-                ))
-            }
+            Some(f) if !entry(f) => errors.push(Diagnostic::new(
+                "E0102",
+                f.name.span,
+                "入口签名必须为 int Main() 或 int Main(List<string> args)",
+            )),
             Some(f) if let Some(err) = &f.throws => errors.push(
                 Diagnostic::new(
                     "E0802",
@@ -71,7 +84,23 @@ impl<'a> Symbols<'a> {
             ),
             _ => {}
         }
+        for interface in &program.interfaces {
+            let mut members = Names::new();
+            for method in &interface.methods {
+                declare(&mut members, &method.name, true, &mut errors);
+                symbols.method_signature(method, true, &mut errors);
+                if matches!(method.ret.ty, Ty::View | Ty::ListView(_)) {
+                    errors.push(Diagnostic::new(
+                        "E0902",
+                        method.ret.span,
+                        "接口方法不能返回借用视图",
+                    ));
+                }
+            }
+        }
         for en in &program.enums {
+            symbols.scope(&en.type_params, &en.constraints, &[]);
+            symbols.validate_constraints(en.public, &mut errors);
             if en.variants.is_empty() {
                 errors.push(Diagnostic::new(
                     "E0103",
@@ -81,16 +110,41 @@ impl<'a> Symbols<'a> {
             }
             let mut members = Names::new();
             for variant in &en.variants {
-                declare(&mut members, &variant.name, &mut errors);
+                declare(&mut members, &variant.name, true, &mut errors);
                 if let Some(payload) = &variant.payload {
                     symbols.storage(payload, false, &mut errors);
+                    if en.key {
+                        symbols.require_capability(&payload.ty, payload.span, "Key", &mut errors);
+                    }
                 }
             }
         }
         for ty in &program.types {
+            symbols.scope(&ty.type_params, &ty.constraints, &[]);
+            symbols.validate_constraints(ty.public, &mut errors);
+            symbols.implementations(ty, &mut errors);
+            if ty.key && (ty.mutable || ty.unique) {
+                errors.push(Diagnostic::new(
+                    "E1501",
+                    ty.name.span,
+                    "key 只允许用于不可变值类型",
+                ));
+            }
             let mut members = Names::new();
+            let mut names = ty
+                .fields
+                .iter()
+                .map(|f| &f.name)
+                .chain(ty.methods.iter().map(|m| &m.name))
+                .collect::<Vec<_>>();
+            names.sort_by_key(|n| n.span);
+            for n in names {
+                declare(&mut members, n, true, &mut errors);
+            }
             for field in &ty.fields {
-                declare(&mut members, &field.name, &mut errors);
+                if ty.key {
+                    symbols.require_capability(&field.ty.ty, field.ty.span, "Key", &mut errors);
+                }
                 let path = format!("{}.{}", display_name(&ty.name.text), field.name.text);
                 if !ty.mutable && field.mutable {
                     errors.push(Diagnostic::new(
@@ -101,6 +155,7 @@ impl<'a> Symbols<'a> {
                 }
                 match &field.ty.ty {
                     Ty::Shared(target, _) => {
+                        symbols.applied_bounds(&target.record(), field.ty.span, &mut errors);
                         for arg in &target.args {
                             symbols.constraint(arg, field.ty.span, &mut errors);
                         }
@@ -126,18 +181,12 @@ impl<'a> Symbols<'a> {
                 }
             }
             for method in &ty.methods {
-                declare(&mut members, &method.name, &mut errors);
-                if let Some(param) = method.type_params.first() {
-                    errors.push(Diagnostic::new(
-                        "E1001",
-                        param.span,
-                        "方法只能使用所属类型的类型参数",
-                    ));
-                }
-                symbols.signature(method, ty.mutable, &mut errors);
+                symbols.method_signature(method, ty.mutable, &mut errors);
             }
         }
         for f in &program.functions {
+            symbols.scope(&f.type_params, &f.constraints, &f.borrowed);
+            symbols.validate_constraints(f.public, &mut errors);
             symbols.signature(f, false, &mut errors);
         }
         symbols.layouts(program, &mut errors);
@@ -172,13 +221,16 @@ impl<'a> Symbols<'a> {
 
     // Validate the outer shape independently from its arguments. Mutable and
     // unique values are legal parameters but never ordinary type arguments.
-    fn value_type(&self, r: &TypeRef, errors: &mut Vec<Diagnostic>) {
+    pub(super) fn value_type(&self, r: &TypeRef, errors: &mut Vec<Diagnostic>) {
         match &r.ty {
             Ty::Option(t) | Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
                 self.constraint(t, r.span, errors);
             }
             Ty::Named(n) | Ty::Generic(n, _) => {
                 let (_, args) = generic::parts(&r.ty).unwrap();
+                if self.interface_value(n, r.span, errors) {
+                    return;
+                }
                 let Some(count) = self.arity(n) else {
                     errors.push(Diagnostic::new(
                         "E0103",
@@ -206,6 +258,7 @@ impl<'a> Symbols<'a> {
                 for arg in args {
                     self.constraint(arg, r.span, errors);
                 }
+                self.applied_bounds(&r.ty, r.span, errors);
                 if self.types.get(n.as_str()).is_some_and(|t| shared_only(t)) {
                     errors.push(Diagnostic::new(
                         "E0402",
@@ -228,6 +281,22 @@ impl<'a> Symbols<'a> {
         }
     }
 
+    fn method_signature(&self, method: &Function, mutable: bool, errors: &mut Vec<Diagnostic>) {
+        if let Some(site) = method
+            .type_params
+            .first()
+            .map(|p| p.span)
+            .or_else(|| method.constraints.first().map(|c| c.span))
+        {
+            errors.push(Diagnostic::new(
+                "E1001",
+                site,
+                "方法只能使用所属类型的类型参数和约束",
+            ));
+        }
+        self.signature(method, mutable, errors);
+    }
+
     fn signature(&self, f: &Function, mutable_receiver: bool, errors: &mut Vec<Diagnostic>) {
         if f.mutable && !mutable_receiver {
             errors.push(Diagnostic::new(
@@ -237,7 +306,12 @@ impl<'a> Symbols<'a> {
             ));
         }
         if let Some(error) = &f.throws {
-            let valid = generic::parts(&error.ty).is_some() && self.storable(&error.ty);
+            let valid = generic::parts(&error.ty).is_some()
+                && error.ty.table().is_none()
+                && self.storable(&error.ty);
+            if valid {
+                self.value_type(error, errors);
+            }
             if !valid && error.ty != Ty::Error {
                 let mut d = Diagnostic::new(
                     "E0802",
@@ -255,7 +329,9 @@ impl<'a> Symbols<'a> {
             }
         }
         // Check a view return alongside its body to point to the actual borrow.
-        if f.ret.ty == Ty::Builder {
+        if self.borrowed_param(&f.ret.ty).is_some() {
+            self.reject_capture(&f.ret.ty, f.ret.span, errors);
+        } else if f.ret.ty == Ty::Builder {
             errors.push(Diagnostic::new(
                 "E0203",
                 f.ret.span,
@@ -266,16 +342,19 @@ impl<'a> Symbols<'a> {
         }
         let mut names = Names::new();
         for p in &f.params {
-            declare(&mut names, &p.name, errors);
-            if matches!(p.name.text.as_str(), "Some" | "None") {
-                errors.push(Diagnostic::new(
-                    "E0101",
-                    p.name.span,
-                    "形参名与可选值构造冲突，请重命名",
-                ));
+            if p.name.text != "_" {
+                declare(&mut names, &p.name, false, errors);
+            }
+            if let Some(t) = self.params.iter().find(|t| t.text == p.name.text) {
+                errors.push(
+                    Diagnostic::new("E0101", p.name.span, "形参名与类型参数重复")
+                        .related(t.span, "type_parameter"),
+                );
             }
             self.value_type(&p.ty, errors);
-            if matches!(p.ty.ty, Ty::View | Ty::ListView(_)) && p.mode != Mode::Read {
+            if self.borrowed_param(&p.ty.ty).is_some() && p.mode == Mode::Move {
+                self.reject_capture(&p.ty.ty, p.ty.span, errors);
+            } else if matches!(p.ty.ty, Ty::View | Ty::ListView(_)) && p.mode != Mode::Read {
                 errors.push(Diagnostic::new("E0902", p.ty.span, "视图只能作为只读参数"));
             } else if p.mode == Mode::Move && !self.unique(&p.ty.ty) && p.ty.ty != Ty::Error {
                 errors.push(Diagnostic::new("E0203", p.ty.span, "move 参数要求独占类型"));

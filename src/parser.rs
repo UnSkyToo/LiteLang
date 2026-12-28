@@ -506,6 +506,7 @@ fn is_identifier(token: Token<'_>) -> bool {
         && !matches!(
             token.text,
             "type"
+                | "interface"
                 | "unique"
                 | "foreach"
                 | "in"

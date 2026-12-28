@@ -1,0 +1,20 @@
+int Run(int mode) {
+    var entries = DictionaryBuilder { 1: 42 };
+    if (mode == 0) { return entries[mode]; }
+    if (mode == 1) { entries[mode + 1] = 42; }
+    if (mode == 2) { entries.Add(mode - 1, 0); }
+    let table = Dictionary<int, int>.From(move entries);
+    if (mode == 3) { return table.Get(mode); }
+    if (mode == 4) { return table[mode]; }
+    if (mode == 5) {
+        let bad = Dictionary { 1: 42, mode - 4: 0 };
+        return bad.Count;
+    }
+    if (mode == 6) {
+        let bad = Dictionary { ..table, mode - 5: 0 };
+        return bad.Count;
+    }
+    return table.TryGet(mode) ?? 42;
+}
+
+int Main(List<string> args) { return Run(args.Count); }

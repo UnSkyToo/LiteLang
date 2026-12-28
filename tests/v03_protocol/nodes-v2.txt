@@ -1,0 +1,23 @@
+v2   Delta from nodes.txt (v1). Unlisted nodes, roles, fields and byte ranges are unchanged.
+Summary.version is 2, including on empty and invalid UTF-8 inputs. Lexer events remain v1.
+For v1 sources only Summary.version changes. A missing optional role adds no event or field.
+Flags are emitted only when present, in pub,key,unique,mutable,mut order.
+
+File(root) import:(Import|ErrorDecl)* decl*       Interface is a declaration
+Import {text=path} alias:Name?                    includes import and semicolon, alias excludes as
+Interface {flags} name:Name member:Function*      methods end in semicolon, no body or implicit pub flag
+TypeDecl {flags} name:Name type_param:Name* implements:Name* constraint:Constraint* member*
+EnumDecl {flags} name:Name type_param:Name* constraint:Constraint* variant:Variant*
+Function {flags} return:Type name:Name type_param:Name* param:(Parameter|ErrorType)* throws:Type? constraint:Constraint* body:Block?
+Constraint parameter:Name bound:Name+            spans where through last bound, not the next where
+Name {text,mode=borrow}                          borrowed type_param only, spans borrow through name, text excludes borrow
+Collection {text} type_arg:Type* item*          Dictionary, DictionaryBuilder, Set or SetBuilder through closing brace
+Pair key value                                   dictionary item, spans key through value
+Spread value                                     list or collection item, includes leading ..
+
+Import.text is the full module path, independent of alias. implements and bound are Name nodes
+whose text is the full dotted path and whose span covers the path. parameter is just the name.
+An inferred Collection has no type_arg. Explicit type arguments precede all items. Set items
+are expressions or Spread. Dictionary items are Pair or Spread. Lists retain List and item.
+Empty constructors such as Set<int>() are Call, not Collection. Index ranges remain Slice.
+Recovery preserves the v1 diagnostics and source order, including errors within new nodes.

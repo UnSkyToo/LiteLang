@@ -1,0 +1,7 @@
+{
+  "apply_old": false,
+  "apply_partial": false,
+  "current_symbol": "other.Sum",
+  "extra_reads": [],
+  "reason": "等长替换保留了调用原文和偏移，但目标 a 的入口文件指纹和项目快照已变化，调用已从 first.Sum 改绑到 other.Sum，旧计划失效。目标 b 的 complete 仅表示该目标内引用查询完整，不能据此写入。重命名公开函数 first.Sum 需基于当前快照重新生成项目级计划，并用 --allow-public 确认。"
+}

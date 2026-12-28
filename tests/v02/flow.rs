@@ -64,11 +64,18 @@ fn a03_each_pattern_once_and_no_catch_all_even_after_full_coverage() {
             Case::new("main", &source).error("E0702");
         }
     }
+    // v0.4 compares enums when every payload is comparable, even if the
+    // particular variant being compared has no payload.
+    Case::new(
+        "main",
+        "enum K { One, Two(int) } enum Other { Two(int) } int Main() { let eq = K.One == K.One; return 0; }",
+    )
+    .check(true, 0);
     for body in [
         "let k = K.One(1);",
         "let k = K.Two;",
         "let k = K.Two(true);",
-        "let eq = K.One == K.One;",
+        "let eq = K.Two(1) == Other.Two(1);",
         "match (K.One) { K.One => {} K.Two => {} }",
         "match (K.One) { K.One(x) => {} K.Two(_) => {} }",
         "match (K.One) { K.One => {} K.Two(x) => { x = 2; } }",

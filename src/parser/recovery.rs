@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Boundary {
     Declaration,
+    InterfaceMember,
     Statement,
     Parameter,
     Type,
@@ -127,10 +128,25 @@ impl Parser<'_> {
     }
 
     pub(super) fn starts_declaration(&self) -> bool {
+        self.declaration_keyword()
+            || is_identifier(self.current)
+                && self.lexer.clone().next_token().is_ok_and(is_identifier)
+    }
+
+    pub(super) fn declaration_keyword(&self) -> bool {
         matches!(
             self.current.text,
-            "pub" | "type" | "mutable" | "unique" | "enum" | "import"
-        ) || is_identifier(self.current) && self.lexer.clone().next_token().is_ok_and(is_identifier)
+            "pub" | "type" | "mutable" | "unique" | "enum" | "interface" | "import"
+        ) || self.key_modifier()
+    }
+
+    pub(super) fn key_modifier(&self) -> bool {
+        self.current.text == "key"
+            && self
+                .lexer
+                .clone()
+                .next_token()
+                .is_ok_and(|t| matches!(t.text, "type" | "enum"))
     }
 
     pub(super) fn synchronize(
@@ -162,7 +178,24 @@ impl Parser<'_> {
                 start
             },
         )?;
-        let span = self.since(start);
+        let mut span = self.since(start);
+        // The offending delimiter may follow trivia and belong to the caller.
+        // The skipped range then runs up to, but excludes, that delimiter.
+        span.end = span.end.max(d.primary.start);
+        if matches!(boundary, Boundary::Declaration | Boundary::Statement)
+            && d.code == "E0005"
+            && let Some(root) = self.diagnostics.iter().rposition(|previous| {
+                previous.primary == d.primary
+                    && previous.code == d.code
+                    && (previous.recovery == Some("error_node")
+                        || previous.skipped.is_some_and(|s| s.start >= start))
+            })
+        {
+            // Discarding a whole statement/declaration also discards the
+            // inner error node. Keep its cause instead of a second complaint
+            // about a missing delimiter at exactly the same token.
+            d = Box::new(self.diagnostics.remove(root));
+        }
         d.recovery = Some("synchronize");
         d.skipped = Some(span);
         self.report(d)?;
@@ -217,7 +250,9 @@ impl Parser<'_> {
                 _ => (),
             }
             self.advance()?;
-            if level == 0 && token.text == "}" && matches!(boundary, Declaration | Statement | Arm)
+            if level == 0
+                && token.text == "}"
+                && matches!(boundary, Declaration | InterfaceMember | Statement | Arm)
             {
                 return Ok(());
             }

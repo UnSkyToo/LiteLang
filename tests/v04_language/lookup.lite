@@ -1,0 +1,23 @@
+key type LookupKey {
+    int Scope;
+    string Name;
+}
+
+int Main() {
+    let left = LookupKey(1, "Score");
+    let right = LookupKey(2, "Score");
+    var entries = DictionaryBuilder {
+        left: 20,
+        right: 22,
+    };
+
+    let duplicate = entries.Insert(LookupKey(1, "Score"), 99);
+    let table = Dictionary<LookupKey, int>.From(move entries);
+    return match (duplicate) {
+        InsertResult<int>.Inserted => 1,
+        InsertResult<int>.Existing(first) => {
+            if (table[left] != first) { yield 2; }
+            yield first + table[right];
+        }
+    };
+}

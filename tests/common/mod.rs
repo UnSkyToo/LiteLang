@@ -18,7 +18,11 @@ pub struct Case {
 impl Case {
     pub fn new(name: &str, source: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test");
+        // Keep fixtures and native outputs inside the selected Cargo target directory.
+        let root = Path::new(env!("CARGO_BIN_EXE_lite"))
+            .parent()
+            .unwrap()
+            .join("test");
         fs::create_dir_all(&root).unwrap();
         // Never reuse artifacts, including after a failed test or PID reuse.
         let dir = loop {

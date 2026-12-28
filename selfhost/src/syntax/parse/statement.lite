@@ -1,0 +1,149 @@
+import syntax.ast;
+
+bool Destructuring(Parser p) {
+    if (!p.HasName()) { return false; }
+    let next = Peek(p);
+    return Spells(p.Source, next, "{") || Spells(p.Source, next, ".") ||
+           Spells(p.Source, next, "<");
+}
+
+void EndStatement(mut Parser p) {
+    if (p.Eat(";") || p.Halted()) { return; }
+    if (p.Done() || p.At("}") || p.At("else") || StatementStart(p) || DeclarationStart(p)) {
+        p.Missing(";", "insert_missing_token");
+    } else {
+        p.Fail("E0005", ";");
+    }
+}
+
+ast.NodeId Bind(mut Parser p, int depth) {
+    let start = p.Start();
+    let op = p.Text();
+    p.Advance();
+    if (op == "let" && Destructuring(p)) {
+        var edges = ListBuilder<ast.Edge>();
+        Add(mut edges, "type", TypeRef(mut p, depth));
+        Fields(mut p, depth, true, mut edges);
+        p.Need("=");
+        Add(mut edges, "value", Transfer(mut p, depth));
+        EndStatement(mut p);
+        return p.Make(ast.NodeKind.DestructureNode, start, List<ast.Edge>.From(move edges), "", "");
+    }
+    if (!p.HasName()) {
+        let skipped = Synchronize(mut p, "statement", "identifier", start, depth);
+        return p.Leaf(ast.NodeKind.ErrorStmtNode, skipped, "E0005");
+    }
+    let name = Name(mut p, false, depth);
+    p.Need("=");
+    let value = Transfer(mut p, depth);
+    EndStatement(mut p);
+    return p.Make(ast.NodeKind.BindNode, start, [ast.Edge("name", name), ast.Edge("value", value)], op, "");
+}
+
+ast.NodeId Exit(mut Parser p, int depth) {
+    let at = p.Start();
+    let kind = {
+        if (p.Eat("break")) { yield ast.NodeKind.BreakNode; }
+        if (p.Eat("continue")) { yield ast.NodeKind.ContinueNode; }
+        if (p.Eat("return")) { yield ast.NodeKind.ReturnNode; }
+        if (p.Eat("throw")) { yield ast.NodeKind.ThrowNode; }
+        p.Advance();
+        if (p.At(";")) { p.Fail("E0704", ""); }
+        yield ast.NodeKind.YieldNode;
+    };
+    if (ast.Spelling(kind) == "Break" || ast.Spelling(kind) == "Continue" || (ast.Spelling(kind) == "Return" && p.At(";"))) {
+        EndStatement(mut p);
+        return p.Make(kind, at, List<ast.Edge>(), "", "");
+    }
+    let value = {
+        if (ast.Spelling(kind) == "Return") { yield Transfer(mut p, depth); }
+        yield Expression(mut p, depth, 1);
+    };
+    EndStatement(mut p);
+    return p.Make(kind, at, [ast.Edge("value", value)], "", "");
+}
+
+ast.NodeId Control(mut Parser p, int depth) {
+    let start = p.Start();
+    let kind = {
+        if (p.Eat("if")) { yield ast.NodeKind.IfNode; }
+        if (p.Eat("while")) { yield ast.NodeKind.WhileNode; }
+        p.Advance();
+        yield ast.NodeKind.ForeachNode;
+    };
+    p.Need("(");
+    var edges = ListBuilder<ast.Edge>();
+    if (ast.Spelling(kind) == "Foreach") {
+        p.Need("let");
+        Add(mut edges, "binding", Name(mut p, false, depth));
+        p.Need("in");
+        Add(mut edges, "source", Expression(mut p, depth, 1));
+    } else {
+        if (ast.Spelling(kind) == "If" && p.Eat("let")) {
+            Add(mut edges, "binding", Name(mut p, false, depth));
+            p.Need("=");
+        }
+        Add(mut edges, "condition", Expression(mut p, depth, 1));
+    }
+    p.Need(")");
+    let body = Block(mut p, depth, ast.NodeKind.BlockNode);
+    if (ast.Spelling(kind) == "If") {
+        Add(mut edges, "then", body);
+        if (p.Eat("else")) {
+            if (p.At("if")) {
+                Add(mut edges, "else", Statement(mut p, depth + 1));
+            } else {
+                Add(mut edges, "else", Block(mut p, depth, ast.NodeKind.BlockNode));
+            }
+        }
+    } else {
+        Add(mut edges, "body", body);
+    }
+    return p.Make(kind, start, List<ast.Edge>.From(move edges), "", "");
+}
+
+ast.NodeId Statement(mut Parser p, int depth) {
+    let at = p.Current.At;
+    if (!p.Check(depth, at)) { return p.Leaf(ast.NodeKind.ErrorStmtNode, at, "E0006"); }
+    if (p.At("{")) { return Block(mut p, depth, ast.NodeKind.BlockNode); }
+    if (p.At("match")) { return MatchNode(mut p, depth, false); }
+    if (p.At("if") || p.At("while") || p.At("foreach")) { return Control(mut p, depth); }
+    if (p.At("let") || p.At("var")) { return Bind(mut p, depth); }
+    if (p.At("return") || p.At("throw") || p.At("yield") || p.At("break") || p.At("continue")) {
+        return Exit(mut p, depth);
+    }
+    if (!StartsValue(p)) { return Recover(mut p, "statement", ast.NodeKind.ErrorStmtNode, at.Start, depth); }
+    let target = Expression(mut p, depth, 1);
+    if (p.At("=") || p.At("+=") || p.At("-=")) {
+        let op = p.Text();
+        p.Advance();
+        let value = {
+            if (op == "=") { yield Transfer(mut p, depth); }
+            yield Expression(mut p, depth, 1);
+        };
+        EndStatement(mut p);
+        let pair = [ast.Edge("target", target), ast.Edge("value", value)];
+        return p.Make(ast.NodeKind.AssignNode, at.Start, pair, op, "");
+    }
+    EndStatement(mut p);
+    return p.Make(ast.NodeKind.ExprStmtNode, at.Start, [ast.Edge("value", target)], "", "");
+}
+
+ast.NodeId Block(mut Parser p, int depth, ast.NodeKind kind) {
+    let start = p.Start();
+    var statements = ListBuilder<ast.Edge>();
+    p.Need("{");
+    while (!p.Done() && !p.At("}") && !p.At("else")) {
+        if (DeclarationStart(p)) { break; }
+        let before = p.Start();
+        let item = Statement(mut p, depth + 1);
+        if (p.Fault != "") {
+            Add(mut statements, "stmt", Discard(mut p, "statement", ast.NodeKind.ErrorStmtNode, before, depth + 1));
+        } else {
+            Add(mut statements, "stmt", item);
+        }
+        if (p.Start() == before) { break; }
+    }
+    p.Need("}");
+    return p.Make(kind, start, List<ast.Edge>.From(move statements), "", "");
+}

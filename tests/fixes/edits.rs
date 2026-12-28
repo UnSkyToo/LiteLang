@@ -147,6 +147,10 @@ fn a17_no_guess_for_a_divisor_even_when_multiple_repairs_type_check() {
 #[test]
 fn a17_never_choose_data_permissions_ownership_or_failure_policy() {
     for (code, source) in [
+        (
+            "E1401",
+            "int Main() { var x = 41; if (true) { let x = x + 1; return x; } return x; }",
+        ),
         ("E1101", "int Main() { let x = None; return 0; }"),
         (
             "E1101",

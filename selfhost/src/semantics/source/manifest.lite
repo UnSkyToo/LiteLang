@@ -1,0 +1,187 @@
+type Command {
+    string Entry;
+    bool Manifest;
+    string Target;
+    bool All;
+}
+
+Command Arguments(List<string> args) throws SourceError {
+    var entry = "";
+    var manifest = false;
+    var target = "";
+    var all = false;
+    var i = 0;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "--project" && entry == "" && i < args.Count) {
+            manifest = true;
+            entry = args[i];
+            if (entry == "" || (entry.ByteLength >= 2 && entry.ByteAt(0) == b'-' && entry.ByteAt(1) == b'-')) {
+                throw SourceError.Failure("missing manifest path");
+            }
+            i += 1;
+        } else if (arg == "--target" && target == "" && !all && i < args.Count) {
+            target = args[i];
+            if (!Segment(target)) { throw SourceError.Failure("invalid target"); }
+            i += 1;
+        } else if (arg == "--all-targets" && target == "" && !all) {
+            all = true;
+        } else if (arg == "--" && entry == "" && i + 1 == args.Count) {
+            entry = args[i];
+            i += 1;
+        } else if (entry == "" && arg != "" && arg.ByteAt(0) != b'-') {
+            entry = arg;
+        } else {
+            throw SourceError.Failure("unknown, duplicate or conflicting resolver arguments");
+        }
+    }
+    if (entry == "" || (!manifest && (!LiteFile(entry) || entry.ByteLength == 5 || all || target != ""))) {
+        throw SourceError.Failure("expected file.lite or --project manifest [--target name | --all-targets]");
+    }
+    return Command(entry, manifest, target, all);
+}
+
+bool LiteFile(string name) {
+    let n = name.ByteLength;
+    return n >= 5 && name.IsBoundary(n - 5) && name.ViewBytes(n - 5, n).Equals(".lite");
+}
+
+bool Lower(byte ch) {
+    return ch >= b'a' && ch <= b'z';
+}
+
+bool Segment(string text) {
+    return Segments(text, -1);
+}
+
+bool Segments(string text, int separator) {
+    var first = true;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let ch = text.ByteAt(i);
+        if (first) {
+            if (!Lower(ch)) { return false; }
+        } else if (ch != separator && !Lower(ch) && ch != b'_' && (ch < b'0' || ch > b'9')) {
+            return false;
+        }
+        first = ch == separator;
+        i += 1;
+    }
+    return !first;
+}
+
+bool Standard(string name) {
+    return name == "std" || (name.ByteLength >= 4 && name.IsBoundary(4) && name.ViewBytes(0, 4).Equals("std."));
+}
+
+type Selection {
+    string Source;
+    List<string> Targets;
+    Dictionary<string, string> Entries;
+}
+
+int SkipSpace(string text, int start, int end) {
+    var i = start;
+    while (i < end && (text.ByteAt(i) == b' ' || text.ByteAt(i) == b'\t')) { i += 1; }
+    return i;
+}
+
+unique mutable type Manifest {
+    string Name;
+    mut string Section;
+    mut bool ProjectSeen;
+    mut bool TargetsSeen;
+    mut bool Named;
+    mut string Source;
+    mut DictionaryBuilder<string, string> Entries;
+
+    SourceError Error(int at, string reason) {
+        return SourceError.Failure($"{this.Name} byte {at} {reason}");
+    }
+
+    mut void Line(string text, int start, int end) throws SourceError {
+        let begin = SkipSpace(text, start, end);
+        if (begin == end || text.ByteAt(begin) == b'#') { return; }
+        var i = begin;
+        if (text.ByteAt(i) == b'[') {
+            while (i < end && text.ByteAt(i) != b']') { i += 1; }
+            if (i == end) { throw this.Error(begin, "unterminated table"); }
+            i += 1;
+            let table = text.SliceBytes(begin, i);
+            if (table == "[project]" && !this.ProjectSeen) {
+                this.ProjectSeen = true;
+            } else if (table == "[targets]" && !this.TargetsSeen) {
+                this.TargetsSeen = true;
+            } else {
+                throw this.Error(begin, "unknown or repeated table");
+            }
+            this.Section = table;
+        } else {
+            while (i < end && text.ByteAt(i) != b'=' && text.ByteAt(i) != b' ' && text.ByteAt(i) != b'\t') {
+                i += 1;
+            }
+            let field = text.SliceBytes(begin, i);
+            if (!Segment(field)) { throw this.Error(begin, "invalid bare key"); }
+            i = SkipSpace(text, i, end);
+            if (i == end || text.ByteAt(i) != b'=') { throw this.Error(i, "expected ="); }
+            i = SkipSpace(text, i + 1, end);
+            if (i == end || text.ByteAt(i) != b'"') { throw this.Error(i, "expected quoted value"); }
+            let valueStart = i + 1;
+            i = valueStart;
+            while (i < end && text.ByteAt(i) != b'"') { i += 1; }
+            if (i == end) { throw this.Error(valueStart, "unterminated value"); }
+            let value = text.SliceBytes(valueStart, i);
+            i += 1;
+            if (this.Section == "[targets]") {
+                if (!Segments(value, b'.') || Standard(value)) { throw this.Error(valueStart, "invalid entry module"); }
+                if (!this.Entries.TryAdd(field, value)) { throw this.Error(begin, "duplicate target"); }
+            } else if (this.Section == "[project]" && field == "name" && !this.Named) {
+                if (!Segment(value)) { throw this.Error(valueStart, "invalid project name"); }
+                this.Named = true;
+            } else if (this.Section == "[project]" && field == "source" && this.Source == "") {
+                if (!Segments(value, b'/')) { throw this.Error(valueStart, "invalid source directory"); }
+                this.Source = value;
+            } else {
+                throw this.Error(begin, "unexpected or repeated project field");
+            }
+        }
+        i = SkipSpace(text, i, end);
+        if (i < end && text.ByteAt(i) != b'#') { throw this.Error(i, "unexpected trailing text"); }
+    }
+}
+
+Selection Select(Command command, string text) throws SourceError {
+    var data = Manifest(command.Entry, "", false, false, false, "", DictionaryBuilder<string, string>());
+    let n = text.ByteLength;
+    var start = 0;
+    if (n >= 3 && text.ByteAt(0) == 239 && text.ByteAt(1) == 187 && text.ByteAt(2) == 191) { start = 3; }
+    while (start < n) {
+        var end = start;
+        while (end < n && text.ByteAt(end) != b'\r' && text.ByteAt(end) != b'\n') {
+            let ch = text.ByteAt(end);
+            if ((ch < 32 && ch != b'\t') || ch == 127) { throw data.Error(end, "invalid control character"); }
+            end += 1;
+        }
+        data.Line(text, start, end)?;
+        if (end < n && text.ByteAt(end) == b'\r') {
+            if (end + 1 == n || text.ByteAt(end + 1) != b'\n') { throw data.Error(end, "expected CRLF"); }
+            end += 1;
+        }
+        start = end + 1;
+    }
+    if (!data.Named || data.Source == "" || data.Entries.Count == 0) {
+        throw data.Error(n, "expected project name, source and at least one target");
+    }
+    if (!command.All && command.Target == "" && data.Entries.Count != 1) {
+        throw SourceError.Failure("choose --target or --all-targets");
+    }
+    var selected = ListBuilder<string>();
+    foreach (let item in data.Entries) {
+        if (command.Target == "" || item.Key == command.Target) { selected.Add(item.Key); }
+    }
+    if (selected.Count == 0) { throw SourceError.Failure("unknown target"); }
+    let Manifest { Name: _, Section: _, ProjectSeen: _, TargetsSeen: _, Named: _,
+                   Source: root, Entries: entries } = move data;
+    return Selection(root, Sorted(move selected), Dictionary<string, string>.From(move entries));
+}

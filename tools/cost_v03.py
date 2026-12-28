@@ -285,7 +285,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out.parent, prefix="v03-cost-") as work:
         folder = Path(work)
         version = run(folder, args.lite, "--version")[0].stdout.decode().strip()
-        require(version == "lite 0.3.0", f"expected lite 0.3.0, got {version}")
+        require(version == "lite 0.4.0", f"expected lite 0.4.0, got {version}")
         report = {"compiler": version, "compiler_sha256": hashlib.sha256(args.lite.read_bytes()).hexdigest(),
                   "python": platform.python_version(),
                   "platform": platform.platform(), "warmups": 1, "builds": BUILDS, "runs": RUNS}

@@ -1,0 +1,31 @@
+// Standalone target importing the real semantics.names. With --test-runtime
+// and LITE_TEST_COPIES=1 expect 8 + 6 + 8 bytes copied and live=0.
+// Changing the number of hits to zero must leave both runtime counts unchanged.
+import semantics.names;
+
+names.NameId First(mut names.Pool pool, string prefix) {
+    let source = prefix + "名字!";
+    return pool.InternView(source.ViewBytes(1, 7));
+}
+
+bool Hits(mut names.Pool pool, names.NameId first, string prefix, int count) {
+    let source = prefix + "名字?";
+    let view = source.ViewBytes(1, 7);
+    var i = 0;
+    while (i < count) {
+        if (pool.InternView(view) != first) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+int Main() {
+    var pool = names.Start();
+    let first = First(mut pool, "A");
+    if (pool.NameIndex(first) != 0) { return 1; }
+    if (!Hits(mut pool, first, "B", 4096)) { return 2; }
+    // Both dynamic inputs have gone out of scope before the first reverse read.
+    if ((pool.Text(first) ?? "") != "名字") { return 3; }
+    if (pool.Intern("名字") != first || pool.Count() != 1) { return 4; }
+    return 0;
+}

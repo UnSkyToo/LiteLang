@@ -53,7 +53,10 @@ impl Case {
             ("program.obj", true),
             ("core.obj", true),
             ("list.obj", lists),
+            ("table.obj", false),
             ("io.obj", io),
+            ("fs.obj", false),
+            ("args.obj", false),
             ("gc.obj", false),
         ] {
             assert_eq!(dir.join(object).is_file(), present, "{object}");
@@ -322,7 +325,8 @@ fn a12_diamond_shares_instances_but_keeps_distinct_declarations() {
 }
 
 fn selfhost(entry: &str, lists: bool, input: &str, last: Value, count: usize) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("selfhost");
+    // The v1 events below belong to the frozen, file-mode v0.3 programs.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v03/selfhost");
     let case = Case::new(&fs::read_to_string(root.join(entry)).unwrap());
     for file in fs::read_dir(root).unwrap() {
         let path = file.unwrap().path();

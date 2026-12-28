@@ -17,7 +17,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 TARGET = ROOT / "target"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
+LEGACY = ROOT / "tests/fixtures/v03/selfhost"
+DRIVERS = ("lexer", "parser", "resolver")
 PACKAGE = DIST / f"lite-{VERSION}-windows-x64.zip"
 SAMPLES = DIST / f"lite-samples-{VERSION}-windows-x64.zip"
 CASES = {
@@ -27,6 +29,7 @@ CASES = {
     "cycle": (0, ""),
     "lexer": (0, '{"kind":"Eof","start":0,"end":0}\n'),
     "parser": (0, ""),
+    "resolver": (0, ""),
 }
 
 
@@ -46,7 +49,7 @@ def clean_build(folder):
     (folder / "tools").mkdir()
     for name in ("Cargo.toml", "Cargo.lock", "tools/llvm.py"):
         shutil.copyfile(ROOT / name, folder / name)
-    env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
+    env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_BUILD_JOBS": "2"}
     start = time.perf_counter_ns()
     run("cargo", "build", "--locked", "--offline", "--release", "--bins", cwd=folder, env=env)
     seconds = round((time.perf_counter_ns() - start) / 1e9, 3)
@@ -64,9 +67,10 @@ def package(compiler):
         z.write(compiler, "lite.exe")
         usage = (ROOT / "tools/USAGE.md").read_text(encoding="utf-8")
         z.writestr("README.md", usage.replace("../docs/", "docs/"))
-        for folder in ("examples", "std", "selfhost"):
-            for src in sorted((ROOT / folder).glob("*.lite")):
-                if src.is_file():
+        z.write(ROOT / "selfhost/lite.toml", "selfhost/lite.toml")
+        for folder in ("examples", "std", "selfhost/src", "tests/fixtures/v03/selfhost"):
+            for src in sorted((ROOT / folder).rglob("*.lite")):
+                if src.is_file() and ".lite" not in src.parts:
                     z.write(src, src.relative_to(ROOT))
         for doc in sorted((ROOT / "docs").rglob("*.md")):
             z.write(doc, doc.relative_to(ROOT))
@@ -74,7 +78,10 @@ def package(compiler):
             z.write(samples, samples.relative_to(ROOT))
         for name in ("ast.lite", "main.lite", "sum.lite"):
             z.write(ROOT / "tests/v03" / name, "examples/tree/" + name)
-        z.write(ROOT / "tests/v03_protocol/nodes.txt", "tests/v03_protocol/nodes.txt")
+        for name in ("lookup.lite", "report.lite"):
+            z.write(ROOT / "tests/v04_language" / name, "examples/" + name)
+        for nodes in (ROOT / "tests/v03_protocol").glob("nodes*.txt"):
+            z.write(nodes, nodes.relative_to(ROOT))
         z.write(ROOT / "AGENTS.md", "AGENTS.md")
         for pkg in metadata["packages"]:
             if pkg["source"] is not None:
@@ -91,12 +98,21 @@ def package(compiler):
 
 def launch(exe, name, probe=False):
     code, expected = CASES[name]
-    p = run(exe, cwd=exe.parent, code=code)
+    if name == "resolver":
+        source = exe.parent / "simple.lite"
+        if not source.exists():
+            source.write_bytes(b"int Main() { let x = 42; return x; }")
+        p = run(exe, source, cwd=exe.parent)
+        records = [json.loads(line) for line in p.stdout.splitlines()]
+        assert records[-1]["event"] == "Summary" and records[-1]["status"] == "ok"
+        assert any(e.get("role")=="read" and e["start"]==32 and e["definition"]["start"]==17 for e in records)
+    else:
+        p = run(exe, cwd=exe.parent, code=code)
     if name == "parser":
         assert [json.loads(s) for s in p.stdout.splitlines()] == [
             dict(event="Node", kind="File", role="root", start=0, end=0, children=0),
-            dict(event="Summary", version=1, status="ok", bytes=0, nodes=1, errors=0, truncated=False)]
-    else:
+            dict(event="Summary", version=2, status="ok", bytes=0, nodes=1, errors=0, truncated=False)]
+    elif name != "resolver":
         assert p.stdout == expected.encode(), (name, p.stdout)
     if not probe:
         assert not p.stderr, p.stderr
@@ -119,8 +135,8 @@ def inspect(exe, build_dir, name):
     deps = re.findall(rb"(?im)^\s*([\w.-]+\.dll)\s*$", imports)
     assert [s.upper() for s in deps] == [b"KERNEL32.DLL"], imports
     gc = name == "cycle"
-    io = name in ("player", "builder", "lexer", "parser")
-    lists = name == "parser"
+    io = name in ("player", "builder", *DRIVERS)
+    lists = name in ("parser", "resolver")
     mapping = (build_dir / "program.map").read_bytes().lower()
     ir = (build_dir / "program.ll").read_bytes()
     assert (b"gc.obj" in mapping) == (b"lite_gc_" in mapping) == gc
@@ -131,12 +147,16 @@ def inspect(exe, build_dir, name):
     assert (build_dir / "gc.obj").is_file() == gc
     assert (build_dir / "list.obj").is_file() == (b"list.obj" in mapping.split()) == lists
     assert (b"@lite_list_" in ir) == lists
+    for obj in ("fs.obj","args.obj","table.obj"):
+        assert (build_dir / obj).is_file() == (obj.encode() in mapping.split()) == (name=="resolver")
     assert b"@lite_report" not in ir and b"lite_gc_probe" not in mapping
     if not gc:
         # Relink only the actual dependencies, with no GC object available.
         only_core = build_dir.parent / (name + "-relink")
         only_core.mkdir()
         objects = ["program.obj", "core.obj"] + (["io.obj"] if io else []) + (["list.obj"] if lists else [])
+        if name == "resolver":
+            objects.extend(["fs.obj","args.obj","table.obj"])
         for file in objects:
             shutil.copyfile(build_dir / file, only_core / file)
         run("link.exe", "/nologo", "/out:again.exe", "/map:again.map", "/subsystem:console", "/stack:67108864",
@@ -167,13 +187,29 @@ def verify(work, clean):
     isolated = alone / "lite.exe"
     shutil.copyfile(compiler, isolated)
     disabled = {**env, "LITE_PYTHON": str(alone / "missing.exe"), "LITE_LLC": str(alone / "missing.exe")}
-    for module in ("std.io", "std.ascii", "std.identity"):
+    for module in ("std.io", "std.ascii", "std.identity", "std.env", "std.fs", "std.path"):
         api = json.loads(run(isolated, "api", module, "--json", cwd=alone, env=disabled).stdout)
         assert api["stdlib_version"] == VERSION and not api["requires_gc"]
-    run(isolated, "api", work / "selfhost/ast.lite", "--json", cwd=alone, env=disabled)
-    run(isolated, "check", work / "selfhost/parser.lite", "--no-gc", cwd=alone, env=disabled)
+    manifest = work / "selfhost/lite.toml"
+    for verb in ("api", "check", "fix", "deps", "symbols"):
+        run(isolated, verb, "--project", manifest, "--all-targets", "--json", "--no-gc", cwd=alone, env=disabled)
+    for verb in ("definition", "references", "resolve", "implementations", "context", "impact", "rename"):
+        symbol = "semantics.source.SourceProvider" if verb == "implementations" else "syntax.scanner.Next"
+        options = {"context": ["--intent", "change-signature"], "rename": ["--to", "Advance"]}.get(verb, [])
+        answer = json.loads(run(isolated, verb, "--project", manifest, "--all-targets",
+                                "--symbol", symbol, *options, "--json", cwd=alone, env=disabled).stdout)
+        assert answer["coverage"]["complete"] and answer["query"] == verb
+        if verb == "rename":
+            assert not answer["applied"] and len(answer["changeset"]["files"]) == 4
+        if verb == "references":
+            assert len(answer["references"]) == 3
+        if verb == "implementations":
+            assert len(answer["implementations"]) == 2
     run(compiler, "build", "main.lite", "--no-gc", cwd=src / "tree", env=env)
     assert run(src / "tree/main.exe", cwd=src / "tree").stdout == b"42\n"
+    for name in ("lookup", "report"):
+        run(compiler, "build", name + ".lite", "--no-gc", cwd=src, env=env)
+        assert run(src / (name + ".exe"), code=42, cwd=src).stdout == b""
     missing = b"int Main(){return 1\n}"
     (alone / "preview.lite").write_bytes(missing)
     preview = json.loads(run(isolated, "fix", "preview.lite", "--json", code=1, cwd=alone, env=disabled).stdout)
@@ -184,15 +220,18 @@ def verify(work, clean):
     assert not (alone / ".lite").exists()
     run(isolated, "build", src / "add.lite", code=2, cwd=alone, env=disabled)
     for name in CASES:
-        base = "selfhost" if name in ("lexer", "parser") else "examples"
         flags = [] if name == "cycle" else ["--no-gc"]
-        run(compiler, "build", f"{base}/{name}.lite", *flags, cwd=clean, env=env)
-        launch(clean / base / (name + ".exe"), name)
+        if name in DRIVERS:
+            run(compiler, "build", "--project", "selfhost/lite.toml", "--target", name, *flags, cwd=clean, env=env)
+            launch(clean / "selfhost/.lite" / name / (name + ".exe"), name)
+        else:
+            run(compiler, "build", f"examples/{name}.lite", *flags, cwd=clean, env=env)
+            launch(clean / "examples" / (name + ".exe"), name)
 
     def build(name, *flags, fail=False):
-        folder = work / "selfhost" if name in ("lexer", "parser") else src
-        p = run(compiler, "build", name + ".lite", "--json", *flags,
-                cwd=folder, env=env, code=1 if fail else 0)
+        entry = ["--project", manifest, "--target", name] if name in DRIVERS else [name + ".lite"]
+        p = run(compiler, "build", *entry, "--json", *flags,
+                cwd=src, env=env, code=1 if fail else 0)
         status = json.loads(p.stdout)
         if fail:
             assert status["diagnostics"][0]["code"] == "E0501"
@@ -212,9 +251,9 @@ def verify(work, clean):
     }
     with zipfile.ZipFile(SAMPLES, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in CASES:
-            folder = work / "selfhost" if name in ("lexer", "parser") else src
-            exe = folder / (name + ".exe")
+            folder = work / "selfhost" if name in DRIVERS else src
             build_dir = folder / ".lite" / name
+            exe = (build_dir if name in DRIVERS else folder) / (name + ".exe")
             flags = [] if name == "cycle" else ["--no-gc"]
             build(name, *flags, "--test-runtime")
             probes = launch(exe, name, probe=True)
@@ -264,18 +303,30 @@ def verify(work, clean):
     parser_ref = clean / "target/release/parser-reference.exe"
     parser = work / "standalone/parser/parser.exe"
     lexer = work / "standalone/lexer/lexer.exe"
-    # Run before either test-only reference is put on a command line.
-    for module in sorted((work / "selfhost").glob("*.lite")):
+    resolver = work / "standalone/resolver/resolver.exe"
+    resolver_ref = clean / "target/release/resolver-reference.exe"
+    # Run before any test-only reference is put on a command line.
+    standalone = work / "standalone/source project"
+    shutil.copytree(work / "selfhost/src", standalone / "src")
+    shutil.copyfile(manifest, standalone / "lite.toml")
+    argv = ["--project",standalone / "lite.toml","--all-targets"]
+    detached = {**env, "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
+    result["standalone"] = {}
+    answer = run(resolver, *argv, cwd=resolver.parent, env=detached).stdout
+    for binary in (clean / "selfhost/.lite/resolver/resolver.exe", work / "selfhost/.lite/resolver-relink/again.exe"):
+        assert answer == run(binary, *argv, cwd=binary.parent, env=detached).stdout
+    result["standalone"]["resolver"] = json.loads(answer.splitlines()[-1])
+    for module in sorted((standalone / "src").rglob("*.lite")):
         if not module.is_file():
             continue
         data = module.read_bytes()
         for tool in [lexer, parser]:
             stdout = run(tool, cwd=tool.parent, data=data).stdout
-            assert stdout == run(clean / "selfhost" / tool.name, cwd=clean, data=data).stdout
+            assert stdout == run(clean / "selfhost/.lite" / tool.stem / tool.name, cwd=clean, data=data).stdout
             assert stdout == run(work / f"selfhost/.lite/{tool.stem}-relink/again.exe", cwd=work, data=data).stdout
     identity = work / "identity"
     identity.mkdir()
-    for folder in (work / "selfhost", ROOT / "tests/identity"):
+    for folder in (LEGACY, ROOT / "tests/identity"):
         for module in folder.glob("*.lite"):
             if module.is_file():
                 shutil.copyfile(module, identity / module.name)
@@ -296,15 +347,22 @@ def verify(work, clean):
         ("ai_v03", "ai-v03", []),
         ("ast_replay", "ast-replay", ["--reference", parser_ref]),
         ("cost_v03", "cost", []),
-        ("parse_bench", "parse", ["--folder", work / "selfhost"]),
-        ("scan_bench", "scan", ["--folder", work / "selfhost"]),
+        ("resolver_conformance","resolver-conformance",["--reference",resolver_ref,"--resolver",resolver,"--project",manifest]),
+        ("trials_v04","ai-v04",["--project",manifest]),
+        ("resolver_bench","resolve",["--project",manifest,"--package",PACKAGE,"--samples",SAMPLES]),
+        ("parse_bench", "parse", ["--folder", LEGACY]),
+        ("scan_bench", "scan", ["--folder", identity]),
     ):
         path = DIST / (report + ".json")
         print(f"Running {script} ...", flush=True)
-        driver = [] if script == "parser_conformance" else ["--lite", compiler]
+        driver = [] if script in ("parser_conformance","resolver_conformance") else ["--lite", compiler]
         run(sys.executable, "-I", ROOT / f"tools/{script}.py", *driver, "--out", path,
             *extra, env=env, cwd=work, timeout=600)
         obj = json.loads(path.read_text(encoding="utf8"))
+        if report == "resolver-conformance":
+            assert obj["ok"] and obj["complete"]
+            obj = {"total":obj["total"],"passed":obj["passed"],"first_difference":None,
+                   "cases":[item["name"] for item in obj["cases"]]}
         if report == "parser-conformance":
             assert obj["complete"] and obj["ok"]
             obj = {"total":obj["total"], "passed":obj["passed"], "first_failure":obj.get("first_failure"),

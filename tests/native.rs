@@ -75,6 +75,77 @@ fn add_returns_the_function_result() {
     let case = Case::new("add", &example("add"));
     case.build(&[], false);
     assert_eq!(case.execute(42, ""), "");
+    // A neighbouring manifest and a second entry cannot opt a file into project mode.
+    fs::write(case.dir.join("lite.toml"), "[invalid").unwrap();
+    fs::write(case.dir.join("other.lite"), "int Main() { return 1; }").unwrap();
+    case.build(&["--no-gc"], false);
+    assert_eq!(case.execute(42, ""), "");
+    let dir = case.dir.join(".lite/add");
+    let map =
+        String::from_utf8_lossy(&fs::read(dir.join("program.map")).unwrap()).to_ascii_lowercase();
+    for object in [
+        "args.obj",
+        "fs.obj",
+        "table.obj",
+        "list.obj",
+        "io.obj",
+        "gc.obj",
+    ] {
+        assert!(!dir.join(object).exists(), "{object}");
+        assert!(
+            !map.split_whitespace().any(|item| item == object),
+            "{object}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM and MSVC"]
+fn loop_transfer_keeps_the_outer_builder_live_and_releases_both() {
+    let source = r#"
+        void Take(move StringBuilder b) { print(string.From(move b)); }
+        int Main() {
+            var b = StringBuilder();
+            b.Append("outer");
+            var i = 0;
+            while (i < 2) {
+                var inner = StringBuilder();
+                inner.Append("inner");
+                Take(move inner);
+                i += 1;
+            }
+            b.Append("!");
+            print(string.From(move b));
+            return 0;
+        }
+    "#;
+    // Measure the outer owner alone, then two iterations with a fresh owner each.
+    for (limit, expected) in [(0, "outer!\n"), (2, "inner\ninner\nouter!\n")] {
+        let case = Case::new("owners", &source.replace("i < 2", &format!("i < {limit}")));
+        case.build(&["--no-gc", "--test-runtime"], false);
+        let stderr = case.execute(0, expected);
+        assert!(check_probes(&stderr).is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM and MSVC"]
+fn migrated_equality_compares_the_origin_tag_and_active_payload() {
+    let case = Case::new(
+        "equality",
+        "type SymbolId { int Domain; int Index; }
+         enum K { One, Two(int) }
+         int Main() {
+             let eq = K.One == K.One;
+             if (!eq || K.One == K.Two(0) || K.Two(1) == K.Two(2)) { return 1; }
+             if (Some(K.Two(42)) != Some(K.Two(42))) { return 2; }
+             if (SymbolId(1, 0) == SymbolId(2, 0)) { return 3; }
+             if (SymbolId(1, 0) == SymbolId(1, 0)) { return 42; }
+             return 0;
+         }",
+    );
+    case.build(&["--no-gc"], false);
+    assert_eq!(case.execute(42, ""), "");
 }
 
 #[test]

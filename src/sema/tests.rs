@@ -18,6 +18,206 @@ fn main_with(body: &str) -> String {
     format!("int Main() {{ {body} return 0; }}")
 }
 
+fn check_error(source: &str, code: &str) -> Diagnostic {
+    let errors = crate::check(source, true).unwrap_err();
+    errors
+        .iter()
+        .find(|d| d.code == code)
+        .unwrap_or_else(|| panic!("{source}\n{errors:?}"))
+        .clone()
+}
+
+#[test]
+fn structural_proofs_use_all_fields_and_the_current_generic_scope() {
+    let src = "key type Id { int N; }
+        type Record<T> { T Hidden; }
+        key enum Node<T> where T : Key { Empty, Value(T?) }
+        bool Equal<T>(Record<T> a, Record<T> b) where T : Equatable { return a == b; }
+        bool Eq<T>(T a, T b) where T : Key { return a == b; }
+        int Main() { return 0; }";
+    let checked = crate::check(src, true).unwrap();
+    let id = Ty::Named("Id".into());
+    let record = |t| Ty::applied("Record", vec![t]);
+    let node = Ty::applied("Node", vec![id.clone()]);
+    for (ty, expected) in [
+        (Ty::Option(Box::new(node)), (true, true)),
+        (record(id), (true, false)),
+        (record(Ty::List(Box::new(Ty::Int))), (false, false)),
+        (Ty::applied("Set", vec![Ty::Int]), (false, false)),
+    ] {
+        assert_eq!(capabilities(&checked.program, &ty), expected, "{ty}");
+    }
+    let error = check_error(&src.replace(" where T : Equatable", ""), "E1501");
+    assert!(
+        error
+            .related
+            .iter()
+            .any(|(_, role)| role == "capability_dependency")
+    );
+    check_error(
+        &src.replace("where T : Key { Empty", "where T : Equatable { Empty"),
+        "E1501",
+    );
+}
+
+#[test]
+fn deep_nominal_comparisons_share_repeated_field_proofs() {
+    let mut src = String::from("type T0 { int N; }");
+    for i in 1..=256 {
+        let previous = i - 1;
+        src.push_str(&format!(
+            "type T{i} {{ T{previous} Left; T{previous} Right; }}"
+        ));
+    }
+    src.push_str("bool Same(T256 a,T256 b){return a == b;} int Main(){return 0;}");
+    run(&src).unwrap();
+    reject(&src.replace("int N;", "List<int> N;"), "E1501");
+}
+
+#[test]
+fn optional_method_results_use_the_owners_type_arguments() {
+    let src = "type Holder<T> { T Value; T Get() { return this.Value; } }
+      int? Get<borrow T>(T input, Holder<int>? h) { return h?.Get(); }
+      int Main() { return Get(1,Some(Holder<int>(42))) ?? 0; }";
+    crate::check(src, true).unwrap();
+}
+
+#[test]
+fn bounds_are_checked_under_wrappers_and_at_inferred_and_explicit_calls() {
+    let defs = "type Plain { int Value; }
+        type Cell<T> where T : Key { T Item; }
+        enum Tag<T> where T : Key { Empty }
+        void Accept<T>(T item) where T : Key {}";
+    for bad in [
+        "void F(List<Cell<Plain>> xs) {}",
+        "void F<T>(Dictionary<T,int> xs) where T : Equatable {}",
+        "void F<T>(T x) { Accept(x); }",
+        "void F() { Accept<Plain>(Plain(1)); }",
+        "void F() { let x = Tag<Plain>.Empty; }",
+        "void F() { let x = Cell<Plain>(Plain(1)); }",
+        "void F() { let x = Set<Plain>(); }",
+        "void F() { let x = List<Set<Plain>>(); }",
+    ] {
+        check_error(&format!("{defs} {bad} int Main() {{ return 0; }}"), "E1501");
+    }
+}
+
+#[test]
+fn contracts_do_not_turn_into_values_or_ordinary_call_edges() {
+    let src = "interface A { int Read(int i); }
+        interface B { int Read(int n); }
+        type Reader : A, B { pub int Read(int x) { return x; } }
+        int Invoke<T>(T obj) where T : A, B { return obj.Read(42); }
+        int Main() { return Invoke(Reader()); }";
+    let checked = crate::check(src, true).unwrap();
+    let facts = &checked.facts;
+    let start = src.find("obj.Read(42)").unwrap();
+    let site = Span::new(start, start + "obj.Read(42)".len());
+    let call = &facts.dispatch[&site];
+    assert_eq!(call.receiver, Ty::Param("T".into()));
+    assert_eq!(call.interface, "A");
+    assert_eq!(call.method, "Read");
+    assert!(!facts.calls.contains_key("Invoke"));
+    assert_eq!(facts.calls["Main"][0].0, "Invoke");
+    for invalid in [
+        src.replace(" : A, B { pub", " { pub"),
+        src.replace("int Read(int n);", "int Read(mut int n);"),
+        src.replace("where T : A, B", "where T : A where T : B"),
+        src.replace("where T : A, B", "where U : A, B"),
+        src.replace("where T : A, B", "where T : Reader"),
+        src.replace("T obj", "A obj"),
+        src.replace("T obj", "List<A> obj"),
+    ] {
+        check_error(&invalid, "E1502");
+    }
+}
+
+#[test]
+fn borrow_restrictions_hold_in_unused_bodies_and_through_reborrows() {
+    let defs = "void Read<borrow U>(U x) {}
+        void Save<U>(U x) {}
+        void Forward<borrow S>(S item) { Read<S>(item); }
+        int Main() { Forward(42); return 0; }";
+    crate::check(defs, true).unwrap();
+    for bad in [
+        "let copy = item;",
+        "Save(item);",
+        "Save<S>(item);",
+        "let saved = Some(item);",
+        "let saved = [item];",
+        "let x = { yield item; };",
+        "let x = List<S>();",
+        "Read<List<S>>([]);",
+        "let r = move item;",
+    ] {
+        let source = defs.replace("Read<S>(item);", bad);
+        let d = check_error(&source, "E1503");
+        assert!(
+            d.related
+                .iter()
+                .any(|(s, _)| &source[s.start..s.end] == "borrow S"),
+            "{d:?}"
+        );
+    }
+    check_error(&defs.replace("S item", "List<S> item"), "E1503");
+    check_error(&defs.replace("S item", "move S item"), "E1503");
+}
+
+#[test]
+fn ignored_bindings_do_not_define_a_readable_name() {
+    let src = "void F(int _, int _) { let _ = 1; foreach (let _ in [2]) { let _ = 3; } }
+        int Main() { F(0,0); return 0; }";
+    run(src).unwrap();
+    reject(&src.replace("let _ = 3;", "let x = _;"), "E0103");
+}
+
+#[test]
+fn repeated_members_and_locals_always_refer_to_the_first_declaration() {
+    for src in [
+        "type Holder { void Set() {} int Set; int Set; } int Main(){return 0;}",
+        "int Main(){let x=1; let x=2; let x=3; return x;}",
+        "void F(int x, int x, int x){} int Main(){return 0;}",
+        "interface I { int Get(); int Get(); int Get(); } int Main(){return 0;}",
+    ] {
+        let errors = run(src).unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors[0].related[0], errors[1].related[0]);
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.code == "E0101" && e.related[0].0.start < e.primary.start)
+        );
+    }
+}
+
+#[test]
+fn module_identity_grants_private_access_only_within_the_same_module() {
+    let mut p = parse("type Entry { int Key; int Get(){return this.Key;} }").unwrap();
+    p.functions = crate::parser::parse_file("int Main(){let e=Entry(1);return e.Get()+e.Key;}", 1)
+        .unwrap()
+        .functions;
+    assert_eq!(
+        check(&p)
+            .unwrap_err()
+            .iter()
+            .filter(|e| e.code == "E0604")
+            .count(),
+        3
+    );
+    p.modules.insert(0, "core".into());
+    p.modules.insert(1, "core".into());
+    check(&p).unwrap();
+    p.modules.insert(1, "other".into());
+    assert_eq!(
+        check(&p)
+            .unwrap_err()
+            .iter()
+            .filter(|e| e.code == "E0604")
+            .count(),
+        3
+    );
+}
+
 #[test]
 fn owner_and_function_arguments_survive_inference_and_optional_chains() {
     let src = "type Box<T> { T Item; T Read() { return this.Item; } }
@@ -172,7 +372,8 @@ fn declarations_and_returns() {
         reject(src, code);
     }
     run("int Main(){return F(true);} int F(bool b){if(b){return 1;}else{while(true){}}}").unwrap();
-    run("int Main(){let n=1; {var n=n; n+=2;} return n;}").unwrap();
+    run("int Main(){let n=1; {var inner=n; inner+=2;} return n;}").unwrap();
+    reject("int Main(){let n=1; {var n=n; n+=2;} return n;}", "E1401");
 }
 
 #[test]
@@ -414,6 +615,10 @@ fn short_circuit_correlates_move_with_the_only_returning_branch() {
 
 #[test]
 fn loop_back_edges_and_shadowing() {
+    reject(
+        &build("while(c){let b=StringBuilder(); Take(move b);} Add(mut b);"),
+        "E1401",
+    );
     for stmt in [
         "while(c){Take(move b);}",
         "while(Take(move b)){}",
@@ -426,7 +631,7 @@ fn loop_back_edges_and_shadowing() {
         "while(c){Take(move b); b=StringBuilder();} Add(mut b);",
         "while(c){b=StringBuilder(); Take(move b);}",
         "while(c){Take(move b); return;} Add(mut b);",
-        "while(c){let b=StringBuilder(); Take(move b);} Add(mut b);",
+        "while(c){let inner=StringBuilder(); Take(move inner);} Add(mut b);",
         "while(c){while(c){Add(mut b);} Take(move b); b=StringBuilder();}",
     ] {
         run(&build(stmt)).unwrap();
@@ -644,7 +849,14 @@ fn outer_loans_survive_assignments_in_block_arguments() {
             assert_eq!(d.related[0].1, "previous_borrow");
         }
     }
-    run(&src("Read(t,{var t=T(1); t.X=2;yield t.X;}); t.X=3;")).unwrap();
+    run(&src(
+        "Read(t,{var inner=T(1); inner.X=2;yield inner.X;}); t.X=3;",
+    ))
+    .unwrap();
+    reject(
+        &src("Read(t,{var t=T(1); t.X=2;yield t.X;}); t.X=3;"),
+        "E1401",
+    );
     reject(
         &main_with(r#"var b=StringBuilder(); b.Append({b=StringBuilder();yield "a";});"#),
         "E0204",

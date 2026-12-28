@@ -15,9 +15,9 @@ corpus = driver["CORPUS"]
 main, hole, empty, *_ = corpus["manual"]()
 
 
-def events(case):
+def events(case, version=2):
     return [*case.nodes, *(dict(event="Diagnostic", **d) for d in case.diagnostics or []),
-            dict(event="Summary", version=1, status="error" if case.exit else "ok",
+            dict(event="Summary", version=version, status="error" if case.exit else "ok",
                  bytes=len(case.data), nodes=len(case.nodes), errors=len(case.diagnostics or []),
                  truncated=False)]
 
@@ -26,8 +26,8 @@ def serialize(items):
     return b"".join(json.dumps(item, sort_keys=True).encode() + b"\n" for item in items)
 
 
-def validate(case, data):
-    driver["validate"](case, data, driver["Result"]())
+def validate(case, data, version=2):
+    driver["validate"](case, data, driver["Result"](), version)
 
 
 def emit(items, exit_code=0):
@@ -54,11 +54,97 @@ class Contract(unittest.TestCase):
                     seen.add(case.name)
                     if case.nodes is not None:
                         validate(case, serialize(events(case)))
+                        validate(case, serialize(events(case, 1)), 1)
                     for expected in case.diagnostics or []:
                         if expected.get("found", "EOF") != "EOF":
                             start = expected["start"]
                             value = expected["found"].encode()
                             self.assertEqual(case.data[start:expected.get("end", start + len(value))], value)
+
+    def test_protocol_version_is_mandatory(self):
+        for version in (1, 2):
+            with self.assertRaisesRegex(ValueError, "Summary"):
+                validate(main, serialize(events(main, version)), 3 - version)
+
+    def test_source_coverage(self):
+        root = driver["ROOT"]
+        old = {case.name: case.data for case in driver["source_cases"](1)}
+        current = {case.name: case.data for case in driver["source_cases"](2)}
+        for label, data in old.items():
+            path = "tests/fixtures/v03/" + label if label.startswith("selfhost/") else label
+            self.assertEqual(current[path], data, path)
+        for folder in ("selfhost/src", "std"):
+            for source in (root / folder).rglob("*.lite"):
+                if source.is_file():
+                    path = source.relative_to(root).as_posix()
+                    self.assertEqual(current[path], source.read_bytes(), path)
+
+    def test_v2_handwritten_trees(self):
+        names = set()
+        for case in driver["V2"]["cases"](corpus):
+            with self.subTest(case=case.name):
+                self.assertNotIn(case.name, names)
+                names.add(case.name)
+                validate(case, serialize(events(case)))
+                if case.name in ("v2/contextual-words", "v2/empty-call", "v2/plain-borrow", "v2/missing-alias"):
+                    validate(case, serialize(events(case, 1)), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "v2 syntax"):
+                        validate(case, serialize(events(case, 1)), 1)
+
+    def test_v2_structure_even_without_oracle(self):
+        cases = {c.name: c for c in driver["V2"]["cases"](corpus)}
+        for label, selector, fields in [
+            ("import", dict(text="syntax.scanner"), dict(text="syntax.other")),
+            ("import", dict(role="alias"), dict(text="scanner")),
+            ("implements", dict(kind="TypeDecl"), dict(flags=["key", "pub"])),
+            ("implements", dict(role="implements"), dict(text="Named")),
+            ("interface", dict(kind="Function"), dict(flags=["pub", "mut"])),
+            ("borrow", dict(mode="borrow"), dict(mode="mut")),
+            ("borrow", dict(mode="borrow"), dict(text="T")),
+            ("borrow", dict(role="parameter"), dict(mode="borrow")),
+            ("borrow", dict(role="bound"), dict(role="implements")),
+            ("Set/explicit", dict(role="type_arg"), dict(role="arg")),
+            ("Set/inferred", dict(kind="Collection"), dict(text="Dictionary")),
+            ("Dictionary/explicit", dict(kind="Pair"), dict(kind="Binary", op="+")),
+            ("Dictionary/inferred", dict(kind="Pair"), dict(role="key")),
+            ("list-spread", dict(kind="Spread"), dict(role="value")),
+        ]:
+            original = cases["v2/" + label]
+            case = corpus["Case"]("structure", original.data)
+            items = copy.deepcopy(events(original))
+            next(e for e in items if driver["matches"](e, selector)).update(fields)
+            with self.subTest(label=label, fields=fields), self.assertRaises(ValueError):
+                validate(case, serialize(items))
+
+    def test_borrow_recovery_without_oracle(self):
+        original = next(c for c in driver["V2"]["cases"](corpus) if c.name == "v2/borrow-on-record")
+        case = corpus["Case"]("modifier", original.data, 1)
+        validate(case, serialize(events(original)))
+        for fields in (dict(recovery="error_node"), dict(found="borrow"), dict(expected=["identifier"]),
+                       dict(skipped=dict(start=7, end=15)),
+                       dict(start=14, end=15, skipped=dict(start=14, end=15))):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                broken = events(original)
+                broken[-2].update(fields)
+                validate(case, serialize(broken))
+
+        # Even with consistent totals, silently dropping the modifier is invalid.
+        missing = events(original)
+        missing.pop(-2)
+        missing[-1].update(status="ok", errors=0)
+        with self.assertRaisesRegex(ValueError, "modifier"):
+            validate(corpus["Case"]("silent", original.data), serialize(missing))
+
+        # An ordinary parameter named borrow is not a rejected modifier.
+        plain = next(c for c in driver["V2"]["cases"](corpus) if c.name == "v2/plain-borrow")
+        extra = events(plain)
+        at = plain.data.index(b"borrow")
+        extra.insert(-1, dict(event="Diagnostic", code="E1503", recovery="synchronize",
+                              start=at, end=at + 6, skipped=dict(start=at, end=at + 6)))
+        extra[-1].update(status="error", errors=1)
+        with self.assertRaisesRegex(ValueError, "modifier"):
+            validate(corpus["Case"]("spurious", plain.data, 1), serialize(extra))
 
     def test_jsonl(self):
         good = serialize(events(empty))

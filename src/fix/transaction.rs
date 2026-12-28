@@ -88,13 +88,15 @@ fn read(file: &mut File) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) struct Input {
+pub(crate) struct Input {
+    relative: String,
     path: PathBuf,
     id: Identity,
     pub original: Vec<u8>,
     pub updated: Option<Vec<u8>>,
     pub status: &'static str,
     pub backup: Option<PathBuf>,
+    backup_id: Option<Identity>,
     pub error: Option<String>,
 }
 
@@ -108,21 +110,34 @@ impl Input {
         {
             return Err(io::Error::other("需要同目录的 .lite 源文件"));
         }
-        let path = dir.join(name);
+        Self::capture_relative(dir, name)
+    }
+
+    /// The caller pins directories before capturing any project inputs.
+    pub(crate) fn capture_relative(dir: &Path, name: &str) -> io::Result<Self> {
+        if !valid_relative(name) {
+            return Err(io::Error::other("无效的项目相对路径"));
+        }
+        let path = dir.join(PathBuf::from_iter(name.split('/')));
+        if path.parent().unwrap().canonicalize()? != path.parent().unwrap() {
+            return Err(io::Error::other("拒绝链接或项目外路径"));
+        }
         let (mut file, id) = open(&path, false)?;
         Ok(Self {
+            relative: name.to_owned(),
             path,
             id,
             original: read(&mut file)?,
             updated: None,
             status: "unchanged",
             backup: None,
+            backup_id: None,
             error: None,
         })
     }
 
     pub fn name(&self) -> &str {
-        self.path.file_name().unwrap().to_str().unwrap()
+        &self.relative
     }
 
     pub fn result(&self) -> &[u8] {
@@ -146,6 +161,11 @@ impl Input {
                 .with_file_name(format!(".lite-fix-{}-{index}.bak", std::process::id()));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(0);
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -156,6 +176,7 @@ impl Input {
                 Err(e) => return Err(e),
                 Ok(mut file) => {
                     self.backup = Some(path);
+                    self.backup_id = Some(identity(&file)?);
                     file.write_all(&self.original)?;
                     return file.sync_all();
                 }
@@ -171,7 +192,7 @@ impl Input {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub(crate) enum Step {
     Snapshot,
     Writing(usize),
     Replaced(usize),
@@ -202,15 +223,98 @@ fn overwrite(
     Ok(())
 }
 
-type Hook<'a> = dyn FnMut(Step) -> io::Result<()> + 'a;
+pub(crate) type Hook<'a> = dyn FnMut(Step) -> io::Result<()> + 'a;
 
-fn replace(inputs: &mut [Input], hook: &mut Hook) -> Result<(), String> {
+pub(crate) fn valid_relative(name: &str) -> bool {
+    !name.contains([':', '\\', '\0'])
+        && name
+            .split('/')
+            .all(|s| !s.is_empty() && !s.ends_with(['.', ' ']))
+}
+
+// On Windows hold the directory chain without FILE_SHARE_DELETE, so the
+// verified parent of a source or backup cannot be renamed out from under us.
+pub(crate) fn pin_directory(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_dir() || path.canonicalize()? != path {
+        return Err(io::Error::other("目录不是原始项目目录"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        options.custom_flags(0x0220_0000).share_mode(3);
+    }
+    let dir = options.open(path)?;
+    let metadata = dir.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("拒绝目录重解析点"));
+        }
+    }
+    if !metadata.is_dir() {
+        return Err(io::Error::other("无效源码目录"));
+    }
+    Ok(dir)
+}
+
+fn remove_backup(path: &Path, input: &Input) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // GENERIC_READ | DELETE; hold this exact file until disposition.
+        options
+            .access_mode(0x8001_0000)
+            .custom_flags(0x0020_0000)
+            .share_mode(0);
+    }
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("备份路径已变更"));
+    }
+    let mut file = options.open(path)?;
+    if input.backup_id.as_ref() != Some(&identity(&file)?) || read(&mut file)? != input.original {
+        return Err(io::Error::other("备份不完整或已变更"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetFileInformationByHandle(
+                file: *mut std::ffi::c_void,
+                class: i32,
+                info: *const u32,
+                len: u32,
+            ) -> i32;
+        }
+        // SAFETY: FileDispositionInfo (4) takes one BOOL and the handle and
+        // disposition remain valid throughout the synchronous call.
+        if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &1, 4) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    fs::remove_file(path)
+}
+
+fn replace(
+    inputs: &mut [Input],
+    hook: &mut Hook,
+    check: &mut dyn FnMut(bool) -> Result<(), String>,
+) -> Result<(), String> {
     hook(Step::Snapshot).map_err(|e| e.to_string())?;
     for input in &mut *inputs {
         input
             .verify(&input.original, input.updated.is_some())
             .map_err(|e| input.failure("failed", e))?;
     }
+    check(false)?;
     for input in inputs.iter_mut().filter(|i| i.updated.is_some()) {
         input.save().map_err(|e| input.failure("failed", e))?;
     }
@@ -255,12 +359,20 @@ fn replace(inputs: &mut [Input], hook: &mut Hook) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    check(true)
 }
 
 pub(super) fn commit(inputs: &mut [Input], hook: &mut Hook) -> Result<(), String> {
+    commit_checked(inputs, hook, |_| Ok(()))
+}
+
+pub(crate) fn commit_checked(
+    inputs: &mut [Input],
+    hook: &mut Hook,
+    mut check: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(), String> {
     let mut errors = vec![];
-    if let Err(e) = replace(inputs, hook) {
+    if let Err(e) = replace(inputs, hook, &mut check) {
         errors.push(e);
         for (index, input) in inputs.iter_mut().enumerate().rev() {
             if input.status != "applied" {
@@ -277,17 +389,18 @@ pub(super) fn commit(inputs: &mut [Input], hook: &mut Hook) -> Result<(), String
     }
     for input in inputs {
         if input.status == "rollback_failed" {
+            if let Some(path) = &input.backup {
+                errors.push(format!(
+                    "{} 回滚失败，已保留备份 {}",
+                    input.name(),
+                    path.display()
+                ));
+            }
             continue;
         }
         if let Some(path) = &input.backup {
             // Never remove a backup which someone else has edited.
-            let cleanup = open(path, false).and_then(|(mut f, _)| {
-                if read(&mut f)? != input.original {
-                    return Err(io::Error::other("备份不完整或已变更"));
-                }
-                drop(f);
-                fs::remove_file(path)
-            });
+            let cleanup = remove_backup(path, input);
             if let Err(e) = cleanup {
                 errors.push(format!("无法清理备份 {}，{e}", path.display()));
             } else {

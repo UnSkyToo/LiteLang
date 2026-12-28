@@ -1,0 +1,75 @@
+import std.identity;
+
+// Identity includes the pool even when two snapshots have identical contents.
+key type Slot {
+    int Owner;
+    int Index;
+
+    int Local(int owner) {
+        if (this.Owner != owner || this.Index < 0) { return -1; }
+        return this.Index;
+    }
+}
+
+pub key type NameId { Slot At; }
+pub key type ScopeId { Slot At; }
+pub key type SymbolId { Slot At; }
+pub key type UseId { Slot At; }
+pub key type FileId { Slot At; }
+pub key type ModuleId { Slot At; }
+
+pub key type LookupKey {
+    pub ScopeId Scope;
+    pub NameId Name;
+    pub constructor;
+}
+
+// One pool per analysis, shared by all reachable files and targets.
+pub unique mutable type Pool {
+    int Owner;
+    mut DictionaryBuilder<string, NameId> ByText;
+    mut ListBuilder<string> Spellings;
+
+    pub int Count() { return this.Spellings.Count; }
+
+    pub mut NameId Intern(string text) {
+        let next = NameId(Slot(this.Owner, this.Spellings.Count));
+        match (this.ByText.Insert(text, next)) {
+            InsertResult<NameId>.Existing(first) => { return first; }
+            InsertResult<NameId>.Inserted => {
+                this.Spellings.Add(text);
+                return next;
+            }
+        }
+    }
+
+    pub mut NameId InternView(StringView text) {
+        if (let first = this.ByText.TryGetView(text)) { return first; }
+        // On a miss the dictionary and reverse index share one owned string.
+        return this.Intern(text.ToOwned());
+    }
+
+    pub int NameIndex(NameId id) { return id.At.Local(this.Owner); }
+
+    pub string? Text(NameId id) {
+        return this.Spellings.TryGet(this.NameIndex(id));
+    }
+
+    // The resolver owns these tables. It supplies the row at registration and
+    // checks the resulting local index against the corresponding table on read.
+    pub ScopeId Scope(int index) { return ScopeId(Slot(this.Owner, index)); }
+    pub SymbolId Symbol(int index) { return SymbolId(Slot(this.Owner, index)); }
+    pub UseId Use(int index) { return UseId(Slot(this.Owner, index)); }
+    pub FileId File(int index) { return FileId(Slot(this.Owner, index)); }
+    pub ModuleId Module(int index) { return ModuleId(Slot(this.Owner, index)); }
+
+    pub int ScopeIndex(ScopeId id) { return id.At.Local(this.Owner); }
+    pub int Index(SymbolId id) { return id.At.Local(this.Owner); }
+    pub int UseIndex(UseId id) { return id.At.Local(this.Owner); }
+    pub int FileIndex(FileId id) { return id.At.Local(this.Owner); }
+    pub int ModuleIndex(ModuleId id) { return id.At.Local(this.Owner); }
+}
+
+pub Pool Start() {
+    return Pool(identity.Next(), DictionaryBuilder<string, NameId>(), ListBuilder<string>());
+}

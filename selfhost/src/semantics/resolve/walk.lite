@@ -1,0 +1,213 @@
+import semantics.names;
+import syntax.ast;
+
+// A declaration's type parameters are visible throughout its signature,
+// including the return type, and in the body of each of its methods.
+void DeclarationBody(mut Index index, ast.Tree tree, names.ScopeId outer, ast.Node node) {
+    let file = index.Region(outer).At.File;
+    if (let name = Part(tree, node, "name")) {
+        let at = Location(file, name.Location);
+        if (let owner = index.Headers.TryGet(at)) {
+            let extent = Location(file, node.Location);
+            let signature = index.Open("signature", extent, Some(outer), Some(owner));
+            foreach (let edge in node.Children) {
+                if (edge.Role == "type_param") {
+                    BindName(mut index, signature, Child(tree, edge.Child), "type_parameter");
+                }
+            }
+            foreach (let edge in node.Children) {
+                let role = edge.Role;
+                if (role == "type_param" || role == "name" || role == "body") { continue; }
+                let part = Child(tree, edge.Child);
+                if (part.Kind == "Function") {
+                    DeclarationBody(mut index, tree, signature, part);
+                } else if (role == "member" || role == "variant" || role == "param") {
+                    foreach (let item in part.Children) {
+                        if (item.Role == "type" || item.Role == "payload") {
+                            Walk(mut index, tree, signature, Child(tree, item.Child), "type");
+                        }
+                    }
+                } else {
+                    Walk(mut index, tree, signature, part, "type");
+                }
+            }
+            if (node.Kind == "Function") {
+                let block = Part(tree, node, "body");
+                let scope = {
+                    if (let body = block) {
+                        yield index.Open("function", Location(file, body.Location), Some(signature), Some(owner));
+                    }
+                    yield index.Open("parameters", extent, Some(signature), Some(owner));
+                };
+                foreach (let edge in node.Children) {
+                    if (edge.Role == "param") {
+                        let param = Child(tree, edge.Child);
+                        if (let parameter = Part(tree, param, "name")) {
+                            BindName(mut index, scope, parameter, "parameter");
+                        }
+                    }
+                }
+                if (let body = block) { Statements(mut index, tree, scope, body); }
+            }
+        }
+    }
+}
+
+void Bodies(mut Index index) {
+    var i = 0;
+    while (i < index.Project.Files.Count) {
+        let tree = index.Project.Files[i].Tree;
+        let scope = index.FileScopes[i];
+        let root = Child(tree, tree.Root);
+        foreach (let edge in root.Children) {
+            if (edge.Role == "decl") {
+                DeclarationBody(mut index, tree, scope, Child(tree, edge.Child));
+            }
+        }
+        i += 1;
+    }
+}
+
+void Statements(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node body) {
+    foreach (let edge in body.Children) {
+        Walk(mut index, tree, scope, Child(tree, edge.Child), "read");
+    }
+}
+
+// A grouped block expression includes the surrounding parentheses in the
+// expression extent. Its lexical scope runs from brace to brace only.
+int Brace(string text, int start, int end, byte wanted) {
+    var i = start;
+    while (i < end) {
+        let b = text.ByteAt(i);
+        if (b == wanted) { return i; }
+        if (b == b'/' && i + 1 < end && text.ByteAt(i + 1) == b'/') {
+            while (i < end && text.ByteAt(i) != b'\r' && text.ByteAt(i) != b'\n') {
+                i += 1;
+            }
+        } else { i += 1; }
+    }
+    return end;
+}
+
+Site BlockSite(ast.Tree tree, names.FileId file, ast.Node body) {
+    let span = body.Location;
+    if (body.Kind != "BlockExpr" || span.Start == span.End || tree.Source.ByteAt(span.Start) == b'{') {
+        return Location(file, span);
+    }
+    let open = Brace(tree.Source, span.Start, span.End, b'{');
+    if (open == span.End) { return Location(file, span); }
+    var after = open + 1;
+    if (body.Children.Count > 0) {
+        after = Child(tree, body.Children[body.Children.Count - 1].Child).Location.End;
+    }
+    let close = Brace(tree.Source, after, span.End, b'}');
+    if (close == span.End) { return Site(file, open, after); }
+    return Site(file, open, close + 1);
+}
+
+void Nested(mut Index index, ast.Tree tree, names.ScopeId outer, ast.Node body,
+            ast.Node? binding, ast.Node enclosing) {
+    let parent = index.Region(outer);
+    let block = body.Kind == "Block" || body.Kind == "BlockExpr";
+    var scope = outer;
+    if (block) {
+        scope = index.Open("block", BlockSite(tree, parent.At.File, body), Some(outer), parent.Owner);
+    }
+    if (let name = binding) {
+        if (name.Data != "_") {
+            if (!block) {
+                scope = index.Open("arm", Location(parent.At.File, enclosing.Location), Some(outer), parent.Owner);
+            }
+            BindName(mut index, scope, name, "local");
+        }
+    }
+    if (block) { Statements(mut index, tree, scope, body); }
+    else { Walk(mut index, tree, scope, body, "read"); }
+}
+
+void Branch(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node) {
+    let binding = Part(tree, node, "binding");
+    foreach (let edge in node.Children) {
+        if (edge.Role == "binding") { continue; }
+        let child = Child(tree, edge.Child);
+        if (edge.Role == "then" || edge.Role == "body") {
+            Nested(mut index, tree, scope, child, binding, node);
+        } else {
+            Walk(mut index, tree, scope, child, "read");
+        }
+    }
+}
+
+void Binding(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node) {
+    // Neither a let nor an earlier field of a destructure can see any new
+    // name while the initializer is being bound.
+    foreach (let edge in node.Children) {
+        if (edge.Role != "name") {
+            Walk(mut index, tree, scope, Child(tree, edge.Child), "read");
+        }
+    }
+    foreach (let edge in node.Children) {
+        if (edge.Role == "name") { BindName(mut index, scope, Child(tree, edge.Child), "local"); }
+        if (edge.Role == "field") {
+            if (let target = Part(tree, Child(tree, edge.Child), "binding")) {
+                BindName(mut index, scope, target, "local");
+            }
+        }
+    }
+}
+
+string ChildRole(ast.Node parent, string role) {
+    if (role == "target") {
+        if (parent.Kind == "Assign") { return "write"; }
+        if (parent.Kind == "Call") { return "call"; }
+    }
+    if (parent.Kind == "Argument" || parent.Kind == "Unary") {
+        if (parent.Data == "move") { return "move"; }
+        if (parent.Data == "mut") { return "write"; }
+    }
+    if (role == "mapping") { return "variant"; }
+    if (role == "name" && (parent.Kind == "FieldUpdate" || parent.Kind == "FieldBind")) {
+        return "field";
+    }
+    if (parent.Kind == "Constraint" || role == "type_arg") { return "type"; }
+    return "read";
+}
+
+void Walk(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node, string role) {
+    let kind = node.Kind;
+    if (kind == "Bind" || kind == "Destructure") {
+        Binding(mut index, tree, scope, node);
+        return;
+    }
+    if (kind == "If" || kind == "Foreach" || kind == "Arm") {
+        Branch(mut index, tree, scope, node);
+        return;
+    }
+    if (kind == "Block" || kind == "BlockExpr") {
+        Nested(mut index, tree, scope, node, None, node);
+        return;
+    }
+    if (kind == "Member" || kind == "OptionalMember" || kind == "Name" || kind == "Call") {
+        ExpressionPath(mut index, tree, scope, node, role);
+        return;
+    }
+    if (kind == "Shared") {
+        foreach (let edge in node.Children) {
+            let child = Child(tree, edge.Child);
+            if (edge.Role == "type" && child.Kind == "Type") {
+                Path(mut index, tree, scope, child, "construct");
+                TypeArguments(mut index, tree, scope, child);
+            } else { Walk(mut index, tree, scope, child, "read"); }
+        }
+        return;
+    }
+    if (kind == "Type") { Path(mut index, tree, scope, node, "type"); }
+    if (kind == "Pattern") { Path(mut index, tree, scope, node, "variant"); }
+    if (kind == "Collection") { Path(mut index, tree, scope, node, "construct"); }
+    foreach (let edge in node.Children) {
+        if (edge.Role != "binding") {
+            Walk(mut index, tree, scope, Child(tree, edge.Child), ChildRole(node, edge.Role));
+        }
+    }
+}

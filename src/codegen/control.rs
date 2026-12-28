@@ -100,7 +100,10 @@ impl Emitter<'_, '_> {
                     .get(&format!("{n}.{}", name.text))
                     .is_some_and(|f| f.ret.ty == dst.ty),
                 Ty::List(t) => name.text == "TryGet" || (name.text == "Get" && **t == dst.ty),
-                _ => false,
+                ty => ty.table().is_some_and(|(_, value, _)| {
+                    matches!(name.text.as_str(), "TryGet" | "TryGetView")
+                        || (name.text == "Get" && value == Some(&dst.ty))
+                }),
             };
             if flattened {
                 self.method(&receiver, &name.text, args, dst, span)?;
@@ -124,6 +127,9 @@ impl Emitter<'_, '_> {
                 Ty::String => format!("call i32 @lite_bytes(ptr {value})"),
                 Ty::Char => format!("call i32 @lite_utf8_length(i32 {value})"),
                 Ty::List(_) => format!("call i32 @lite_list_count(ptr {value})"),
+                ref ty if ty.table().is_some() => {
+                    format!("call i32 @lite_table_count(ptr {value})")
+                }
                 _ => return Err(format!("invalid optional property {}", name.text)),
             };
             let result = self.slot(Ty::Int);

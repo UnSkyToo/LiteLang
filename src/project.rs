@@ -1,5 +1,5 @@
-//! A compilation session owns the original source for every file. Only the
-//! entry path is supplied by the CLI; imports cannot escape its directory.
+//! File-mode discovery and lowering of one target's modules for type checking.
+//! A project snapshot owns the raw trees and assigns file IDs across targets.
 use crate::{ProjectError, ast::*, diag::Diagnostic, parser};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,6 +12,8 @@ mod tests;
 #[derive(Debug, Default)]
 pub struct Sources {
     pub files: Vec<Source>,
+    /// First file of the entry module. Project dependencies can precede it.
+    pub entry_file: FileId,
     /// Recoverable failures belong to the same snapshot as the partial tree.
     pub diagnostics: Vec<Diagnostic>,
     pub truncated: bool,
@@ -27,6 +29,13 @@ pub struct Source {
 
 impl Sources {
     pub(crate) fn sort(&self, errors: &mut [Diagnostic]) {
+        // A missing Main has no declaration span of its own.
+        for error in errors
+            .iter_mut()
+            .filter(|d| d.code == "E0102" && d.primary == Span::default())
+        {
+            error.primary.file = self.entry_file;
+        }
         // The type checker has the end of the receiver, but the AST does
         // not store the opening bracket. Resolve that token in the original
         // snapshot before ordering or assigning diagnostic IDs. A comment
@@ -80,6 +89,9 @@ pub fn standard(name: &str) -> Option<&'static str> {
         "std.ascii" => Some(include_str!("../std/ascii.lite")),
         "std.io" => Some(include_str!("../std/io.lite")),
         "std.identity" => Some(include_str!("../std/identity.lite")),
+        "std.fs" => Some(include_str!("../std/fs.lite")),
+        "std.path" => Some(include_str!("../std/path.lite")),
+        "std.env" => Some(include_str!("../std/env.lite")),
         _ => None,
     }
 }
@@ -106,10 +118,57 @@ pub(crate) fn load(entry: &str, api: bool) -> Result<(Sources, Program), Project
     load_sources(&name, &bytes, &provider, api)
 }
 
-#[derive(Default)]
+type Imports = BTreeMap<String, (String, Span)>;
+
 struct Unit {
     tree: Program,
-    imports: BTreeMap<String, (FileId, Span)>,
+    imports: Imports,
+    embedded: bool,
+}
+
+impl Unit {
+    fn new(tree: Program, embedded: bool, errors: &mut Vec<Diagnostic>) -> Self {
+        let mut imports = Imports::new();
+        let mut paths = BTreeMap::new();
+        for path in &tree.imports {
+            let (alias, site) = qualifier(&tree, path);
+            if let Some(&(_, first)) = imports.get(alias) {
+                errors.push(
+                    Diagnostic::new("E0602", site, format!("重复导入或限定名冲突 {alias}"))
+                        .related(first, "previous_import"),
+                );
+            } else {
+                if let Some(&first) = paths.get(&path.text) {
+                    errors.push(
+                        Diagnostic::new("E0602", site, format!("重复导入 {}", path.text))
+                            .related(first, "previous_import"),
+                    );
+                } else {
+                    paths.insert(&path.text, site);
+                }
+                imports.insert(alias.into(), (path.text.clone(), site));
+            }
+        }
+        Self {
+            tree,
+            imports,
+            embedded,
+        }
+    }
+}
+
+fn qualifier<'a>(tree: &'a Program, path: &'a Name) -> (&'a str, Span) {
+    if let Some(alias) = tree.aliases.get(&path.span) {
+        return (&alias.text, alias.span);
+    }
+    let last = path.text.rsplit('.').next().unwrap();
+    (
+        last,
+        Span {
+            start: path.span.end - last.len(),
+            ..path.span
+        },
+    )
 }
 
 #[derive(Default)]
@@ -149,10 +208,17 @@ impl Loader {
                     if let Some((at, token)) = &error.inserted {
                         let tree = &mut parsed.program;
                         match token.as_str() {
-                            ";" => tree.imports.retain(|i| i.span.end != at.start),
+                            ";" => {
+                                tree.imports.retain(|i| {
+                                    tree.aliases.get(&i.span).map_or(i.span.end, |a| a.span.end)
+                                        != at.start
+                                });
+                                tree.aliases.retain(|_, alias| alias.span.end != at.start);
+                            }
                             "}" => {
                                 tree.types.retain(|t| t.span.end != at.start);
                                 tree.enums.retain(|e| e.span.end != at.start);
+                                tree.interfaces.retain(|i| i.span.end != at.start);
                                 tree.functions.retain(|f| f.span.end != at.start);
                             }
                             _ => {}
@@ -173,10 +239,8 @@ impl Loader {
             text,
             imports: tree.imports.clone(),
         });
-        self.units.push(Unit {
-            tree,
-            ..Unit::default()
-        });
+        let embedded = path == module && standard(module).is_some_and(|s| s.as_bytes() == bytes);
+        self.units.push(Unit::new(tree, embedded, &mut self.errors));
         file
     }
 
@@ -193,7 +257,8 @@ impl Loader {
             *next += 1;
             let name = import.text.as_str();
             let site = import.span;
-            let alias = name.rsplit('.').next().unwrap();
+            let unit = &self.units[file];
+            let (alias, alias_site) = qualifier(&unit.tree, &import);
             if name == "std" || (!valid_segment(name) && standard(name).is_none()) {
                 self.errors.push(Diagnostic::new(
                     "E0601",
@@ -202,11 +267,7 @@ impl Loader {
                 ));
                 continue;
             }
-            if let Some(&(_, first)) = self.units[file].imports.get(alias) {
-                self.errors.push(
-                    Diagnostic::new("E0602", site, format!("重复导入或限定名冲突 {alias}"))
-                        .related(first, "previous_import"),
-                );
+            if unit.imports[alias].1 != alias_site {
                 continue;
             }
             let before = self.units.len();
@@ -232,7 +293,6 @@ impl Loader {
                     }
                 }
             };
-            self.units[file].imports.insert(alias.into(), (id, site));
             if let Some(&start) = active.get(&id) {
                 let chain = stack[start..]
                     .iter()
@@ -278,18 +338,90 @@ pub(crate) fn load_sources(
         bytes,
     );
     loader.visit_imports(provider)?;
-    let mut program = resolve::merge(&loader.sources, loader.units, &mut loader.errors);
-    loader.sources.sort(&mut loader.errors);
     loader.sources.diagnostics = loader.errors;
+    let root = loader.sources.files[0].module.clone();
+    Ok(finish(
+        loader.sources,
+        loader.units.into_iter().enumerate().collect(),
+        &root,
+        api,
+    ))
+}
+
+/// Preserve union file IDs, even when the entry is not file zero. Only trees
+/// in the selected closure are copied and rewritten. No provider is consulted.
+pub fn assemble(snapshot: &crate::workspace::Snapshot, target: &str) -> (Sources, Program) {
+    let selected = |file: &crate::workspace::Input| file.targets.iter().any(|t| t == target);
+    let root = &snapshot.targets[target];
+    let mut sources = Sources {
+        entry_file: snapshot
+            .files
+            .iter()
+            .position(|file| selected(file) && file.module == *root)
+            .unwrap_or_default(),
+        files: snapshot
+            .files
+            .iter()
+            .map(|file| Source {
+                path: file.path.clone(),
+                module: file.module.clone(),
+                text: file.text.clone(),
+                imports: file.tree.imports.clone(),
+            })
+            .collect(),
+        diagnostics: snapshot
+            .diagnostics
+            .iter()
+            .filter(|d| snapshot.files.get(d.primary.file).is_none_or(selected))
+            .cloned()
+            .collect(),
+        truncated: snapshot.truncated,
+    };
+    let mut units = Vec::new();
+    for (id, file) in snapshot
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| selected(f))
+    {
+        let embedded = file.embedded
+            && file.path == file.module
+            && standard(&file.module).is_some_and(|s| s == file.text && s.as_bytes() == file.bytes);
+        units.push((
+            id,
+            Unit::new(file.tree.clone(), embedded, &mut sources.diagnostics),
+        ));
+    }
+    finish(
+        sources,
+        units,
+        root,
+        snapshot.request.api && !snapshot.request.project,
+    )
+}
+
+fn finish(
+    mut sources: Sources,
+    units: Vec<(FileId, Unit)>,
+    root: &str,
+    api: bool,
+) -> (Sources, Program) {
+    let mut errors = std::mem::take(&mut sources.diagnostics);
+    let mut program = resolve::merge(&sources, units, root, &mut errors);
+    sources.sort(&mut errors);
+    sources.diagnostics = errors;
     program.allow_library = api && !program.functions.iter().any(|f| f.name.text == "Main");
     add_builtins(&mut program);
-    Ok((loader.sources, program))
+    (sources, program)
 }
 
 pub fn add_builtins(program: &mut Program) {
     let span = Span::at(FileId::MAX, 0, 0);
     for ty in ["ByteError", "ScalarError"] {
         program.types.push(TypeDecl {
+            key: false,
+            implements: vec![],
+            constraints: vec![],
             type_params: vec![],
             unique: false,
             constructor: Some(span),

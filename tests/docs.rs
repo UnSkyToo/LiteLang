@@ -9,6 +9,19 @@ fn blocks<'a>(doc: &'a str, language: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn lookup_example_and_selfhost_manifest_match_the_documented_bytes() {
+    let doc = include_str!("../docs/design/v0.4.0/README.md");
+    let example = blocks(doc, "csharp")[0];
+    assert_eq!(example, include_str!("v04_language/lookup.lite"));
+    lite::check(example, true).unwrap();
+    let layout = include_str!("../docs/design/v0.4.0/modules.md");
+    assert_eq!(
+        blocks(layout, "toml")[0],
+        include_str!("../selfhost/lite.toml")
+    );
+}
+
+#[test]
 fn documented_programs_match_the_files_used_for_native_tests() {
     let programs = blocks(include_str!("../docs/design/v0.1.0/README.md"), "csharp");
     let builder = blocks(include_str!("../docs/design/v0.1.0/language.md"), "csharp")

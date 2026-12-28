@@ -128,7 +128,8 @@ if __name__ == "__main__":
         for task in TASKS:
             trial(args.lite.resolve(), args.out.resolve(), task, True)
     else:
-        with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="edits-") as tmp:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=args.out.resolve().parent, prefix="edits-") as tmp:
             report = [trial(args.lite.resolve(), Path(tmp), task, False) for task in TASKS]
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
         print("Five recorded v0.3 edits replayed")

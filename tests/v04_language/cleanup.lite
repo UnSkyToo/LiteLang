@@ -1,0 +1,38 @@
+enum Failure { Step(string) }
+
+string Part(int stop, int step) throws Failure {
+    let text = $"part{step}";
+    print(text);
+    if (step == stop) { throw Failure.Step("fail " + text); }
+    return text;
+}
+
+Dictionary<string, List<string>> Middle(int stop) throws Failure {
+    return Dictionary { "inner" + "key": [Part(stop, 3)?] };
+}
+
+int Finish(move DictionaryBuilder<string, List<string>> entries, string tail) {
+    print(tail);
+    return entries.Count;
+}
+
+int Work(int stop) throws Failure {
+    let prefix = ["start" + "!"];
+    var entries = DictionaryBuilder {
+        Part(stop, 1)?: [..prefix, Part(stop, 2)?],
+        ..Middle(stop)?,
+        Part(stop, 4)?: ["own" + "ed", Part(stop, 5)?],
+    };
+    let seen = Set { "a" + "b", ..Set { Part(stop, 6)? }, Part(stop, 7)? };
+    return Finish(move entries, Part(stop, 8)?) + seen.Count;
+}
+
+int Main() {
+    foreach (let stop in [2, 3, 5, 6, 8, 0]) {
+        match (Work(stop)) {
+            Ok(n) => { print($"ok {n}"); }
+            Err(error) => { match (error) { Failure.Step(message) => { print(message); } } }
+        }
+    }
+    return 42;
+}

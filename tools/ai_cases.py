@@ -48,7 +48,7 @@ def check_closed(exe, stream, data):
 
 def replay(lite, reference, folder, task, repair):
     folder.mkdir()
-    source = ROOT / "selfhost"
+    source = ROOT / "tests/fixtures/v03/selfhost"
     scanner, lexer = prepare(task, (source / "scanner.lite").read_text(encoding="utf8"),
                              (source / "lexer.lite").read_text(encoding="utf8"))
     file = folder / "lexer.lite"

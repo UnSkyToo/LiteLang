@@ -8,6 +8,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import tempfile
 import time
 
 
@@ -92,5 +93,9 @@ if __name__ == "__main__":
     for flag in ("--lite", "--folder", "--out"):
         parser.add_argument(flag, required=True, type=lambda v: Path(v).resolve())
     args = parser.parse_args()
-    result = measure(args.lite, args.folder)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.out.parent, prefix="scan-bench-") as directory:
+        for name in ("scanner.lite", "lexer.lite"):
+            shutil.copyfile(args.folder / name, Path(directory) / name)
+        result = measure(args.lite, Path(directory))
     args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")

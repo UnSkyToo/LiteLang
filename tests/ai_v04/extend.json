@@ -1,0 +1,22 @@
+{
+  "edits": [
+    {
+      "file": "src/cmd/lexer/main.lite",
+      "before": "        scanner.TokenKind.Symbol => EncodeEvent(\"Symbol\", at),",
+      "after": "        scanner.TokenKind.Symbol => EncodeEvent(\"Symbol\", at),\n        scanner.TokenKind.Colon => EncodeEvent(\"Colon\", at),"
+    },
+    {
+      "file": "src/cmd/lexer/main.lite",
+      "before": "        scanner.TokenKind.Symbol => { return false; }",
+      "after": "        scanner.TokenKind.Symbol => { return false; }\n        scanner.TokenKind.Colon => { return false; }"
+    },
+    {
+      "file": "src/syntax/parse/parse.lite",
+      "before": "        scanner.TokenKind.Symbol => Look(at, \"symbol\", \"\"),",
+      "after": "        scanner.TokenKind.Symbol => Look(at, \"symbol\", \"\"),\n        scanner.TokenKind.Colon => Look(at, \"symbol\", \"\"),"
+    }
+  ],
+  "need": [],
+  "extra_reads": [],
+  "reason": "仅在三个 match 中补入 Colon 分支，词法 JSON 输出 Colon 且不开启字符串，语法器按普通符号处理，两处均沿用原区间 at。"
+}

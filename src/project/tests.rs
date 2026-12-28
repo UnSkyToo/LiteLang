@@ -270,7 +270,12 @@ fn a_broken_body_preserves_its_imports_and_independent_failures() {
 
 #[test]
 fn invalid_bytes_end_the_file_without_completing_a_path_or_a_body() {
-    for tail in ["import partial", "int Bad(){ return "] {
+    for tail in [
+        "import partial",
+        "import partial as p",
+        "int Bad(){ return ",
+        "interface Bad { int Read();",
+    ] {
         let dir = files(&[("good", "pub int F(){return 1;}")]);
         let mut bytes = format!("import good; {tail}").into_bytes();
         let offset = bytes.len();
@@ -279,12 +284,283 @@ fn invalid_bytes_end_the_file_without_completing_a_path_or_a_body() {
         assert_eq!(&*dir.reads.borrow(), &["good"]);
         assert_eq!(program.functions.len(), 1);
         assert_eq!(program.functions[0].name.text, "good$F");
+        assert!(program.aliases.is_empty() && program.interfaces.is_empty());
         assert_eq!(sources.diagnostics.len(), 1, "{:?}", sources.diagnostics);
         let d = &sources.diagnostics[0];
         assert_eq!(d.code, "E0000");
         assert_eq!(d.primary, Span::new(offset, offset + 1));
         assert_eq!(d.recovery, Some("stop"));
     }
+}
+
+#[test]
+fn aliases_rewrite_interfaces_constraints_and_collection_items_in_file_mode() {
+    let dir = files(&[
+        (
+            "reader",
+            "import model as m;
+            pub interface Reader { m.Token Read(m.Token x) throws m.Fault; }
+            pub key type Box<T> : Reader where T : Key {
+                pub T Value;
+                pub m.Token Read(m.Token x) throws m.Fault {return x;}
+            }
+            pub enum Choice<T> where T : Reader { Ok(T) }
+            pub void Walk<borrow S>(S src) where S : Reader {
+                let data = Dictionary<m.Token, int> { m.Make(): m.Value(), ..m.Rest() };
+                let items = [..m.Many()];
+            }",
+        ),
+        (
+            "model",
+            "pub key type Token { int Code; } pub type Fault {}
+            pub Token Make() {return Token(1);} pub int Value() {return 42;}
+            pub Dictionary<Token, int> Rest() {return Dictionary<Token, int>();}
+            pub List<Token> Many() {return [Make()];}",
+        ),
+    ]);
+    let (sources, p) = load_sources(
+        "main.lite",
+        b"import reader as r; void Run<borrow T>(T item) where T : r.Reader { r.Walk(item); }",
+        &dir,
+        true,
+    )
+    .unwrap();
+    assert!(sources.diagnostics.is_empty(), "{:?}", sources.diagnostics);
+    assert_eq!(p.aliases.len(), 2);
+    assert_eq!(p.interfaces[0].name.text, "reader$Reader");
+    let method = &p.interfaces[0].methods[0];
+    assert_eq!(method.ret.ty, Ty::Named("model$Token".into()));
+    assert_eq!(method.params[0].ty.ty, method.ret.ty);
+    assert_eq!(
+        method.throws.as_ref().unwrap().ty,
+        Ty::Named("model$Fault".into())
+    );
+    assert!(p.types[0].key);
+    assert_eq!(p.types[0].constraints[0].bounds[0].text, "Key");
+    assert_eq!(p.types[0].implements[0].text, "reader$Reader");
+    assert_eq!(p.enums[0].constraints[0].bounds[0].text, "reader$Reader");
+    for f in &p.functions[..2] {
+        assert_eq!(f.borrowed[0].text, f.type_params[0].text);
+        assert_eq!(f.params[0].ty.ty, Ty::Param(f.borrowed[0].text.clone()));
+        assert_eq!(f.constraints[0].bounds[0].text, "reader$Reader");
+    }
+    let walk = &p.functions[1];
+    let StmtKind::Bind { init, .. } = &walk.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Collection(_, refs, items) = &init.kind else {
+        panic!()
+    };
+    assert_eq!(refs[0].ty, method.ret.ty);
+    let ExprKind::Pair(k, v) = &items[0].kind else {
+        panic!()
+    };
+    let ExprKind::Spread(rest) = &items[1].kind else {
+        panic!()
+    };
+    let StmtKind::Bind { init, .. } = &walk.body[1].kind else {
+        panic!()
+    };
+    let ExprKind::List(items) = &init.kind else {
+        panic!()
+    };
+    let ExprKind::Spread(many) = &items[0].kind else {
+        panic!()
+    };
+    for (expr, key) in [
+        (k, "model$Make"),
+        (v, "model$Value"),
+        (rest, "model$Rest"),
+        (many, "model$Many"),
+    ] {
+        let ExprKind::Call(callee, _) = &expr.kind else {
+            panic!()
+        };
+        assert!(matches!(&callee.kind, ExprKind::Name(n) if n.text == key));
+    }
+}
+
+#[test]
+fn private_names_in_nested_types_and_bounds_point_to_the_exact_token() {
+    let dir = files(&[("dep", "type Hidden {} interface Private { int Read(); }")]);
+    let text = "import dep as d; pub interface Uses {
+        Dictionary<int, List<d. // Hidden is not the token
+        Hidden?>> Read(); }
+        pub void Use<borrow T>(T t) where T : d . Private {}";
+    let (sources, _) = load_sources("entry.lite", text.as_bytes(), &dir, true).unwrap();
+    assert_eq!(sources.diagnostics.len(), 2, "{:?}", sources.diagnostics);
+    for (d, name) in sources.diagnostics.iter().zip(["Hidden", "Private"]) {
+        let start = text.rfind(name).unwrap();
+        assert_eq!(d.code, "E0604");
+        assert_eq!(d.primary, Span::new(start, start + name.len()));
+        assert_eq!(d.related[0].0.file, 1);
+    }
+}
+
+#[test]
+fn embedded_platform_declarations_require_origin_and_signature() {
+    for name in ["std.fs", "std.env", "std.path"] {
+        let (sources, p) = load(name, true).unwrap();
+        assert!(sources.diagnostics.is_empty(), "{:?}", sources.diagnostics);
+        assert!(
+            p.functions
+                .iter()
+                .any(|f| crate::platform::binding(f).is_some())
+        );
+        let spoof = format!("{name}.lite");
+        let (sources, _) = load_sources(
+            &spoof,
+            standard(name).unwrap().as_bytes(),
+            &Memory::default(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            sources
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0604" && d.primary.file == 0)
+        );
+    }
+}
+
+fn project_snapshot(rows: &[(&str, &str, &str)]) -> crate::workspace::Snapshot {
+    use crate::workspace::{Input, Request, Snapshot};
+    let mut snapshot = Snapshot {
+        request: Request {
+            project: true,
+            all: true,
+            ..Request::default()
+        },
+        root: Default::default(),
+        manifest: None,
+        selected: vec!["app".into(), "bad".into()],
+        targets: BTreeMap::from([
+            ("app".into(), "cmd.app".into()),
+            ("bad".into(), "bad".into()),
+        ]),
+        files: vec![],
+        diagnostics: vec![],
+        fingerprint: String::new(),
+        truncated: false,
+    };
+    for (id, &(module, file, text)) in rows.iter().enumerate() {
+        let parsed = parser::recover(text, id);
+        snapshot.diagnostics.extend(parsed.diagnostics);
+        snapshot.files.push(Input {
+            path: format!("src/{}/{file}.lite", module.replace('.', "/")),
+            module: module.into(),
+            targets: vec![if module == "bad" { "bad" } else { "app" }.into()],
+            bytes: text.as_bytes().to_vec(),
+            text: text.into(),
+            tree: parsed.program,
+            fingerprint: String::new(),
+            embedded: false,
+            invalid: false,
+        });
+    }
+    snapshot
+}
+
+#[test]
+fn assembly_keeps_union_file_ids_and_file_local_aliases() {
+    let snapshot = project_snapshot(&[
+        ("a.lib", "item", "type Item {int Value;}"),
+        ("a.lib", "read", "pub int Value() {return Item(21).Value;}"),
+        ("bad", "main", "int Main() {return 1 + ;}"),
+        (
+            "cmd.app",
+            "helper",
+            "import a.lib as dep; int Helper(){return dep.Value();}",
+        ),
+        (
+            "cmd.app",
+            "main",
+            "import z.lib as dep; int Main(){return dep.Value()+Helper();}",
+        ),
+        ("z.lib", "read", "pub int Value(){return 21;}"),
+    ]);
+    let (sources, p) = assemble(&snapshot, "app");
+    assert_eq!(sources.entry_file, 3);
+    assert!(sources.diagnostics.is_empty(), "{:?}", sources.diagnostics);
+    assert_eq!(sources.files.len(), snapshot.files.len());
+    for (id, file) in snapshot.files.iter().enumerate() {
+        assert_eq!(sources.files[id].path, file.path);
+        assert_eq!(p.modules[&id], file.module);
+    }
+    assert_eq!(p.aliases.len(), 2);
+    assert_eq!(p.types[0].name.text, "a$lib$Item");
+    assert_eq!(
+        p.functions
+            .iter()
+            .map(|f| (f.name.text.as_str(), f.name.span.file))
+            .collect::<Vec<_>>(),
+        [
+            ("a$lib$Value", 1),
+            ("Helper", 3),
+            ("Main", 4),
+            ("z$lib$Value", 5)
+        ]
+    );
+    for (f, expected) in [
+        (&p.functions[1], "a$lib$Value"),
+        (&p.functions[2], "z$lib$Value"),
+    ] {
+        let StmtKind::Return(Some(expr)) = &f.body[0].kind else {
+            panic!()
+        };
+        let ExprKind::Call(name, _) = (match &expr.kind {
+            ExprKind::Binary(_, left, _) => &left.kind,
+            kind => kind,
+        }) else {
+            panic!()
+        };
+        assert!(matches!(&name.kind, ExprKind::Name(n) if n.text == expected));
+    }
+    assert_eq!(snapshot.files[0].tree.types[0].name.text, "Item");
+    let (other, p) = assemble(&snapshot, "bad");
+    assert_eq!(other.diagnostics.len(), 1);
+    assert_eq!(other.diagnostics[0].primary.file, 2);
+    assert_eq!(p.functions.len(), 1);
+    assert_eq!(p.functions[0].name.span.file, 2);
+}
+
+#[test]
+fn cross_file_conflicts_keep_first_declaration_and_report_import_site() {
+    let snapshot = project_snapshot(&[
+        ("cmd.app", "a", "int F(){ return 1; } type F {}"),
+        ("cmd.app", "b", "interface F {int Get();}"),
+        ("cmd.app", "c", "import util as F; int Main(){return 0;}"),
+        ("util", "a", ""),
+    ]);
+    let (sources, _) = assemble(&snapshot, "app");
+    assert_eq!(sources.diagnostics.len(), 3, "{:?}", sources.diagnostics);
+    for (i, d) in sources.diagnostics.iter().enumerate() {
+        assert_eq!(d.code, if i == 2 { "E0602" } else { "E0101" });
+        assert_eq!(snapshot.text(d.primary), "F");
+        assert_eq!(d.primary.file, i);
+        assert_eq!(d.related[0].0, Span::new(4, 5));
+    }
+}
+
+#[test]
+fn damaged_dependency_does_not_invent_private_declarations() {
+    let snapshot = project_snapshot(&[
+        (
+            "cmd.app",
+            "main",
+            "import dep; int Main() {return dep.Read();}",
+        ),
+        ("dep", "bad", "pub int () {}"),
+    ]);
+    let (sources, _) = assemble(&snapshot, "app");
+    assert!(!sources.diagnostics.is_empty());
+    assert!(
+        sources
+            .diagnostics
+            .iter()
+            .all(|d| d.primary.file == 1 && d.code != "E0604")
+    );
 }
 
 #[test]

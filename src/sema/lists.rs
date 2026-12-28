@@ -10,7 +10,7 @@ fn element(ty: &Ty) -> Option<&Ty> {
 }
 
 impl Value {
-    fn list_count(&self) -> Option<i32> {
+    pub(super) fn collection_count(&self) -> Option<i32> {
         match self.constant {
             Some(Constant::Count(n)) => Some(n),
             _ => None,
@@ -18,7 +18,91 @@ impl Value {
     }
 }
 
+// Postpone only literals that require context and cannot mutate or borrow
+// an operand. In particular, a key/value pair can contain a call on one
+// side even if the other side has no type of its own.
+fn untyped_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(n) => n.text == "None",
+        ExprKind::List(items) => items.iter().all(untyped_literal),
+        ExprKind::Collection(_, refs, items) => {
+            refs.is_empty() && items.iter().all(untyped_literal)
+        }
+        ExprKind::Pair(k, v) => untyped_literal(k) && untyped_literal(v),
+        ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Name(n) if n.text == "Some") =>
+        {
+            matches!(args.as_slice(), [arg] if arg.mode == Mode::Read && untyped_literal(&arg.expr))
+        }
+        _ => false,
+    }
+}
+
+// A list element, a set member, and each side of a dictionary entry use
+// the same assignment rules. A fixed target never widens during inference.
+pub(super) struct Element<'a> {
+    target: Option<&'a Ty>,
+    inferred: Option<Ty>,
+    deferred: Vec<&'a Expr>,
+}
+
+impl<'a> Element<'a> {
+    pub(super) fn new(target: Option<&'a Ty>) -> Self {
+        Self {
+            target,
+            inferred: target.cloned(),
+            deferred: vec![],
+        }
+    }
+
+    pub(super) fn item(&mut self, checker: &mut Checker, expr: &'a Expr) -> Option<Value> {
+        if self.target.is_none() && untyped_literal(expr) {
+            self.deferred.push(expr);
+            return None;
+        }
+        let value = checker.expr_expected(expr, self.target);
+        if checker
+            .symbols
+            .constraint(&value.ty, expr.span, checker.errors)
+        {
+            self.merge(checker, expr.span, &value.ty);
+        }
+        Some(value)
+    }
+
+    pub(super) fn merge(&mut self, checker: &mut Checker, at: Span, ty: &Ty) {
+        match &self.inferred {
+            None => self.inferred = Some(ty.clone()),
+            Some(Ty::Byte) if self.target.is_none() && ty == &Ty::Int => {
+                self.inferred = Some(Ty::Int)
+            }
+            Some(t) if t != ty => checker.expect(at, t, &Value::new(ty.clone())),
+            _ => {}
+        }
+    }
+
+    pub(super) fn finish(self, checker: &mut Checker) -> Option<Ty> {
+        for expr in self.deferred {
+            let value = checker.expr_expected(expr, self.inferred.as_ref());
+            if let Some(ty) = &self.inferred {
+                checker.expect(expr.span, ty, &value);
+            }
+        }
+        self.inferred
+    }
+}
+
 impl Checker<'_, '_> {
+    pub(super) fn spread_source(
+        &mut self,
+        span: Span,
+        source: &Expr,
+        expected: Option<&Ty>,
+    ) -> Value {
+        let value = self.expr_expected(source, expected);
+        self.facts.types.insert(span, value.ty.clone());
+        value
+    }
+
     pub(super) fn list_literal(
         &mut self,
         span: Span,
@@ -36,40 +120,38 @@ impl Checker<'_, '_> {
             );
             return Value::new(Ty::Error);
         }
-        // Bare None and [] contribute no type and have no operand effects.
-        // Leave their type open until a sibling supplies it, regardless of
-        // order. All other elements are checked exactly once, left to right.
-        let mut deferred = Vec::new();
-        let mut inferred = target.cloned();
+        let mut element = Element::new(target);
+        let mut count = Some(0i32);
+        let mut empty_spreads = vec![];
         for item in items {
-            if target.is_none()
-                && (matches!(&item.kind, ExprKind::List(xs) if xs.is_empty())
-                    || matches!(&item.kind, ExprKind::Name(n) if n.text == "None"))
-            {
-                deferred.push(item);
-                continue;
-            }
-            let value = self.expr_expected(item, target);
-            if !self.symbols.constraint(&value.ty, item.span, self.errors) {
-                continue;
-            }
-            match &inferred {
-                None => inferred = Some(value.ty),
-                Some(Ty::Byte) if target.is_none() && value.ty == Ty::Int => {
-                    inferred = Some(Ty::Int);
+            if let ExprKind::Spread(source) = &item.kind {
+                if target.is_none() && matches!(&source.kind, ExprKind::List(xs) if xs.is_empty()) {
+                    empty_spreads.push((item.span, source));
+                    continue;
                 }
-                Some(t) => self.expect(item.span, t, &value),
+                let value = self.spread_source(item.span, source, expected);
+                match &value.ty {
+                    Ty::List(t) | Ty::ListView(t) => element.merge(self, source.span, t),
+                    Ty::Error => {}
+                    ty => self.error(
+                        "E1601",
+                        source.span,
+                        format!("列表只能展开 List 或 ListView，实际为 {ty}"),
+                    ),
+                }
+                count = count.and_then(|n| n.checked_add(value.collection_count()?));
+            } else {
+                element.item(self, item);
+                count = count.and_then(|n| n.checked_add(1));
             }
         }
-        for item in deferred {
-            self.expr_expected(item, inferred.as_ref());
+        let list = element.finish(self).map(|t| Ty::List(Box::new(t)));
+        for (site, source) in empty_spreads {
+            self.spread_source(site, source, list.as_ref());
         }
-        let Some(t) = inferred else {
-            return Value::new(Ty::Error);
-        };
         Value {
-            constant: i32::try_from(items.len()).ok().map(Constant::Count),
-            ..Value::new(Ty::List(Box::new(t)))
+            constant: count.map(Constant::Count),
+            ..Value::new(list.unwrap_or(Ty::Error))
         }
     }
 
@@ -93,7 +175,7 @@ impl Checker<'_, '_> {
                 let mut list = Value::new(ty.clone());
                 if let Some(arg) = args.first() {
                     let builder = self.argument(arg, Mode::Move, &Ty::ListBuilder(t.clone()));
-                    list.constant = builder.list_count().map(Constant::Count);
+                    list.constant = builder.collection_count().map(Constant::Count);
                 }
                 return list;
             }
@@ -112,7 +194,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn list_field(&mut self, receiver: &Value, field: &Name) -> Value {
         let constant = match field.text.as_str() {
-            "Count" => receiver.list_count().map(Constant::Int),
+            "Count" => receiver.collection_count().map(Constant::Int),
             "Capacity" if matches!(receiver.ty, Ty::ListBuilder(_)) => None,
             _ => {
                 self.error(
@@ -193,7 +275,7 @@ impl Checker<'_, '_> {
         if args.len() != params.len() {
             return result;
         }
-        let count = receiver.list_count();
+        let count = receiver.collection_count();
         if write {
             let next = match name {
                 "Add" => count.and_then(|n| n.checked_add(1)),
@@ -312,6 +394,9 @@ impl Checker<'_, '_> {
         assignment: Option<(AssignOp, &Expr)>,
     ) -> Value {
         let receiver = self.expr(base);
+        if receiver.ty.table().is_some() {
+            return self.table_subscript(span, base, &receiver, index, assignment);
+        }
         let Some(t) = self.indexed_element(base, &receiver, index.span.start) else {
             if let Some((_, value)) = assignment {
                 self.expr(value);
@@ -335,12 +420,12 @@ impl Checker<'_, '_> {
         }
         self.borrow(base, write);
         let i = self.list_bound(index);
-        self.check_index(i, receiver.list_count());
+        self.check_index(i, receiver.collection_count());
         if let Some((_, expr)) = assignment {
             let v = self.expr_expected(expr, Some(&t));
             self.expect(expr.span, &t, &v);
             if write {
-                self.record_count(base, receiver.list_count());
+                self.record_count(base, receiver.collection_count());
             }
         }
         self.loans.truncate(mark);
@@ -377,7 +462,7 @@ impl Checker<'_, '_> {
             |e| self.list_bound(e),
         );
         self.loans.truncate(mark);
-        let constant = self.range_count(a, b, receiver.list_count());
+        let constant = self.range_count(a, b, receiver.collection_count());
         Value {
             origin,
             constant,
@@ -408,7 +493,7 @@ impl Checker<'_, '_> {
 
     // A write loan invalidates the slot. Only the built-in operations
     // know the count after the call, and only a whole local owns a slot.
-    fn record_count(&mut self, base: &Expr, count: Option<i32>) {
+    pub(super) fn record_count(&mut self, base: &Expr, count: Option<i32>) {
         if let ExprKind::Name(name) = &base.kind
             && let Some(id) = self.index(name)
         {
@@ -587,6 +672,42 @@ mod tests {
         assert_eq!(d.actual_type.as_deref(), Some("bool"));
         reject(&main("let a = [StringBuilder()];"), "E1001");
         reject(&main("let a = [1]; let views = [a[..]];"), "E1001");
+    }
+
+    #[test]
+    fn spread_copies_only_the_view_and_preserves_source_facts() {
+        let src = "List<int> More() { return [1, 2]; }
+            List<int> Copy() {
+                let bytes = [b'x', b'y', b'z'];
+                let tail = bytes[1..];
+                let copy = [..[], ..tail, 3, ..bytes];
+                let last = copy[5];
+                return [..copy, ..More(), bytes[0]];
+            }
+            int Main() { return Copy().Count; }";
+        let facts = crate::check(src, true).unwrap().facts;
+        let list = Ty::List(Box::new(Ty::Int));
+        let view = Ty::ListView(Box::new(Ty::Byte));
+        for (site, expected) in [
+            ("[..[], ..tail, 3, ..bytes]", list.clone()),
+            ("..[]", list.clone()),
+            ("..tail", view.clone()),
+            ("bytes[1..]", view),
+            ("..bytes", Ty::List(Box::new(Ty::Byte))),
+            ("..More()", list),
+        ] {
+            let at = src.find(site).unwrap();
+            assert_eq!(facts.types[&Span::new(at, at + site.len())], expected);
+        }
+        assert_eq!(facts.calls["Copy"].len(), 1);
+        let bad = src.replace("copy[5]", "copy[6]");
+        let d = reject(&bad, "E1302");
+        assert_eq!(&bad[d.primary.start..d.primary.end], "6");
+        // A dynamic spread cannot turn the number of syntax items into a bound.
+        crate::check(&src.replace("Copy().Count", "[..More()][2]"), true).unwrap();
+        reject(&main("var b = ListBuilder<int>(); let x = [..b];"), "E1601");
+        reject(&main("let x = [1, ..[true]];"), "E0104");
+        reject(&main("let x = [..[]];"), "E1301");
     }
 
     #[test]

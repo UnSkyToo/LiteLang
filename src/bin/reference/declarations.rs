@@ -4,6 +4,7 @@ impl Tree<'_> {
     pub(super) fn file(&mut self, program: &Program) -> Result<()> {
         enum Decl<'a> {
             Import(&'a Name),
+            Interface(&'a Interface),
             Enum(&'a EnumDecl),
             Type(&'a TypeDecl),
             Function(&'a Function),
@@ -16,6 +17,12 @@ impl Tree<'_> {
                 .imports
                 .iter()
                 .map(|n| (n.span.start, Decl::Import(n))),
+        );
+        items.extend(
+            program
+                .interfaces
+                .iter()
+                .map(|i| (i.span.start, Decl::Interface(i))),
         );
         items.extend(program.enums.iter().map(|e| (e.span.start, Decl::Enum(e))));
         items.extend(program.types.iter().map(|t| (t.span.start, Decl::Type(t))));
@@ -42,15 +49,33 @@ impl Tree<'_> {
                         .tokens(previous, path.span.start)
                         .find(|t| t.text == "import")
                         .map_or(path.span.start, |t| t.span.start);
-                    let end = self.closed(path.span.end, end, ";");
+                    let alias = program.aliases.get(&path.span);
+                    let end = self.closed(alias.unwrap_or(path).span.end, end, ";");
                     self.node(
                         "import",
                         "Import",
                         Span::new(start, end),
-                        0,
+                        usize::from(alias.is_some()),
                         Text(&path.text),
                     )?;
+                    if let Some(alias) = alias {
+                        self.name("alias", alias)?;
+                    }
                     end
+                }
+                Decl::Interface(i) => {
+                    self.node(
+                        "decl",
+                        "Interface",
+                        i.span,
+                        1 + i.methods.len(),
+                        Flags(&[("pub", i.public)]),
+                    )?;
+                    self.name("name", &i.name)?;
+                    for method in &i.methods {
+                        self.function("member", method, true)?;
+                    }
+                    i.span.end
                 }
                 Decl::Enum(e) => {
                     self.enumeration(e)?;
@@ -61,7 +86,7 @@ impl Tree<'_> {
                     t.span.end
                 }
                 Decl::Function(f) => {
-                    self.function("decl", f)?;
+                    self.function("decl", f, false)?;
                     f.span.end
                 }
                 Decl::Error(s) => {
@@ -77,10 +102,33 @@ impl Tree<'_> {
         Ok(())
     }
 
-    fn heading(&mut self, name: &Name, params: &[Name]) -> Result<()> {
+    fn heading(&mut self, name: &Name, params: &[Name], borrowed: &[Name]) -> Result<()> {
         self.name("name", name)?;
+        // Match by location, even in an invalid declaration with repeated names.
+        let mut borrowed = borrowed.iter().peekable();
         for param in params {
-            self.name("type_param", param)?;
+            if let Some(b) = borrowed.next_if(|b| b.span.end == param.span.end) {
+                self.node("type_param", "Name", b.span, 0, Borrowed(&param.text))?;
+            } else {
+                self.name("type_param", param)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn constraints(&mut self, constraints: &[Constraint]) -> Result<()> {
+        for c in constraints {
+            self.node(
+                "constraint",
+                "Constraint",
+                c.span,
+                1 + c.bounds.len(),
+                Plain,
+            )?;
+            self.name("parameter", &c.parameter)?;
+            for bound in &c.bounds {
+                self.name("bound", bound)?;
+            }
         }
         Ok(())
     }
@@ -90,10 +138,11 @@ impl Tree<'_> {
             "decl",
             "EnumDecl",
             e.span,
-            1 + e.type_params.len() + e.variants.len(),
-            Flags(&[("pub", e.public)]),
+            1 + e.type_params.len() + e.constraints.len() + e.variants.len(),
+            Flags(&[("pub", e.public), ("key", e.key)]),
         )?;
-        self.heading(&e.name, &e.type_params)?;
+        self.heading(&e.name, &e.type_params, &[])?;
+        self.constraints(&e.constraints)?;
         for variant in &e.variants {
             let name = &variant.name;
             let end = variant.payload.as_ref().map_or(name.span.end, |ty| {
@@ -131,14 +180,19 @@ impl Tree<'_> {
             "decl",
             "TypeDecl",
             ty.span,
-            1 + ty.type_params.len() + members.len(),
+            1 + ty.type_params.len() + ty.implements.len() + ty.constraints.len() + members.len(),
             Flags(&[
                 ("pub", ty.public),
+                ("key", ty.key),
                 ("unique", ty.unique),
                 ("mutable", ty.mutable),
             ]),
         )?;
-        self.heading(&ty.name, &ty.type_params)?;
+        self.heading(&ty.name, &ty.type_params, &[])?;
+        for path in &ty.implements {
+            self.name("implements", path)?;
+        }
+        self.constraints(&ty.constraints)?;
         for (span, member) in members {
             match member {
                 Member::Field(field) => {
@@ -152,7 +206,7 @@ impl Tree<'_> {
                     self.ty("type", &field.ty)?;
                     self.name("name", &field.name)?;
                 }
-                Member::Method(f) => self.function("member", f)?,
+                Member::Method(f) => self.function("member", f, false)?,
                 Member::Constructor => {
                     self.node("member", "Constructor", span, 0, Flags(&[("pub", true)]))?
                 }
@@ -161,22 +215,24 @@ impl Tree<'_> {
         Ok(())
     }
 
-    fn function(&mut self, role: &str, f: &Function) -> Result<()> {
+    fn function(&mut self, role: &str, f: &Function, contract: bool) -> Result<()> {
+        let has_body = !f.external && !contract;
         let children = 2
             + f.type_params.len()
             + f.error_params.len()
             + f.params.len()
             + f.throws.is_some() as usize
-            + usize::from(!f.external);
+            + f.constraints.len()
+            + usize::from(has_body);
         self.node(
             role,
             "Function",
             f.span,
             children,
-            Flags(&[("pub", f.public), ("mut", f.mutable)]),
+            Flags(&[("pub", f.public && !contract), ("mut", f.mutable)]),
         )?;
         self.ty("return", &f.ret)?;
-        self.heading(&f.name, &f.type_params)?;
+        self.heading(&f.name, &f.type_params, &f.borrowed)?;
         let mut after = f.type_params.last().unwrap_or(&f.name).span.end;
         let mut gaps = f.error_params.iter().peekable();
         for param in &f.params {
@@ -213,7 +269,11 @@ impl Tree<'_> {
             self.ty("throws", throws)?;
             after = throws.span.end;
         }
-        if !f.external {
+        self.constraints(&f.constraints)?;
+        if let Some(last) = f.constraints.last() {
+            after = last.span.end;
+        }
+        if has_body {
             let span = self.block_span(after, f.span.end, &f.body);
             self.block("body", span, &f.body)?;
         }

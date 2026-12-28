@@ -1,0 +1,46 @@
+import std.fs;
+import std.path;
+
+interface SourceProvider {
+    string Read() throws fs.FsError;
+}
+
+type Memory : SourceProvider {
+    string Text;
+    pub string Read() throws fs.FsError { return this.Text; }
+}
+
+type Disk : SourceProvider {
+    path.Path File;
+    pub string Read() throws fs.FsError { return fs.ReadUtf8(this.File, 4)?; }
+}
+
+string Load<S>(S source) throws fs.FsError where S : SourceProvider {
+    return source.Read()?;
+}
+
+int Consume<S>(S source) where S : SourceProvider {
+    return match (Load(source)) {
+        Ok(text) => {
+            if (text != "中!") { yield 30; }
+            yield 42;
+        },
+        Err(_) => 31
+    };
+}
+
+int FromMemory() {
+    return Consume(Memory("中" + "!"));
+}
+
+int FromDisk() {
+    return match (path.Parse("input.txt")) {
+        Ok(file) => Consume(Disk(file)),
+        Err(_) => 32
+    };
+}
+
+int Both() {
+    if (FromMemory() != 42) { return 33; }
+    return FromDisk();
+}

@@ -1,0 +1,7 @@
+[project]
+name = "provider"
+source = "src"
+
+[targets]
+memory = "memory"
+disk = "disk"

@@ -186,7 +186,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 StmtKind::Assign { target, op, value } => {
                     let mark = self.frame.cleanups.len();
                     if let ExprKind::Index(base, index) = &target.kind {
-                        self.list_set(base, index, value, target.span)?;
+                        if self.ty(base)?.table().is_some() {
+                            self.table_set(base, index, value, target.span)?;
+                        } else {
+                            self.list_set(base, index, value, target.span)?;
+                        }
                         self.unwind(mark);
                         continue;
                     }
@@ -324,16 +328,53 @@ impl<'m, 'a> Emitter<'m, 'a> {
     }
 
     fn foreach(&mut self, binding: &Name, source: &Expr, body: &Block) -> IrResult<()> {
+        self.for_each_element(source, |e, slot| {
+            e.block(
+                body,
+                Some(Local {
+                    name: binding.text.clone(),
+                    element: true,
+                    slot,
+                }),
+            )
+        })
+    }
+
+    // Evaluate the source once. The element is borrowed. The receiver
+    // (including a possible temporary or GC root) lives across continue and
+    // dies at done, before the next statement or spread item is evaluated.
+    pub(super) fn for_each_element(
+        &mut self,
+        source: &Expr,
+        emit: impl FnOnce(&mut Self, Slot) -> IrResult<bool>,
+    ) -> IrResult<()> {
         let outer = self.frame.cleanups.len();
         let receiver = self.place(source)?;
-        let view = self.list_view(&receiver)?;
-        let Ty::ListView(element) = &view.ty else {
-            return Err("expected collection view".into());
+        let (ty, data, count, stride) = if let Some((key, value, _)) = receiver.ty.table() {
+            let element = if value.is_some() {
+                self.module
+                    .facts
+                    .table_pairs
+                    .get(&receiver.ty)
+                    .ok_or("missing dictionary entry layout")?
+            } else {
+                key
+            };
+            let handle = self.load(&receiver);
+            let count = self.result(format!("call i32 @lite_table_count(ptr {handle})"));
+            let count = self.result(format!("zext i32 {count} to i64"));
+            (element.clone(), handle, count, None)
+        } else {
+            let view = self.list_view(&receiver)?;
+            let Ty::ListView(element) = &view.ty else {
+                return Err("expected collection view".into());
+            };
+            let stride = self.module.stride(element);
+            let pair = self.load(&view);
+            let data = self.result(format!("extractvalue %View {pair}, 0"));
+            let count = self.result(format!("extractvalue %View {pair}, 1"));
+            ((**element).clone(), data, count, Some(stride))
         };
-        let stride = self.module.stride(element);
-        let pair = self.load(&view);
-        let data = self.result(format!("extractvalue %View {pair}, 0"));
-        let count = self.result(format!("extractvalue %View {pair}, 1"));
         let cursor = self.alloca("i64");
         self.line(format!("store i64 0, ptr {cursor}"));
         let (head, enter, done) = (self.fresh(), self.fresh(), self.fresh());
@@ -343,31 +384,27 @@ impl<'m, 'a> Emitter<'m, 'a> {
         let valid = self.result(format!("icmp ult i64 {i}, {count}"));
         self.line(format!("br i1 {valid}, label %{enter}, label %{done}"));
         self.label(&enter);
-        let offset = self.result(format!("mul i64 {i}, {stride}"));
-        let addr = self.result(format!("getelementptr i8, ptr {data}, i64 {offset}"));
+        let addr = if let Some(stride) = stride {
+            let offset = self.result(format!("mul i64 {i}, {stride}"));
+            self.result(format!("getelementptr i8, ptr {data}, i64 {offset}"))
+        } else {
+            let index = self.result(format!("trunc i64 {i} to i32"));
+            self.result(format!(
+                "call ptr @lite_table_entry(ptr {data}, i32 {index})"
+            ))
+        };
         let next = self.result(format!("add i64 {i}, 1"));
         self.line(format!("store i64 {next}, ptr {cursor}"));
 
-        // The element is borrowed. The receiver (including a possible
-        // temporary or GC root) lives across continue and dies at done.
-        self.frame.locals.push(Local {
-            name: binding.text.clone(),
-            element: true,
-            slot: Slot {
-                ty: (**element).clone(),
-                addr,
-            },
-        });
         self.frame.loops.push(LoopTarget {
             next: head.clone(),
             done: done.clone(),
             mark: self.frame.cleanups.len(),
         });
-        if self.block(body, None)? {
+        if emit(self, Slot { ty, addr })? {
             self.line(format!("br label %{head}"));
         }
         self.frame.loops.pop();
-        self.frame.locals.pop();
         self.label(&done);
         self.unwind(outer);
         Ok(())

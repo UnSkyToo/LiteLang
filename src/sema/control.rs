@@ -86,6 +86,9 @@ impl<'a> Checker<'a, '_> {
 
     fn result_operand(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
         let v = self.expr_expected(expr, expected);
+        if self.symbols.reject_capture(&v.ty, expr.span, self.errors) {
+            return Value::new(Ty::Error);
+        }
         if self.symbols.unique(&v.ty) {
             self.check_builder_source(expr);
         }

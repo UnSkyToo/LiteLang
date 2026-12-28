@@ -4,6 +4,7 @@ use crate::diag::Diagnostic;
 use crate::facts::Facts;
 use std::collections::HashMap;
 
+mod abilities;
 mod body;
 mod borrow;
 mod calls;
@@ -13,8 +14,10 @@ mod expr;
 mod failures;
 mod flow;
 mod generic;
+mod interfaces;
 mod lists;
 mod option;
+mod tables;
 mod text;
 use borrow::Loan;
 use flow::{BlockId, Flow, Op, Slot};
@@ -22,13 +25,15 @@ use flow::{BlockId, Flow, Op, Slot};
 mod tests;
 
 pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
-    let symbols = Symbols::collect(program)?;
+    let mut symbols = Symbols::collect(program)?;
     let mut facts = Facts::default();
     let mut errors = vec![];
     for f in &program.functions {
+        symbols.scope(&f.type_params, &f.constraints, &f.borrowed);
         Checker::function(&symbols, &mut facts, &mut errors, None, f);
     }
     for ty in &program.types {
+        symbols.scope(&ty.type_params, &ty.constraints, &[]);
         for method in &ty.methods {
             Checker::function(&symbols, &mut facts, &mut errors, Some(ty), method);
         }
@@ -44,9 +49,24 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
 
 #[derive(Default)]
 struct Symbols<'a> {
+    modules: Option<&'a std::collections::BTreeMap<FileId, String>>,
+    interfaces: HashMap<&'a str, &'a Interface>,
+    params: &'a [Name],
+    constraints: &'a [Constraint],
+    borrowed: &'a [Name],
     enums: HashMap<&'a str, &'a EnumDecl>,
     types: HashMap<&'a str, &'a TypeDecl>,
     functions: HashMap<&'a str, &'a Function>,
+}
+
+pub use abilities::capabilities;
+
+impl<'a> Symbols<'a> {
+    fn scope(&mut self, params: &'a [Name], constraints: &'a [Constraint], borrowed: &'a [Name]) {
+        self.params = params;
+        self.constraints = constraints;
+        self.borrowed = borrowed;
+    }
 }
 
 fn shared_only(t: &TypeDecl) -> bool {
@@ -72,6 +92,14 @@ fn reserved(name: &str) -> bool {
             | "List"
             | "ListView"
             | "ListBuilder"
+            | "Dictionary"
+            | "Set"
+            | "DictionaryBuilder"
+            | "SetBuilder"
+            | "KeyValuePair"
+            | "InsertResult"
+            | "Key"
+            | "Equatable"
             | "Option"
             | "Some"
             | "None"
@@ -159,6 +187,19 @@ impl Value {
 }
 
 impl Checker<'_, '_> {
+    fn same_module(&self, a: FileId, b: FileId) -> bool {
+        a == b
+            || self
+                .symbols
+                .modules
+                .is_some_and(|m| m.get(&a).is_some_and(|name| m.get(&b) == Some(name)))
+    }
+
+    fn require_key(&mut self, ty: &Ty, site: Span) -> bool {
+        self.symbols
+            .require_capability(ty, site, "Key", self.errors)
+    }
+
     fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.errors.push(Diagnostic::new(code, span, message));
     }

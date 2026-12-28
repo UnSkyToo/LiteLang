@@ -29,6 +29,8 @@ impl Parser<'_> {
         let start = self.current.span.start;
         let mut height = 0;
         let kind = self.prefix(depth, &mut height)?;
+        // A collection starts with an identifier but is not a generic call target.
+        let path = path && matches!(kind, ExprKind::Name(_));
         let left = Expr {
             kind,
             span: self.since(start),
@@ -51,7 +53,10 @@ impl Parser<'_> {
         let mut propagated = false;
         loop {
             let token = self.current;
-            if path && token.text == "<" && generic_suffix(self.lexer.clone()) {
+            if path
+                && token.text == "<"
+                && matches!(generic_suffix(self.lexer.clone()), Some("(" | "."))
+            {
                 let args = self.type_args(depth)?;
                 left = Expr {
                     kind: ExprKind::Generic(Box::new(left), args),
@@ -154,7 +159,16 @@ impl Parser<'_> {
     fn prefix(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let token = self.current;
         match token.text {
-            "[" => self.list_literal(depth, height),
+            "[" => self.items(depth, height, false, "]").map(ExprKind::List),
+            "Dictionary" | "DictionaryBuilder" | "Set" | "SetBuilder"
+                if self.starts_initializer() =>
+            {
+                let name = self.name()?;
+                let types = self.type_args(depth)?;
+                let dictionary = matches!(token.text, "Dictionary" | "DictionaryBuilder");
+                let items = self.items(depth, height, dictionary, "}")?;
+                Ok(ExprKind::Collection(name, types, items))
+            }
             "match" => self.match_expression(depth, height),
             "{" => {
                 // Include the deepest statement/expression when bounding postfix chains.
@@ -248,24 +262,73 @@ impl Parser<'_> {
             )
     }
 
-    fn list_literal(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+    // Only an unqualified collection name can introduce an initializer.
+    // Set<T>() and Set<T>.From(...) still take the ordinary postfix path.
+    fn starts_initializer(&self) -> bool {
+        let mut probe = self.lexer.clone();
+        match probe.next_token() {
+            Ok(t) if t.text == "{" => true,
+            Ok(t) if t.text == "<" => generic_suffix(probe) == Some("{"),
+            _ => false,
+        }
+    }
+
+    fn items(
+        &mut self,
+        depth: usize,
+        height: &mut usize,
+        dictionary: bool,
+        close: &str,
+    ) -> Result<Vec<Expr>> {
         self.advance()?;
         self.delimiters += 1;
         let mut items = vec![];
         while !matches!(self.current.text, "]" | "}" | ")" | ";" | "") {
             let before = self.current.span.start;
-            items.push(self.pratt(depth + 1, 0, height)?);
+            let item = if self.current.text == ".." || dictionary {
+                // Count the Spread or Pair itself in the depth of the resulting tree.
+                let mut inner = 0;
+                let kind = if self.eat("..")? {
+                    ExprKind::Spread(Box::new(self.pratt(depth + 2, 0, &mut inner)?))
+                } else {
+                    let key = self.pratt(depth + 2, 0, &mut inner)?;
+                    self.need(":", false)?;
+                    let value = self.pratt(depth + 2, 0, &mut inner)?;
+                    ExprKind::Pair(Box::new(key), Box::new(value))
+                };
+                *height = (*height).max(inner + 1);
+                Expr {
+                    kind,
+                    span: self.since(before),
+                }
+            } else {
+                self.pratt(depth + 1, 0, height)?
+            };
+            // A pair in a set (or a second colon in a dictionary item) must
+            // not let the initializer's closing brace end the enclosing block.
+            if self.current.text == ":" {
+                let span =
+                    self.synchronize(self.expected(","), before, Boundary::Argument, depth)?;
+                items.push(Expr {
+                    kind: ExprKind::Error,
+                    span,
+                });
+            } else {
+                items.push(item);
+            }
             if self.eat(",")? {
                 continue;
             }
-            if self.current.span.start == before || !self.starts_value() {
+            if self.current.span.start == before
+                || !(self.starts_value() || self.current.text == "..")
+            {
                 break;
             }
             self.need(",", false)?;
         }
         self.delimiters -= 1;
-        self.need("]", false)?;
-        Ok(ExprKind::List(items))
+        self.need(close, false)?;
+        Ok(items)
     }
 
     fn endpoint(&mut self, depth: usize, height: &mut usize) -> Result<Box<Expr>> {
@@ -436,23 +499,23 @@ impl Parser<'_> {
 
 // Probe a private lexer copy only. At most 64 unclosed angle lists
 // are visited from any '<', even on a long chain of comparisons.
-fn generic_suffix(mut probe: Lexer<'_>) -> bool {
+fn generic_suffix(mut probe: Lexer<'_>) -> Option<&str> {
     let mut levels = 1;
     let mut token = probe.next_token();
     loop {
         if !token.is_ok_and(is_identifier) {
-            return false;
+            return None;
         }
         token = probe.next_token();
         while token.as_ref().is_ok_and(|t| t.text == ".") {
             if !probe.next_token().is_ok_and(is_identifier) {
-                return false;
+                return None;
             }
             token = probe.next_token();
         }
         if token.as_ref().is_ok_and(|t| t.text == "<") {
             if levels == 64 {
-                return false;
+                return None;
             }
             levels += 1;
             token = probe.next_token();
@@ -466,9 +529,7 @@ fn generic_suffix(mut probe: Lexer<'_>) -> bool {
                 Ok(t) if t.text == ">" => {
                     levels -= 1;
                     if levels == 0 {
-                        return probe
-                            .next_token()
-                            .is_ok_and(|t| matches!(t.text, "(" | "."));
+                        return probe.next_token().ok().map(|t| t.text);
                     }
                     token = probe.next_token();
                 }
@@ -476,7 +537,7 @@ fn generic_suffix(mut probe: Lexer<'_>) -> bool {
                     token = probe.next_token();
                     break;
                 }
-                _ => return false,
+                _ => return None,
             }
         }
     }

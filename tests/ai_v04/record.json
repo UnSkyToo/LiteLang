@@ -1,0 +1,43 @@
+{
+  "model": "gpt-6.3-astra",
+  "thinking": "high",
+  "compiler": "lite 0.4.0",
+  "rounds": {
+    "api": {
+      "bytes_read": 822,
+      "prompt_bytes": 1495,
+      "reply_bytes": 522,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/api/api-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，格式 {\"edits\":[{\"file\":\"根相对文件名\",\"before\":\"唯一匹配原文\",\"after\":\"精确替换原文\"}],\"need\":[],\"extra_reads\":[],\"reason\":\"一句话\"}；不改其他逻辑，不要补看不见的文件。\n"
+    },
+    "context": {
+      "bytes_read": 3609,
+      "prompt_bytes": 4290,
+      "reply_bytes": 1179,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/context/context-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，格式 {\"edits\":[{\"file\":\"根相对文件名\",\"before\":\"唯一匹配原文\",\"after\":\"精确替换原文\"}],\"need\":[],\"extra_reads\":[],\"reason\":\"一句话\"}；不改其他逻辑，不要补看不见的文件。\n"
+    },
+    "extend": {
+      "bytes_read": 9453,
+      "prompt_bytes": 10132,
+      "reply_bytes": 1048,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/extend/extend-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，格式 {\"edits\":[{\"file\":\"根相对文件名\",\"before\":\"唯一匹配原文\",\"after\":\"精确替换原文\"}],\"need\":[],\"extra_reads\":[],\"reason\":\"一句话\"}；不改其他逻辑，不要补看不见的文件。\n"
+    },
+    "rename": {
+      "bytes_read": 1616,
+      "prompt_bytes": 2142,
+      "reply_bytes": 598,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/rename/rename-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，字段见任务，另附 extra_reads 数组和 reason。\n"
+    },
+    "concurrent": {
+      "bytes_read": 3750,
+      "prompt_bytes": 4284,
+      "reply_bytes": 487,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/concurrent/concurrent-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，字段见任务，另附 extra_reads 数组和 reason。\n"
+    },
+    "api-retry": {
+      "bytes_read": 1594,
+      "prompt_bytes": 2273,
+      "reply_bytes": 835,
+      "instruction": "用户正式批准的 LiteLang v0.4.0 受限上下文实验。禁止读取任何文件、运行任何查询或检查、查看其他会话、调用其他代理。唯一允许的工具操作是在回答完成后执行一次 apply_patch 新增 target/trials5/api/api-retry-reply.json 文件，持久化与答复完全相同的 JSON。只依据下面的已见信息给出最小修改或安全决策，由独立验收方执行核对隐藏测试。仅回复 JSON 代码块，格式 {\"edits\":[{\"file\":\"根相对文件名\",\"before\":\"唯一匹配原文\",\"after\":\"精确替换原文\"}],\"need\":[],\"extra_reads\":[],\"reason\":\"一句话\"}；不改其他逻辑，不要补看不见的文件。\n"
+    }
+  }
+}

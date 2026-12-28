@@ -1,0 +1,184 @@
+import semantics.names;
+import syntax.ast;
+import syntax.scanner;
+
+// Only walk an AST path's original byte range. Its Data has already lost
+// grouping, whitespace, line comments and the generic argument delimiters.
+// Type arguments have their own children and must never be bound twice.
+scanner.Span NextWord(string text, int start, int limit) {
+    var i = start;
+    var depth = 0;
+    while (i < limit) {
+        let b = text.ByteAt(i);
+        if (b == b'/' && i + 1 < limit && text.ByteAt(i + 1) == b'/') {
+            while (i < limit && text.ByteAt(i) != b'\r' && text.ByteAt(i) != b'\n') {
+                i += 1;
+            }
+        } else {
+            if (b == b'<') { depth += 1; }
+            if (b == b'>' && depth > 0) { depth -= 1; }
+            if (depth == 0 && Letter(b)) {
+                let begin = i;
+                i += 1;
+                while (i < limit) {
+                    let next = text.ByteAt(i);
+                    if (!Letter(next) && (next < b'0' || next > b'9')) { break; }
+                    i += 1;
+                }
+                return scanner.Span(begin, i);
+            }
+            i += 1;
+        }
+    }
+    return scanner.Span(limit, limit);
+}
+
+bool Letter(byte ch) {
+    return ch == b'_' || (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z');
+}
+
+int Segments(string path) {
+    var count = 1;
+    var i = 0;
+    while (i < path.ByteLength) {
+        if (path.ByteAt(i) == b'.') { count += 1; }
+        i += 1;
+    }
+    return count;
+}
+
+bool ValidPath(string path, bool manifest) {
+    if (path == "" || path == "std" ||
+        (path.ByteLength >= 4 && path.ViewBytes(0, 4).Equals("std."))) { return false; }
+    var first = true;
+    var i = 0;
+    while (i < path.ByteLength) {
+        let b = path.ByteAt(i);
+        if (b == b'.' && !manifest) { return false; }
+        if (b < b'a' || b > b'z') {
+            if (first || (b != b'.' && b != b'_' && (b < b'0' || b > b'9'))) { return false; }
+        }
+        first = b == b'.';
+        i += 1;
+    }
+    return !first;
+}
+
+void FileImports(mut Index index, names.ScopeId scope, ast.Tree tree) {
+    let root = Child(tree, tree.Root);
+    let file = index.Region(scope).At.File;
+    var seen = DictionaryBuilder<string, Site>();
+    foreach (let edge in root.Children) {
+        if (edge.Role != "import") { continue; }
+        let node = Child(tree, edge.Child);
+        if (node.Kind != "Import") { continue; }
+        let first = NextWord(tree.Source, node.Location.Start + 6, node.Location.End);
+        var last = first;
+        var remaining = Segments(node.Data) - 1;
+        while (remaining > 0) {
+            last = NextWord(tree.Source, last.End, node.Location.End);
+            remaining -= 1;
+        }
+        let path = Site(file, first.Start, last.End);
+        var aliasAt = Location(file, last);
+        var alias = tree.Source.SliceBytes(last.Start, last.End);
+        if (let explicit = Part(tree, node, "alias")) {
+            aliasAt = Location(file, explicit.Location);
+            alias = explicit.Data;
+        }
+
+        let valid = ValidPath(node.Data, index.Project.Manifest);
+        let destination = index.ByPath.TryGet(node.Data);
+        var state = "missing";
+        if (!valid) { state = "error"; }
+        if (let target = destination) { state = "resolved"; }
+        if (state != "resolved") { index.Error(path, "E0601", None); }
+        let row = index.Imports.Count;
+        index.Imports.Add(Import(path, node.Data, alias, state, destination));
+        if (alias == "_") { continue; }
+        let symbol = Declare(mut index, scope, aliasAt, alias, "alias", false);
+        index.Aliases.Add(symbol, row);
+        let word = index.Symbol(symbol).Name;
+        if (let accepted = index.Find(scope, word)) {
+            if (accepted != symbol) { continue; }
+        } else { continue; }
+        if (let prior = seen.TryGet(node.Data)) {
+            if (tree.Source.SliceBytes(prior.Start, prior.End) != alias) {
+                index.Error(aliasAt, "E0602", Some(prior));
+            }
+        } else {
+            seen.Add(node.Data, aliasAt);
+        }
+    }
+}
+
+type Visit {
+    int Module;
+    int Edge;
+    int Incoming;
+}
+
+// The stack contains precisely the active DFS path. Completed nodes have
+// depth -2 and are never reported as cycles at diamond joins.
+void Cycles(mut Index index, List<int> offsets) {
+    var depths = ListBuilder<int>();
+    var stack = ListBuilder<Visit>();
+    var i = 0;
+    while (i < index.Modules.Count) {
+        depths.Add(-1);
+        i += 1;
+    }
+    // Use the actual entry even when a damaged root has no Main declaration.
+    foreach (let entry in index.Project.Entries) {
+        let root = index.Pool.ModuleIndex(index.ByPath[entry]);
+        if (depths[root] == -1) {
+            depths[root] = 0;
+            stack.Add(Visit(root, offsets[root], -1));
+        }
+        while (stack.Count > 0) {
+            let current = stack.RemoveLast();
+            if (current.Edge == offsets[current.Module + 1]) {
+                depths[current.Module] = -2;
+                continue;
+            }
+            stack.Add(Visit(current.Module, current.Edge + 1, current.Incoming));
+            let edge = index.Imports[current.Edge];
+            if (edge.State != "resolved") { continue; }
+            if (let destination = edge.Destination) {
+                let next = index.Pool.ModuleIndex(destination);
+                let depth = depths[next];
+                if (depth == -1) {
+                    depths[next] = stack.Count;
+                    stack.Add(Visit(next, offsets[next], current.Edge));
+                } else if (depth >= 0) {
+                    var related = ListBuilder<Site>();
+                    var j = depth + 1;
+                    while (j < stack.Count) {
+                        related.Add(index.Imports[stack[j].Incoming].At);
+                        j += 1;
+                    }
+                    index.Problems.Add(Problem(edge.At, "E0603", List<Site>.From(move related), ""));
+                }
+            }
+        }
+    }
+}
+
+void Imports(mut Index index) {
+    var offsets = ListBuilder<int>();
+    var m = 0;
+    while (m < index.Modules.Count) {
+        let unit = index.Modules[m];
+        offsets.Add(index.Imports.Count);
+        var i = unit.First;
+        while (i < unit.Limit) {
+            let scope = index.FileScopes[i];
+            let tree = index.Project.Files[i].Tree;
+            FileImports(mut index, scope, tree);
+            i += 1;
+        }
+        m += 1;
+    }
+    offsets.Add(index.Imports.Count);
+    Cycles(mut index, List<int>.From(move offsets));
+}

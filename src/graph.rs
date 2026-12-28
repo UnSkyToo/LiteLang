@@ -13,7 +13,7 @@ const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
 pub fn entry_points(program: &Program) -> Vec<(String, Span)> {
     let mut entries = vec![];
     for f in &program.functions {
-        if f.name.span.file == 0 && (f.name.text == "Main" || program.allow_library && f.public) {
+        if f.name.text == "Main" || (f.name.span.file == 0 && program.allow_library && f.public) {
             entries.push((f.name.text.clone(), f.name.span));
         }
     }
@@ -42,6 +42,8 @@ pub struct Dependencies {
     // distance, even if the call graph has mutually recursive functions.
     next: BTreeMap<String, Step>,
     streams: BTreeMap<String, Vec<&'static str>>,
+    effects: BTreeMap<String, BTreeSet<String>>,
+    conditional: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug)]
@@ -126,11 +128,74 @@ impl Dependencies {
                 }
             }
         }
+        let propagate = |direct: &BTreeMap<String, Vec<String>>| {
+            let mut values = BTreeMap::<String, BTreeSet<String>>::new();
+            let mut work = VecDeque::new();
+            for (f, items) in direct {
+                for item in items {
+                    work.push_back((f.as_str(), item.clone()));
+                }
+            }
+            while let Some((f, item)) = work.pop_front() {
+                if values.entry(f.to_owned()).or_default().insert(item.clone()) {
+                    for &(parent, _) in callers.get(f).into_iter().flatten() {
+                        work.push_back((parent, item.clone()));
+                    }
+                }
+            }
+            values
+        };
         Self {
+            effects: propagate(&facts.effects),
+            conditional: propagate(&facts.conditional),
             reachable,
             next,
             streams,
         }
+    }
+
+    pub fn effects(&self, name: &str) -> Vec<String> {
+        self.effects
+            .get(name)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    pub fn effects_for(&self, roots: &[String]) -> Vec<String> {
+        roots
+            .iter()
+            .flat_map(|name| self.effects(name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    pub fn conditional(&self, name: &str) -> Vec<String> {
+        self.conditional
+            .get(name)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Replace summaries only for concrete symbols present in the selected
+    /// native plan. The open declaration summaries remain available for API.
+    pub fn include_instances(&mut self, plan: &crate::mono::Plan) {
+        let mut native = Self::analyze(&plan.facts);
+        for instance in &plan.instances {
+            let name = &instance.symbol;
+            self.reachable.insert(name.clone());
+            self.conditional.remove(name);
+            self.next.remove(name);
+            self.streams.remove(name);
+            self.effects.remove(name);
+        }
+        self.next.append(&mut native.next);
+        self.effects.append(&mut native.effects);
+        self.streams.append(&mut native.streams);
     }
 
     pub fn io(&self, function: &str) -> Vec<String> {

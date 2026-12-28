@@ -114,11 +114,15 @@ impl Emitter<'_, '_> {
     fn write_expr(&mut self, expr: &Expr, dst: &Slot) -> IrResult<()> {
         use ExprKind::*;
         let value = match &expr.kind {
-            Error | Generic(..) | FromEnd(_) | SharedGeneric(..) => {
+            Error | Generic(..) | FromEnd(_) | SharedGeneric(..) | Pair(..) | Spread(_) => {
                 return Err(format!("unexpected expression at byte {}", expr.span.start));
             }
             Move(src) => return self.take(dst, src),
             List(items) => return self.list_literal(dst, items, expr.span),
+            Collection(_, _, items) => return self.table_literal(dst, items, expr.span),
+            Index(base, index) if self.ty(base)?.table().is_some() => {
+                return self.table_index(dst, base, index, expr.span);
+            }
             Index(base, index) => return self.list_index(dst, base, index, expr.span),
             Slice(base, start, end) => {
                 return self.list_slice(dst, base, start.as_deref(), end.as_deref(), expr.span);
@@ -145,7 +149,10 @@ impl Emitter<'_, '_> {
             Member(base, variant) if self.enum_name(base) => {
                 return self.construct(dst, &variant.text, None);
             }
-            Member(base, name) if is_collection(&self.ty(base)?) => {
+            Member(base, name) if self.ty(base)?.table().is_some() => {
+                return self.table_property(dst, base, &name.text);
+            }
+            Member(base, name) if is_list(&self.ty(base)?) => {
                 return self.list_property(dst, base, &name.text);
             }
             Member(base, _) if self.ty(base)? == Ty::View => {
@@ -282,6 +289,16 @@ impl Emitter<'_, '_> {
         } else {
             self.temp(left)?
         };
+        if matches!(a.ty, Ty::Named(_)) && matches!(op, Eq | Ne) {
+            let b = self.place(right)?;
+            let compare = self.module.equality(&a.ty);
+            let eq = self.result(format!(
+                "call i32 {compare}(ptr {}, ptr {})",
+                a.addr, b.addr
+            ));
+            let pred = if op == Eq { "ne" } else { "eq" };
+            return Ok(self.result(format!("icmp {pred} i32 {eq}, 0")));
+        }
         let x = self.load_as(&a, &Ty::Int);
         let b = self.place(right)?;
         let y = self.load_as(&b, &Ty::Int);

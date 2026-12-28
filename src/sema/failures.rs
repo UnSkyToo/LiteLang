@@ -14,6 +14,11 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
             declarations.insert(f.name.span, (Some(t), f));
         }
     }
+    for interface in &program.interfaces {
+        for f in &interface.methods {
+            declarations.insert(f.name.span, (None, f));
+        }
+    }
     for error in errors {
         let Some((site, _)) = error
             .related
@@ -32,15 +37,26 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                         "<{}>",
                         params
                             .iter()
-                            .map(|p| p.text.as_str())
+                            .map(|p| if f.borrowed.iter().any(|b| b.text == p.text) {
+                                format!("borrow {}", p.text)
+                            } else {
+                                p.text.clone()
+                            })
                             .collect::<Vec<_>>()
                             .join(", ")
                     )
                 }
             };
-            let prefix = owner.map_or_else(String::new, |t| {
-                format!("{}{}.", display_name(&t.name.text), generic(&t.type_params))
-            });
+            let prefix = owner.map_or_else(
+                || {
+                    program
+                        .interfaces
+                        .iter()
+                        .find(|i| i.methods.iter().any(|m| m.name.span == f.name.span))
+                        .map_or_else(String::new, |i| format!("{}.", display_name(&i.name.text)))
+                },
+                |t| format!("{}{}.", display_name(&t.name.text), generic(&t.type_params)),
+            );
             let args = f
                 .params
                 .iter()
@@ -54,10 +70,19 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let suffix = f
+            let mut suffix = f
                 .throws
                 .as_ref()
                 .map_or_else(String::new, |r| format!(" throws {}", r.ty));
+            for c in &f.constraints {
+                let bounds = c
+                    .bounds
+                    .iter()
+                    .map(|n| display_name(&n.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                suffix.push_str(&format!(" where {} : {bounds}", c.parameter.text));
+            }
             error.callee_signature = Some(format!(
                 "{receiver}{} {prefix}{}{}({args}){suffix}",
                 f.ret.ty,

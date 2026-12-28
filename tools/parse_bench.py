@@ -197,7 +197,7 @@ def dependencies(exe):
     return [name.decode() for name in imports]
 
 
-def measure(lite, folder):
+def measure(lite, folder, output_dir):
     version = subprocess.check_output([lite, "--version"], timeout=30).decode().strip()
     # Exclude benchmark drivers copied into the kit by earlier measurements.
     sources = {p.name: p.read_bytes() for p in sorted(folder.glob("*.lite"))
@@ -206,7 +206,7 @@ def measure(lite, folder):
     inputs.update({"selfhost/" + name: data for name, data in sources.items()})
     inputs.update({str(size): sample(size) for size in (65536, 1048576)})
     cases, programs = {}, {}
-    with tempfile.TemporaryDirectory(dir=folder, prefix="bench-") as directory:
+    with tempfile.TemporaryDirectory(dir=output_dir, prefix="parse-bench-") as directory:
         probe, native = Path(directory) / "probe", Path(directory) / "native"
         for work in (probe, native):
             work.mkdir()
@@ -242,5 +242,6 @@ if __name__ == "__main__":
     for flag in ("--lite", "--folder", "--out"):
         parser.add_argument(flag, required=True, type=lambda value: Path(value).resolve())
     args = parser.parse_args()
-    result = measure(args.lite, args.folder)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    result = measure(args.lite, args.folder, args.out.parent)
     args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

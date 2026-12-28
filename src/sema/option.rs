@@ -82,6 +82,15 @@ impl Checker<'_, '_> {
         let Some(types) = self.type_arguments(base.span, en.type_params.len(), refs) else {
             return Some(Value::new(Ty::Error));
         };
+        if !self.symbols.check_bounds(
+            &en.type_params,
+            &en.constraints,
+            &types,
+            base.span,
+            self.errors,
+        ) {
+            return Some(Value::new(Ty::Error));
+        }
         let Some(v) = en.variants.iter().find(|v| v.name.text == member.text) else {
             self.errors.push(
                 Diagnostic::new(
@@ -155,13 +164,21 @@ impl Checker<'_, '_> {
             }
             return Value::new(Ty::Error);
         };
+        // Check the substituted result below. A generic method's formal
+        // parameter can have the same spelling as a borrow in the caller.
+        let method = match inner.as_ref() {
+            Ty::Param(p) => self.symbols.contract(p, &member.text).map(|(_, f)| f),
+            other => generic::parts(other)
+                .and_then(|(name, _)| self.symbols.types.get(name))
+                .and_then(|t| t.methods.iter().find(|m| m.name.text == member.text)),
+        };
         if args.is_some()
-            && let Some((name, _)) = generic::parts(&inner)
-            && let Some(t) = self.symbols.types.get(name)
-            && let Some(f) = t.methods.iter().find(|m| m.name.text == member.text)
-            && (f.mutable || f.throws.is_some() || !self.symbols.storable(&f.ret.ty))
+            && let Some(f) = method
+            && (f.mutable || f.throws.is_some() || f.ret.ty == Ty::Void)
         {
-            self.access_member(member, &f.name, f.public);
+            if !matches!(*inner, Ty::Param(_)) {
+                self.access_member(member, &f.name, f.public);
+            }
             self.errors.push(
                 Diagnostic::new(
                     "E1101",

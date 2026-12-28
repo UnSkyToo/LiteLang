@@ -21,6 +21,31 @@ impl Tree<'_> {
             Bool(b) => self.node(role, "Boolean", span, 0, Boolean(*b)),
             String(s) => self.node(role, "String", span, 0, Decoded(s)),
             Null => self.node(role, "Null", span, 0, Plain),
+            Collection(name, types, items) => {
+                self.node(
+                    role,
+                    "Collection",
+                    span,
+                    types.len() + items.len(),
+                    Text(&name.text),
+                )?;
+                for ty in types {
+                    self.ty("type_arg", ty)?;
+                }
+                for item in items {
+                    self.expr("item", item)?;
+                }
+                Ok(())
+            }
+            Spread(value) => {
+                self.node(role, "Spread", span, 1, Plain)?;
+                self.expr("value", value)
+            }
+            Pair(key, value) => {
+                self.node(role, "Pair", span, 2, Plain)?;
+                self.expr("key", key)?;
+                self.expr("value", value)
+            }
             Interpolate(parts) | List(parts) => {
                 let (kind, child) = if matches!(expr.kind, List(_)) {
                     ("List", "item")

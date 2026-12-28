@@ -1,19 +1,83 @@
+pub mod analysis;
 pub mod ast;
+#[path = "fix/fingerprint.rs"]
+mod digest;
+pub mod names;
+pub mod query;
+pub mod workspace;
+pub fn fingerprint(bytes: &[u8]) -> Result<String, String> {
+    digest::fingerprint(bytes)
+}
 pub mod codegen;
 pub mod diag;
 pub mod facts;
 pub mod graph;
 pub mod mono;
 pub mod parser;
+pub mod platform;
 pub mod project;
 pub mod report;
 pub mod sema;
 
+use ast::{EnumDecl, Field, FileId, Name, Ty, TypeDecl, TypeRef, Variant};
 use ast::{Program, Span};
 use diag::Diagnostic;
 use facts::Facts;
 use graph::Dependencies;
 use project::{Provider, Sources};
+
+/// These declarations have language-level identities. They are never supplied
+/// by an import or resolved from a user's directory.
+fn collections(program: &mut Program) {
+    let span = Span::at(FileId::MAX, 0, 0);
+    let name = |n: &str| Name {
+        text: n.into(),
+        span,
+    };
+    let arg = |n: &str| TypeRef {
+        ty: Ty::Param(n.into()),
+        span,
+    };
+    let field = |n: &str, t: &str| Field {
+        public: true,
+        mutable: false,
+        span,
+        name: name(n),
+        ty: arg(t),
+    };
+    program.types.push(TypeDecl {
+        name: name("KeyValuePair"),
+        public: true,
+        constructor: Some(span),
+        key: false,
+        mutable: false,
+        unique: false,
+        type_params: vec![name("K"), name("V")],
+        constraints: vec![],
+        implements: vec![],
+        fields: vec![field("Key", "K"), field("Value", "V")],
+        methods: vec![],
+        span,
+    });
+    program.enums.push(EnumDecl {
+        name: name("InsertResult"),
+        public: true,
+        key: false,
+        type_params: vec![name("V")],
+        constraints: vec![],
+        variants: vec![
+            Variant {
+                name: name("Inserted"),
+                payload: None,
+            },
+            Variant {
+                name: name("Existing"),
+                payload: Some(arg("V")),
+            },
+        ],
+        span,
+    });
+}
 
 #[derive(Debug)]
 pub enum ProjectError {
@@ -66,16 +130,22 @@ pub fn check_project(entry: &str, api: bool, no_gc: bool) -> Result<CheckedProgr
 
 fn analyze(
     mut sources: Sources,
-    program: Program,
+    mut program: Program,
     no_gc: bool,
 ) -> Result<CheckedProgram, ProjectError> {
+    collections(&mut program);
     let mut errors = std::mem::take(&mut sources.diagnostics);
     let mut facts = match sema::check(&program) {
         Ok(facts) => facts,
         Err(semantic) => {
-            let broken_entry = errors
-                .iter()
-                .any(|d| d.primary.file == 0 && d.code.starts_with("E00"));
+            let entry = &sources.files[sources.entry_file].module;
+            let broken_entry = errors.iter().any(|d| {
+                d.code.starts_with("E00")
+                    && sources
+                        .files
+                        .get(d.primary.file)
+                        .is_some_and(|f| f.module == *entry)
+            });
             for failure in semantic {
                 if failure.code == "E0102" && broken_entry && failure.primary == Span::default() {
                     continue;
@@ -98,13 +168,35 @@ fn analyze(
     }
     let entries = graph::entry_points(&program);
     for f in &program.functions {
+        if f.name.text == "Main" && !f.params.is_empty() {
+            facts
+                .effects
+                .entry("Main".into())
+                .or_default()
+                .push("env.args".into());
+        }
         if f.external {
+            if platform::binding(f).is_some() {
+                if let Some(effect) = platform::effect(&f.name.text) {
+                    facts
+                        .effects
+                        .entry(f.name.text.clone())
+                        .or_default()
+                        .push(effect.to_owned());
+                }
+                continue;
+            }
             let effect = match f.name.text.as_str() {
                 "std$io$RawRead" => "stdin",
                 "std$io$RawWrite" | "std$io$RawFlush" => "stdout",
                 "std$io$RawWriteErrorLine" => "stderr",
                 "std$identity$RawNext" => continue,
-                _ => unreachable!("resolver validates every private binding"),
+                _ => {
+                    return Err(source_errors(
+                        sources,
+                        vec![Diagnostic::new("E0604", f.name.span, "未授权的平台入口")],
+                    ));
+                }
             };
             facts.io.insert(f.name.text.clone(), vec![effect.into()]);
         }
@@ -113,7 +205,33 @@ fn analyze(
         .iter()
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
-    let deps = Dependencies::from_roots(&facts, &roots);
+    for (site, dispatch) in &facts.dispatch {
+        let owners = program
+            .functions
+            .iter()
+            .map(|f| (&f.span, f.name.text.clone()))
+            .chain(program.types.iter().flat_map(|t| {
+                t.methods
+                    .iter()
+                    .map(move |m| (&m.span, format!("{}.{}", t.name.text, m.name.text)))
+            }));
+        if let Some((_, name)) = owners
+            .into_iter()
+            .find(|(s, _)| s.file == site.file && s.start <= site.start && site.end <= s.end)
+        {
+            facts.conditional.entry(name).or_default().push(format!(
+                "{}.{}",
+                ast::display_name(&dispatch.interface),
+                dispatch.method
+            ));
+        }
+    }
+    let mut deps = Dependencies::from_roots(&facts, &roots);
+    let native = match mono::prepare(&program, &facts) {
+        Ok(native) => native,
+        Err(d) => return Err(source_errors(sources, vec![*d])),
+    };
+    deps.include_instances(&native);
     if no_gc {
         let errors = entries
             .iter()
@@ -123,10 +241,6 @@ fn analyze(
             return Err(source_errors(sources, errors));
         }
     }
-    let native = match mono::prepare(&program, &facts) {
-        Ok(native) => native,
-        Err(d) => return Err(source_errors(sources, vec![*d])),
-    };
     Ok(CheckedProgram {
         native,
         program,

@@ -14,7 +14,7 @@ fn stream(bytes: &[u8], status: u8) -> Vec<Value> {
     assert_eq!(
         events.last().unwrap(),
         &json!({
-            "event":"Summary","version":1,"status":if status==0 {"ok"} else {"error"},
+            "event":"Summary","version":2,"status":if status==0 {"ok"} else {"error"},
             "bytes":bytes.len(),"nodes":nodes,"errors":events.len()-nodes-1,"truncated":false
         })
     );
@@ -85,6 +85,80 @@ fn generic_syntax_retains_spelling_and_distinct_ranges() {
     assert!(spans(source, &events, "Name").contains(&"Read<List<T>>"));
     assert_eq!(spans(source, &events, "Integer"), ["(00042)"]);
     assert!(events.iter().any(|e| e["text"] == "00042"));
+}
+
+#[test]
+fn v2_aliases_and_borrowed_parameters_use_declaration_sites() {
+    let source = "\u{feff}// 位置\r\nimport a . b as // ;\r\n x ; pub interface I { mut void M(); } \
+        void F<T, borrow // T\r\n T>() where T : x . I {}";
+    let events = stream(source.as_bytes(), 0);
+    assert_eq!(
+        spans(source, &events, "Import"),
+        ["import a . b as // ;\r\n x ;"]
+    );
+    assert_eq!(events[1]["text"], "a.b");
+    assert_eq!(events[2]["role"], "alias");
+    assert_eq!(events[2]["text"], "x");
+    assert_eq!(events[3]["kind"], "Interface");
+    assert_eq!(events[3]["flags"], json!(["pub"]));
+    assert_eq!(events[5]["flags"], json!(["mut"]));
+    assert_eq!(spans(source, &events, "Block"), ["{}"]);
+    let params: Vec<_> = events
+        .iter()
+        .filter(|e| e["role"] == "type_param")
+        .collect();
+    assert!(params[0].get("mode").is_none());
+    assert_eq!(params[1]["mode"], "borrow");
+    assert_eq!(params[1]["text"], "T");
+    assert_eq!(params[1]["start"], source.find("borrow").unwrap());
+    assert_eq!(params[1]["end"], source.find(">()").unwrap());
+    assert_eq!(spans(source, &events, "Constraint"), ["where T : x . I"]);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["role"] == "bound" && e["text"] == "x.I")
+    );
+}
+
+#[test]
+fn initializer_followed_by_comparisons_is_not_a_generic_target() {
+    let source = "bool F() { return Set<int> { ..xs } < x > (y); }";
+    let events = stream(source.as_bytes(), 0);
+    assert_eq!(spans(source, &events, "Collection"), ["Set<int> { ..xs }"]);
+    assert_eq!(spans(source, &events, "Spread"), ["..xs"]);
+    assert_eq!(spans(source, &events, "Binary").len(), 2);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["role"] == "type_arg" && e["text"] == "int")
+    );
+}
+
+#[test]
+fn recovery_covers_trivia_without_moving_insertions_or_duplicating_causes() {
+    let source = "void F() { return Dictionary { key: // 值\r\n ";
+    let events = stream(source.as_bytes(), 1);
+    for kind in [
+        "Function",
+        "Block",
+        "Return",
+        "Collection",
+        "Pair",
+        "ErrorExpr",
+    ] {
+        let node = events.iter().find(|e| e["kind"] == kind).unwrap();
+        assert_eq!(node["end"], source.len(), "{kind}");
+    }
+    for event in events.iter().filter(|e| e.get("inserted").is_some()) {
+        assert_eq!(event["inserted"]["start"], source.find(':').unwrap() + 1);
+    }
+    let source = "void F<T>() where T // :\n ";
+    let events = stream(source.as_bytes(), 1);
+    assert_eq!(spans(source, &events, "ErrorDecl"), [source]);
+    assert_eq!(events[2]["skipped"]["end"], source.len());
+    let events = stream(b"int F() { return Set<int>); }", 1);
+    assert_eq!(events.last().unwrap()["errors"], 1);
+    assert_eq!(events[events.len() - 2]["expected"], json!(["expression"]));
 }
 
 #[test]

@@ -61,6 +61,9 @@ impl<'a, 'out> Checker<'a, 'out> {
             c.push(&name, Value::new(ty), f.mutable, false, false);
         }
         for p in &f.params {
+            if p.name.text == "_" {
+                continue;
+            }
             let mut value = Value::new(p.ty.ty.clone());
             if matches!(value.ty, Ty::View | Ty::ListView(_)) {
                 value.origin = Some(ViewOrigin {
@@ -128,20 +131,37 @@ impl<'a, 'out> Checker<'a, 'out> {
     }
 
     pub(super) fn bind(&mut self, name: &Name, value: Value, mutable: bool) {
+        if name.text == "_" {
+            return;
+        }
         if reserved(&name.text) {
             self.error(
                 "E0101",
                 name.span,
                 format!("不能重定义内置名称 {}，请重命名", name.text),
             );
-        } else if let Some(first) = self.locals[self.scope..]
-            .iter()
-            .find(|l| l.name.text == name.text)
-        {
+        } else if let Some(first) = self.symbols.params.iter().find(|p| p.text == name.text) {
             self.errors.push(
-                Diagnostic::new("E0101", name.span, format!("重复声明 {}", name.text))
+                Diagnostic::new("E0101", name.span, "局部名称与类型参数重复")
+                    .related(first.span, "type_parameter"),
+            );
+            return;
+        } else if let Some(index) = self.index(name) {
+            let first = &self.locals[index];
+            let (code, reason) = if index < self.scope {
+                ("E1401", "不能遮蔽外层绑定")
+            } else {
+                ("E0101", "重复声明")
+            };
+            self.errors.push(
+                Diagnostic::new(code, name.span, format!("{reason} {}", name.text))
                     .related(first.name.span, "previous_declaration"),
             );
+            // Keep the invalid inner scope usable for recovery. Same-scope
+            // duplicates must keep resolving to the first declaration.
+            if index >= self.scope {
+                return;
+            }
         }
         self.push(name, value, mutable, mutable, true);
     }
@@ -162,7 +182,9 @@ impl<'a, 'out> Checker<'a, 'out> {
         let local = &self.locals[id];
         self.flow.record(Op::Read(local.slot, name.span));
         let mut value = local.value.clone();
-        if matches!(value.ty, Ty::List(_) | Ty::ListBuilder(_)) && value.constant.is_none() {
+        if (matches!(value.ty, Ty::List(_) | Ty::ListBuilder(_)) || value.ty.table().is_some())
+            && value.constant.is_none()
+        {
             value.constant = self.flow.count(local.slot);
         }
         value
@@ -203,6 +225,8 @@ impl<'a, 'out> Checker<'a, 'out> {
                     init,
                 } => {
                     let value = self.expr(init);
+                    self.symbols
+                        .reject_capture(&value.ty, init.span, self.errors);
                     match value.ty {
                         Ty::Void => self.error("E0104", init.span, "void 表达式不能初始化变量"),
                         Ty::Null => {
@@ -227,6 +251,7 @@ impl<'a, 'out> Checker<'a, 'out> {
                 StmtKind::Return(e) => {
                     if let Some(e) = e {
                         let v = self.expr_expected(e, Some(&self.function.ret.ty));
+                        self.symbols.reject_capture(&v.ty, e.span, self.errors);
                         if matches!(v.ty, Ty::View | Ty::ListView(_)) {
                             self.view_escape(e.span, &v);
                         } else if self.function.ret.ty == Ty::Void {
@@ -306,6 +331,7 @@ impl<'a, 'out> Checker<'a, 'out> {
         if !matches!(
             e.kind,
             ExprKind::Call(..)
+                | ExprKind::Collection(..)
                 | ExprKind::Try(..)
                 | ExprKind::Move(_)
                 | ExprKind::Match(..)
@@ -353,7 +379,8 @@ impl<'a, 'out> Checker<'a, 'out> {
             );
             return;
         }
-        let external = decl.name.span.file != self.function.name.span.file;
+        self.symbols.applied_bounds(&ty.ty, ty.span, self.errors);
+        let external = !self.same_module(decl.name.span.file, self.function.name.span.file);
         let mut seen = HashMap::new();
         let mut targets = HashMap::new();
         for (field, target) in fields {
@@ -375,7 +402,10 @@ impl<'a, 'out> Checker<'a, 'out> {
                     );
                     Ty::Error
                 }
-                Some(f) => f.ty.ty.substitute(&decl.type_params, args),
+                Some(f) => {
+                    self.access_member(field, &f.name, f.public);
+                    f.ty.ty.substitute(&decl.type_params, args)
+                }
                 None => {
                     self.error(
                         "E1202",

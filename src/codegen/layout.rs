@@ -4,8 +4,8 @@ use super::*;
 // actual GEP offsets. Enum payload arrays and list strides need a Rust size.
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
-    size: usize,
-    align: usize,
+    pub(super) size: usize,
+    pub(super) align: usize,
     pub(super) needs_drop: bool,
     // A fixed vector of string offsets cannot describe this GC finalizer.
     pub(super) dynamic: bool,
@@ -21,7 +21,7 @@ impl Shape {
         }
     }
 
-    fn pad(&mut self, align: usize) -> IrResult<()> {
+    pub(super) fn pad(&mut self, align: usize) -> IrResult<()> {
         self.size = self
             .size
             .checked_next_multiple_of(align)
@@ -36,13 +36,15 @@ pub(super) fn pointer_op(ty: &Ty, op: &str) -> &'static str {
         (Ty::String, "release") => "lite_release",
         (Ty::List(_), "retain") => "lite_list_retain",
         (Ty::List(_) | Ty::ListBuilder(_), "release") => "lite_list_release",
+        (_, "retain") if matches!(ty.table(), Some((_, _, false))) => "lite_table_retain",
+        (_, "release") if ty.table().is_some() => "lite_table_release",
         (Ty::Builder, "release") => "lite_drop",
         _ => unreachable!("invalid {op} of {ty}"),
     }
 }
 
 impl Module<'_> {
-    fn shape(&self, ty: &Ty) -> Option<Shape> {
+    pub(super) fn shape(&self, ty: &Ty) -> Option<Shape> {
         Some(match ty {
             Ty::Named(n) => *self.shapes.get(n)?,
             Ty::Byte | Ty::Bool => Shape::plain(1),
@@ -52,7 +54,8 @@ impl Module<'_> {
                 needs_drop: true,
                 ..Shape::plain(8)
             },
-            Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder => Shape {
+            // After specialization the only generic handles are tables.
+            Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder | Ty::Generic(..) => Shape {
                 needs_drop: true,
                 dynamic: true,
                 ..Shape::plain(8)
@@ -167,7 +170,7 @@ impl Module<'_> {
 
     fn adjust_field(&mut self, ty: &Ty, op: &'static str, id: usize) {
         match ty {
-            Ty::String | Ty::Builder | Ty::List(_) | Ty::ListBuilder(_) => {
+            Ty::String | Ty::Builder | Ty::List(_) | Ty::ListBuilder(_) | Ty::Generic(..) => {
                 let callee = pointer_op(ty, op);
                 writeln!(
                     self.globals,

@@ -585,6 +585,129 @@ fn only_complete_unambiguous_delimiters_get_edits() {
 }
 
 #[test]
+fn alias_contract_and_bounds_retain_original_name_sites() {
+    let source = "\u{feff}// 位置💡\r\nimport syntax . ast as tree;
+        pub interface Sink { mut void Send(tree.Node item) throws Failure; }
+        pub key type Wrap<T> : tree . Named, Sink where T : Key { T Value; }
+        key enum Item<T> where T : Key { First(T) }
+        void Use<T, borrow // S\r\n S>(T key, mut S sink) throws Failure
+            where S : tree . Named, Sink where T : Key { sink.Send(key); }";
+    let p = parse_file(source, 7).unwrap();
+    let raw = |s: Span| {
+        assert_eq!(s.file, 7);
+        &source[s.start..s.end]
+    };
+    let import = &p.imports[0];
+    assert_eq!(import.text, "syntax.ast");
+    assert_eq!(raw(import.span), "syntax . ast");
+    assert_eq!(raw(p.aliases[&import.span].span), "tree");
+    let contract = &p.interfaces[0].methods[0];
+    assert!(contract.public && contract.mutable && !contract.external);
+    assert!(contract.body.is_empty());
+    assert_eq!(
+        raw(contract.span),
+        "mut void Send(tree.Node item) throws Failure;"
+    );
+    assert!(p.types[0].key && p.enums[0].key);
+    assert_eq!(p.types[0].implements[0].text, "tree.Named");
+    assert_eq!(raw(p.types[0].implements[0].span), "tree . Named");
+    assert_eq!(raw(p.enums[0].constraints[0].span), "where T : Key");
+    let f = &p.functions[0];
+    assert_eq!(f.borrowed.len(), 1);
+    assert_eq!(f.borrowed[0].text, "S");
+    assert_eq!(raw(f.type_params[1].span), "S");
+    assert_eq!(raw(f.borrowed[0].span), "borrow // S\r\n S");
+    assert_eq!(f.borrowed[0].span.end, f.type_params[1].span.end);
+    assert_eq!(raw(f.constraints[0].span), "where S : tree . Named, Sink");
+    assert_eq!(raw(f.constraints[0].parameter.span), "S");
+    assert_eq!(f.constraints[0].bounds[0].text, "tree.Named");
+    assert_eq!(raw(f.constraints[1].span), "where T : Key");
+}
+
+#[test]
+fn contextual_names_and_collection_lookahead_do_not_reserve_ordinary_calls() {
+    parse("key where<borrow>(int as) { let key = as; return items.Set(key, borrow); }").unwrap();
+    assert_eq!(
+        bad("int F() { let interface = 1; }").found.as_deref(),
+        Some("interface")
+    );
+    for expr in ["Set<int>()", "Dictionary<K,V>.From(move b)", "b.Set(1, 2)"] {
+        assert!(matches!(expression(expr).kind, ExprKind::Call(..)));
+    }
+    assert!(matches!(
+        expression("Set < x && y > z").kind,
+        ExprKind::Binary(BinOp::And, ..)
+    ));
+    let expr =
+        expression("DictionaryBuilder<string, List<a.T?>> { key: [..xs[1..]], ..base, }[key]");
+    let ExprKind::Index(target, _) = expr.kind else {
+        panic!()
+    };
+    let ExprKind::Collection(name, args, items) = target.kind else {
+        panic!()
+    };
+    assert_eq!(name.text, "DictionaryBuilder");
+    assert_eq!(name.span, Span::new(0, name.text.len()));
+    assert_eq!(args[1].ty.to_string(), "List<Option<a.T>>");
+    assert!(matches!(items[1].kind, ExprKind::Spread(_)));
+    let ExprKind::Pair(_, value) = &items[0].kind else {
+        panic!()
+    };
+    let ExprKind::List(list) = &value.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&list[0].kind, ExprKind::Spread(s) if matches!(s.kind, ExprKind::Slice(_, Some(_), None)))
+    );
+}
+
+#[test]
+fn damaged_contracts_and_initializers_keep_later_declarations() {
+    let source = "import broken as ; import ok as name;
+        interface I { void X(int a; int Field; void Y(); }
+        void F() { let d = Dictionary { key: , ..other, }; return Set { ..items; }
+        key type After {}";
+    let result = recover(source, 2);
+    assert!(!result.stopped);
+    assert_eq!(result.diagnostics.len(), 5, "{:?}", result.diagnostics);
+    assert!(result.diagnostics.iter().all(|d| d.fixes.is_empty()));
+    let p = result.program;
+    assert_eq!(p.aliases.len(), 1);
+    assert_eq!(p.aliases[&p.imports[0].span].text, "name");
+    assert_eq!(p.interfaces[0].methods[1].name.text, "Y");
+    assert_eq!(p.functions[0].body.len(), 2);
+    assert_eq!(p.types[0].name.text, "After");
+    let missing = recover("interface I { int Size(); int After() { return 1; }", 0);
+    assert_eq!(missing.diagnostics.len(), 1);
+    assert_eq!(missing.diagnostics[0].expected, ["}"]);
+    assert_eq!(missing.program.functions[0].name.text, "After");
+    let stray = recover("int F() { let xs = Set { key: F(1, 2), 3 }; return 1; }", 0);
+    assert_eq!(stray.diagnostics.len(), 1);
+    assert_eq!(stray.program.functions[0].body.len(), 2);
+    for invalid in [
+        "interface I { void Run() {} }",
+        "interface I { void Run<T>(T x); }",
+        "interface I { pub void Run(); }",
+        "interface I<T> {}",
+        "key mutable type A {}",
+        "unique key type A {}",
+        "void F() { return ..items; }",
+    ] {
+        let result = recover(&format!("{invalid} void After() {{}}"), 0);
+        assert!(!result.diagnostics.is_empty(), "{invalid}");
+        assert_eq!(
+            result.program.functions.last().unwrap().name.text,
+            "After",
+            "{invalid}"
+        );
+    }
+    let source = "type Bad<borrow S> { S Item; }";
+    let error = parse(source).unwrap_err().remove(0);
+    assert_eq!(error.code, "E1503");
+    assert_eq!(&source[error.primary.start..error.primary.end], "borrow");
+}
+
+#[test]
 fn trial_rollback_depth_and_diagnostic_limits() {
     let expr = expression("scanner.Make < List<Arm<int?> > > (a, G(b, c), d)");
     let ExprKind::Call(target, args) = expr.kind else {
@@ -608,6 +731,10 @@ fn trial_rollback_depth_and_diagnostic_limits() {
         "(",
         "F(",
         "[",
+        "[..",
+        "Set { ",
+        "Dictionary { k: ",
+        "SetBuilder { ..",
         "match (a) { A => ",
         "{ yield ",
     ] {

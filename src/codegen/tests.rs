@@ -32,6 +32,87 @@ fn body<'a>(ir: &'a str, signature: &str) -> &'a str {
 }
 
 #[test]
+fn wide_entry_owns_arguments_only_for_the_main_call() {
+    let ir = concrete_ir("int Main(List<string> args) { return args.Count; }");
+    let entry = body(&ir, "define i32 @wmain(i32 %argc, ptr %argv)");
+    let (before, after) = entry.split_once("call i32 @F.Main(ptr ").unwrap();
+    assert_eq!(before.matches("call ptr @lite_args(").count(), 1);
+    assert_eq!(after.matches("call void @lite_list_release(").count(), 1);
+    assert!(!ir.contains("@lite_fs_") && !ir.contains("@lite_table_"));
+
+    let plain = concrete_ir("import std.env; int Main() { return 42; }");
+    assert!(plain.contains("define i32 @main()"));
+    for absent in ["@lite_args(", "@lite_list_", "@lite_fs_", "@lite_table_"] {
+        assert!(!plain.contains(absent), "{absent}");
+    }
+}
+
+#[test]
+fn list_spread_consumes_each_temporary_before_the_next_item() {
+    let ir = concrete_ir(
+        r#"
+        enum Fault { Stop }
+        List<string> First() { return ["a" + "b"]; }
+        List<string> Stop() throws Fault { throw Fault.Stop; }
+        string Late() { return "late"; }
+        List<string> Run() throws Fault { return [..First(), ..Stop()?, Late()]; }
+        int Main() { return match (Run()) { Ok(_) => 0, Err(_) => 42 }; }
+        "#,
+    );
+    let run = body(&ir, "define internal i32 @F.Run(");
+    let (prefix, rest) = run.split_once("call i32 @F.Stop(").unwrap();
+    assert_eq!(prefix.matches("call ptr @F.First(").count(), 1);
+    assert_eq!(prefix.matches("call void @lite_retain(").count(), 1);
+    assert_eq!(prefix.matches("call void @lite_list_release(").count(), 1);
+    let (failure, success) = rest.split_once("ret i32 0").unwrap();
+    assert_eq!(failure.matches("call void @lite_list_release(").count(), 1);
+    assert!(!failure.contains("@F.Late("));
+    assert!(success.contains("call ptr @F.Late("));
+}
+
+#[test]
+fn dictionary_loop_borrows_ordered_entries_without_list_dependencies() {
+    let ir = concrete_ir(
+        r#"
+        Dictionary<string,int> Items() { return Dictionary { "a" + "b": 42 }; }
+        int Main() {
+            var sum = 0;
+            foreach (let entry in Items()) {
+                if (entry.Key == "") { continue; }
+                sum += entry.Value;
+            }
+            return sum;
+        }
+        "#,
+    );
+    assert!(!ir.contains("@lite_list_"));
+    let main = body(&ir, "define internal i32 @F.Main(");
+    assert_eq!(main.matches("call ptr @F.Items(").count(), 1);
+    assert!(main.contains("call ptr @lite_table_entry("));
+    assert!(!main.contains("@lite_retain(") && !main.contains("@lite_release("));
+    assert_eq!(main.matches("call void @lite_table_release(").count(), 1);
+}
+
+#[test]
+fn nested_tables_use_element_callbacks_and_dynamic_gc_finalization() {
+    let ir = concrete_ir(
+        r#"
+        mutable type Node { Set<string> Names; string Text; }
+        int Main() {
+            let node = shared Node(Set { "a" + "b" }, "c" + "d");
+            let values = [node.Names];
+            return values[0].Count;
+        }
+        "#,
+    );
+    assert!(ir.contains("ptr @element.lite_table_retain, ptr @element.lite_table_release"));
+    assert!(ir.contains("ptr @release.Node }") && !ir.contains("@strings.Node"));
+    let release = body(&ir, "define internal void @release.Node(");
+    assert_eq!(release.matches("call void @lite_table_release(").count(), 1);
+    assert_eq!(release.matches("call void @lite_release(").count(), 1);
+}
+
+#[test]
 fn list_callbacks_and_gc_finalizers_release_nested_owners_once() {
     let ir = concrete_ir(
         r#"
@@ -370,9 +451,9 @@ fn imported_runtime_guards_use_their_own_utf8_source() {
     )
     .unwrap();
     let ir = super::emit_project(
-        &p.program,
-        &p.facts,
-        &p.deps.reachable,
+        &p.native.program,
+        &p.native.facts,
+        &p.native.reachable,
         &p.sources,
         false,
         false,

@@ -1,0 +1,9 @@
+import semantics.source;
+import probe;
+
+int Main(List<string> args) {
+    return match (source.Load(args)) {
+        Ok(project) => probe.Show(project),
+        Err(error) => probe.Fail(error)
+    };
+}

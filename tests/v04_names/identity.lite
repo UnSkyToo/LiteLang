@@ -1,0 +1,86 @@
+// Each fixture is a separate target. Success exits 0.
+import semantics.names;
+
+bool SamePool(names.Pool pool) {
+    return pool.ScopeIndex(pool.Scope(0)) == 0 && pool.Index(pool.Symbol(0)) == 0 &&
+           pool.UseIndex(pool.Use(0)) == 0 && pool.FileIndex(pool.File(0)) == 0 &&
+           pool.ModuleIndex(pool.Module(0)) == 0 && pool.Index(pool.Symbol(7)) == 7 &&
+           pool.Index(pool.Symbol(-2)) == -1;
+}
+
+bool Foreign(names.Pool pool, names.Pool other, names.NameId name) {
+    if (let wrong = other.Text(name)) { return false; }
+    return other.NameIndex(name) == -1 && other.ScopeIndex(pool.Scope(0)) == -1 &&
+           other.Index(pool.Symbol(0)) == -1 && other.UseIndex(pool.Use(0)) == -1 &&
+           other.FileIndex(pool.File(0)) == -1 && other.ModuleIndex(pool.Module(0)) == -1;
+}
+
+// The returned string owns its storage after this pool is dropped. The two
+// spellings have the same normalized form but different UTF-8 bytes.
+string Saved(string prefix) {
+    var pool = names.Start();
+    let composed = pool.Intern(prefix + "é");
+    let source = prefix + "e\u0301";
+    let decomposed = pool.InternView(source.ViewBytes(0, source.ByteLength));
+    if (composed == decomposed || pool.Count() != 2) { return ""; }
+    return pool.Text(composed) ?? "";
+}
+
+bool Duplicate(mut DictionaryBuilder<names.LookupKey, names.SymbolId> table,
+               names.LookupKey lookup, names.SymbolId next, names.SymbolId first) {
+    return match (table.Insert(lookup, next)) {
+        InsertResult<names.SymbolId>.Inserted => false,
+        InsertResult<names.SymbolId>.Existing(old) => old == first
+    };
+}
+
+int Main() {
+    var pool = names.Start();
+    var other = names.Start();
+    if (pool.Count() != 0 || !SamePool(pool)) { return 1; }
+    let name = pool.Intern("Score");
+    let foreign = other.Intern("Score");
+    if (name == foreign || !Foreign(pool, other, name) || !Foreign(other, pool, foreign)) {
+        return 2;
+    }
+    if (pool.InternView("Score".ViewBytes(0, 5)) != name) { return 3; }
+    if (pool.Intern("score") == name || pool.Count() != 2) { return 4; }
+
+    let left = names.LookupKey(pool.Scope(0), name);
+    let right = names.LookupKey(pool.Scope(1), name);
+    let first = pool.Symbol(0);
+    var table = DictionaryBuilder<names.LookupKey, names.SymbolId>();
+    table.Add(left, first);
+    table.Add(right, pool.Symbol(1));
+    if (!Duplicate(mut table, left, pool.Symbol(2), first)) { return 5; }
+    if (!Duplicate(mut table, left, pool.Symbol(3), first)) { return 6; }
+    if (table.Count != 2 || table[left] != first || table[right] != pool.Symbol(1)) { return 7; }
+    if (table.ContainsKey(names.LookupKey(other.Scope(0), name)) ||
+        table.ContainsKey(names.LookupKey(pool.Scope(0), foreign))) { return 8; }
+    let uses = Dictionary { first: pool.Use(0), other.Symbol(0): other.Use(0) };
+    if (uses.Count != 2 || uses[pool.Symbol(0)] != pool.Use(0) ||
+        uses[other.Symbol(0)] == pool.Use(0)) { return 9; }
+
+    // A and E share a bucket in the initial four-slot FNV-1a table.
+    let a = pool.Intern("A");
+    let e = pool.Intern("E");
+    if (a == e || pool.InternView("A".ViewBytes(0, 1)) != a) { return 10; }
+    var i = 0;
+    while (i < 1024) {
+        let text = $"item{i}";
+        let id = pool.Intern(text);
+        if (pool.NameIndex(id) != i + 4) { return 11; }
+        i += 1;
+    }
+    i = 1024;
+    while (i > 0) {
+        i -= 1;
+        let text = $"item{i}";
+        let id = pool.InternView(text.ViewBytes(0, text.ByteLength));
+        if (pool.NameIndex(id) != i + 4 || (pool.Text(id) ?? "") != text) { return 12; }
+    }
+    if (pool.Count() != 1028 || (pool.Text(name) ?? "") != "Score" ||
+        (pool.Text(a) ?? "") != "A" || (pool.Text(e) ?? "") != "E") { return 13; }
+    if (Saved("caf") != "café") { return 14; }
+    return 0;
+}

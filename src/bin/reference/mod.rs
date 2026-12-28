@@ -1,4 +1,4 @@
-//! Preorder projection of the unlowered seed AST onto tests/v03_protocol/nodes.txt.
+//! Preorder projection of the unlowered seed AST onto tests/v03_protocol/nodes-v2.txt.
 mod declarations;
 mod expressions;
 mod positions;
@@ -10,8 +10,18 @@ use lite::diag::{Diagnostic, Parsed};
 use std::io::{Result, Write};
 
 pub(super) fn emit(source: &str, parsed: &Parsed, out: &mut impl Write) -> Result<usize> {
+    // The loader needs declarations to end at the last real token of a
+    // possibly invalid UTF-8 prefix. In a complete UTF-8 snapshot, enclosing
+    // events must also cover a missing child after trailing trivia at EOF.
+    let eof = source.len();
+    let at_eof = || parsed.diagnostics.iter().filter(|d| d.primary.start == eof);
+    let mut eof_gap = None;
+    if at_eof().any(|d| d.recovery == Some("error_node") || d.skipped.is_some()) {
+        eof_gap = at_eof().find_map(|d| d.inserted.as_ref().map(|(at, _)| at.start));
+    }
     let mut tree = Tree {
         source,
+        eof_gap,
         diagnostics: &parsed.diagnostics,
         out,
         nodes: 0,
@@ -22,6 +32,7 @@ pub(super) fn emit(source: &str, parsed: &Parsed, out: &mut impl Write) -> Resul
 
 struct Tree<'a> {
     source: &'a str,
+    eof_gap: Option<usize>,
     diagnostics: &'a [Diagnostic],
     out: &'a mut dyn Write,
     nodes: usize,
@@ -30,6 +41,7 @@ struct Tree<'a> {
 enum Property<'a> {
     Plain,
     Text(&'a str),
+    Borrowed(&'a str),
     Op(&'static str),
     Passing(Mode),
     Flags(&'a [(&'static str, bool)]),
@@ -51,15 +63,23 @@ impl Tree<'_> {
         children: usize,
         property: Property<'_>,
     ) -> Result<()> {
+        let end = if children > 0 && self.eof_gap == Some(span.end) {
+            self.source.len()
+        } else {
+            span.end
+        };
         let out = &mut self.out;
         write!(
             out,
             r#"{{"event":"Node","kind":"{kind}","role":"{role}","start":{},"end":{},"children":{children}"#,
-            span.start, span.end
+            span.start, end
         )?;
         match property {
             Plain => {}
-            Text(text) => {
+            Text(text) | Borrowed(text) => {
+                if matches!(property, Borrowed(_)) {
+                    out.write_all(br#","mode":"borrow""#)?;
+                }
                 out.write_all(br#","text":"#)?;
                 serde_json::to_writer(&mut *out, text)?;
             }

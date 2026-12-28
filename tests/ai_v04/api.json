@@ -1,0 +1,1 @@
+{"edits":[{"file":"src/syntax/scanner/scan.lite","before":"pub LexStep Next(string source, mut Cursor cursor) throws Diagnostic {","after":"pub LexStep Next(string source, mut Cursor cursor, bool trace) throws Diagnostic {"}],"need":["请提供签名变更后所有指向 syntax.scanner.Next 的缺参检查诊断、文件路径、行号和出错源码行，跨行调用请附完整调用。"],"extra_reads":[],"reason":"已见源码仅包含声明，需依据诊断定位真实调用后才能逐处显式传入 false。"}

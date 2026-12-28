@@ -1,0 +1,27 @@
+{
+  "edits": [
+    {
+      "file": "src/syntax/scanner/scan.lite",
+      "before": "pub LexStep Next(string source, mut Cursor cursor) throws Diagnostic {",
+      "after": "pub LexStep Next(string source, mut Cursor cursor, bool trace) throws Diagnostic {"
+    },
+    {
+      "file": "src/cmd/lexer/main.lite",
+      "before": "        match (scanner.Next(source, mut cursor)?(RunError.Lexical)) {",
+      "after": "        match (scanner.Next(source, mut cursor, false)?(RunError.Lexical)) {"
+    },
+    {
+      "file": "src/semantics/resolve/headers.lite",
+      "before": "        match (scanner.Next(text, mut cursor)?) {",
+      "after": "        match (scanner.Next(text, mut cursor, false)?) {"
+    },
+    {
+      "file": "src/syntax/parse/parse.lite",
+      "before": "    return match (scanner.Next(source, mut cursor)) {",
+      "after": "    return match (scanner.Next(source, mut cursor, false)) {"
+    }
+  ],
+  "need": [],
+  "extra_reads": [],
+  "reason": "仅在 Next 签名末尾增加必填参数 bool trace，并在全部三处调用显式传入 false，保留错误映射、传播与匹配方式以及成功和失败时的游标行为和原始错误区间。"
+}

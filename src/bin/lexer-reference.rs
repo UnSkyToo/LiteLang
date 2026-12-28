@@ -203,6 +203,16 @@ mod tests {
     }
 
     #[test]
+    fn v04_context_and_keywords_still_emit_word_tokens() {
+        let result = events(b"interface key where borrow as Set ..", 0);
+        assert_eq!(result.len(), 8);
+        for token in &result[..6] {
+            assert_eq!(token["kind"], "Word");
+        }
+        assert_eq!(result[6], json!({"kind":"Symbol","start":34,"end":36}));
+    }
+
+    #[test]
     fn longest_symbols_stop_at_trivia_and_between_generic_closers() {
         let source = b"?. ?? .. ^ : >> ? . . .";
         let result = events(source, 0);

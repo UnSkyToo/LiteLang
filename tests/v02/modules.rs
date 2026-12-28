@@ -13,6 +13,10 @@ pub(super) fn duo() -> Case {
 fn a02_embedded_and_user_apis_work_without_a_backend_or_main() {
     let case = duo();
     assert_eq!(case.check(true, 0)["requires_gc"], false);
+    // File and standard-library queries must not implicitly search for projects.
+    case.module("lite.toml", "[invalid");
+    case.module("other.lite", "int Main() { return 1; }");
+    assert_eq!(case.check(true, 0)["requires_gc"], false);
     let scanner = case.frontend("api", "scanner.lite", true, 0);
     assert_eq!(scanner["imports"][0]["module"], "std.ascii");
     assert!(span(SCANNER, "scanner.lite", &scanner["imports"][0]["site"]).contains("std.ascii"));
@@ -30,6 +34,8 @@ fn a02_embedded_and_user_apis_work_without_a_backend_or_main() {
     assert_eq!(count["return_type"], "int");
     assert_eq!(count.get("throws"), Some(&Value::Null));
     assert_eq!(count["io"], json!([]));
+    assert_eq!(count["effects"], json!([]));
+    assert_eq!(count["conditional_effects"], json!([]));
     assert_eq!(count["requires_gc"], false);
 
     let ascii = case.frontend("api", "std.ascii", true, 0);
@@ -72,6 +78,13 @@ fn a02_embedded_and_user_apis_work_without_a_backend_or_main() {
             }
         );
         assert_eq!(f["io"], json!([stream]));
+        assert!(
+            f["effects"]
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+            "{f}"
+        );
+        assert_eq!(f["conditional_effects"], json!([]));
         assert_eq!(f["requires_gc"], false);
     }
     for (name, variants) in [
@@ -295,8 +308,8 @@ fn a02_resolution_is_file_local_case_sensitive_and_cycle_aware() {
 
 #[test]
 fn a02_permissions_and_diagnostics_use_original_byte_positions() {
-    let model = "pub mutable type Box { pub mut int Value; pub constructor; }\r\npub void Set(mut Box b) { b.Value = 1; }";
-    let main = "\u{feff}import model;\r\nint Main() { let item = model.Box(0); // 💡\r\n    model.Set(mut item); return item.Value; }";
+    let model = "pub mutable type Box { pub mut int Value; pub constructor; }\r\npub void Put(mut Box b) { b.Value = 1; }";
+    let main = "\u{feff}import model;\r\nint Main() { let item = model.Box(0); // 💡\r\n    model.Put(mut item); return item.Value; }";
     let case = Case::new("main", main);
     case.module("model.lite", model);
     let d = case.error("E0201");

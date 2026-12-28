@@ -1,0 +1,27 @@
+int Mark(int n) { print($"step{n}"); return n; }
+List<int> Items() { print("list"); return [50, 60]; }
+Dictionary<string, int> Ops() { print("ops"); return Dictionary { "+": 10, "*": 20 }; }
+Set<string> Words() { print("words"); return Set { "let", "var" }; }
+string Word(string text) { print(text); return text; }
+
+List<int> Expanded() {
+    let ids = [10, 20, 30];
+    let part = ids[1..];
+    let copy = [Mark(0), ..part, Mark(40), ..Items(), Mark(70)];
+    if (part.Count != 2 || ids[1] != 20) { return []; }
+    return copy;
+}
+
+int Main() {
+    foreach (let value in Expanded()) { print($"{value}"); }
+    let ops = Dictionary { Word("-"): Mark(5), ..Ops(), Word("%"): Mark(20) };
+    var edits = DictionaryBuilder { ..ops, "/": 30 };
+    edits["+"] = 11;
+    let result = Dictionary<string, int>.From(move edits);
+    foreach (let pair in result) { print($"{pair.Key} {pair.Value}"); }
+    if (ops["+"] != 10 || result["+"] != 11) { return 1; }
+    let words = Set { ..Words(), Word("return"), Word("let") };
+    var more = SetBuilder { ..words, "var", "if" };
+    foreach (let word in more) { print(word); }
+    return 42;
+}

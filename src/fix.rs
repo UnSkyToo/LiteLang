@@ -3,9 +3,12 @@
 mod advice;
 mod fingerprint;
 mod plan;
-mod transaction;
+mod project_fix;
+pub use project_fix::project;
+pub(crate) mod transaction;
 
 use fingerprint::fingerprint;
+use lite::workspace::{self, Overlay, Request};
 use lite::{
     CheckedProgram, ProjectError,
     diag::Diagnostic,
@@ -77,6 +80,8 @@ struct Batch {
     plan: Plan,
     validation: Option<Check>,
     failed_input: Option<String>,
+    snapshot: Option<String>,
+    _directory: Option<std::fs::File>,
 }
 
 impl Provider for Batch {
@@ -92,7 +97,7 @@ impl Provider for Batch {
 }
 
 impl Batch {
-    fn prepare(&mut self, entry: &str, before: &Check) -> Result<(), String> {
+    fn prepare(&mut self, entry: &str, before: &Check, no_gc: bool) -> Result<(), String> {
         let path = Path::new(entry);
         let dir = path
             .parent()
@@ -100,6 +105,7 @@ impl Batch {
             .unwrap_or(Path::new("."))
             .canonicalize()
             .map_err(|e| e.to_string())?;
+        self._directory = Some(transaction::pin_directory(&dir).map_err(|e| e.to_string())?);
         let mut editable = vec![];
         for (id, s) in before.sources.files.iter().enumerate() {
             let embedded = project::standard(&s.path).is_some();
@@ -136,6 +142,23 @@ impl Batch {
                 "bytes":bytes.len(),"fingerprint":fingerprint(bytes)?}));
         }
         self.plan.select(&before.errors, &editable)?;
+        let request = Request {
+            entry: entry.into(),
+            no_gc,
+            ..Default::default()
+        };
+        let snapshot = workspace::snapshot(&request, &Overlay::new())?;
+        if snapshot.files.len() != self.inputs.len()
+            || self.inputs.iter().any(|input| {
+                !snapshot
+                    .files
+                    .iter()
+                    .any(|f| input["file"] == f.path && input["fingerprint"] == f.fingerprint)
+            })
+        {
+            return Err("修复期间的源码输入与工作区快照不一致".into());
+        }
+        self.snapshot = Some(snapshot.fingerprint);
         Ok(())
     }
 
@@ -194,7 +217,7 @@ impl Batch {
 pub fn run(file: &str, no_gc: bool, apply: bool, json_output: bool) -> Result<ExitCode, String> {
     let mut before = Check::from(lite::check_project(file, false, no_gc))?;
     let mut batch = Batch::default();
-    let result = batch.prepare(file, &before).and_then(|()| {
+    let result = batch.prepare(file, &before, no_gc).and_then(|()| {
         if apply {
             batch.apply(&before, no_gc)
         } else {
@@ -224,24 +247,21 @@ pub fn run(file: &str, no_gc: bool, apply: bool, json_output: bool) -> Result<Ex
         ExitCode::FAILURE
     };
 
-    let mut groups = vec![];
-    let mut skipped = vec![];
-    for d in before.report["diagnostics"].as_array().unwrap() {
-        let id = &d["id"];
-        let fixes = d["fixes"].as_array().unwrap();
-        if fixes.is_empty() {
-            skipped.push(json!({"diagnostic":id,"reason":"no_reliable_fix"}));
-        }
-        for fix in fixes {
-            if fix["applicability"] == "automatic" {
-                groups.push(json!({"diagnostic":id,"title":fix["title"],
-                    "effects":fix["effects"],"edits":fix["edits"]}));
-            } else {
-                skipped.push(json!({"diagnostic":id,"reason":fix["applicability"],"fix":fix}));
-            }
-        }
-    }
+    let (groups, skipped) = describe(&before.report);
     if json_output {
+        if let Some(base) = &batch.snapshot {
+            output["snapshot"] = json!(base);
+            output["changeset"] = batch.plan.changeset(
+                base,
+                batch.inputs.iter().enumerate().map(|(id, f)| {
+                    (
+                        id,
+                        f["file"].as_str().unwrap().into(),
+                        f["fingerprint"].as_str().unwrap().into(),
+                    )
+                }),
+            );
+        }
         // Plans refer to the original diagnostic ids, even after successful
         // edits have changed every position in the remaining diagnostics.
         if applied {
@@ -304,4 +324,25 @@ pub fn run(file: &str, no_gc: bool, apply: bool, json_output: bool) -> Result<Ex
         }
     }
     Ok(code)
+}
+
+fn describe(report: &Value) -> (Vec<Value>, Vec<Value>) {
+    let mut groups = vec![];
+    let mut skipped = vec![];
+    for d in report["diagnostics"].as_array().unwrap() {
+        let id = &d["id"];
+        let fixes = d["fixes"].as_array().unwrap();
+        if fixes.is_empty() {
+            skipped.push(json!({"diagnostic":id,"reason":"no_reliable_fix"}));
+        }
+        for fix in fixes {
+            if fix["applicability"] == "automatic" {
+                groups.push(json!({"diagnostic":id,"title":fix["title"],
+                    "effects":fix["effects"],"edits":fix["edits"]}));
+            } else {
+                skipped.push(json!({"diagnostic":id,"reason":fix["applicability"],"fix":fix}));
+            }
+        }
+    }
+    (groups, skipped)
 }

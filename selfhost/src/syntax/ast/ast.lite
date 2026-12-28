@@ -1,0 +1,602 @@
+import syntax.scanner;
+import std.identity;
+
+// Sessions have distinct process-local identities, even at the same revision.
+// Checked integer addition stops an exhausted session before an ID can repeat.
+pub unique mutable type Session {
+    int Domain;
+    mut int Serial;
+}
+
+pub Session NewSession() {
+    return Session(identity.Next(), 0);
+}
+
+type TreeId {
+    int Domain;
+    int Serial;
+}
+
+type Address {
+    TreeId Owner;
+    int Index;
+
+    // A foreign address is never a valid list index. Get treats it as a
+    // contract violation, TryGet returns None, even for two equal-sized trees.
+    int Local(TreeId owner) {
+        if (this.Owner.Domain != owner.Domain || this.Owner.Serial != owner.Serial) { return -1; }
+        return this.Index;
+    }
+}
+
+pub type ExprId { Address At; }
+pub type StmtId { Address At; }
+pub type BlockId { Address At; }
+pub type TypeSyntaxId { Address At; }
+pub type FunctionId { Address At; }
+
+// Only heterogeneous edges need a tag. Each payload indexes its own table.
+enum Slot {
+    Expr(ExprId), Stmt(StmtId), Block(BlockId), TypeSyntax(TypeSyntaxId),
+    Function(FunctionId), Other(Address)
+}
+
+pub type NodeId {
+    Slot Row;
+
+    pub ExprId? AsExpr() {
+        match (this.Row) {
+            Slot.Expr(id) => { return Some(id); }
+            Slot.Stmt(_) => { return None; }
+            Slot.Block(_) => { return None; }
+            Slot.TypeSyntax(_) => { return None; }
+            Slot.Function(_) => { return None; }
+            Slot.Other(_) => { return None; }
+        }
+    }
+
+    pub StmtId? AsStmt() {
+        match (this.Row) {
+            Slot.Expr(_) => { return None; }
+            Slot.Stmt(id) => { return Some(id); }
+            Slot.Block(_) => { return None; }
+            Slot.TypeSyntax(_) => { return None; }
+            Slot.Function(_) => { return None; }
+            Slot.Other(_) => { return None; }
+        }
+    }
+
+    pub BlockId? AsBlock() {
+        match (this.Row) {
+            Slot.Expr(_) => { return None; }
+            Slot.Stmt(_) => { return None; }
+            Slot.Block(id) => { return Some(id); }
+            Slot.TypeSyntax(_) => { return None; }
+            Slot.Function(_) => { return None; }
+            Slot.Other(_) => { return None; }
+        }
+    }
+
+    pub TypeSyntaxId? AsTypeSyntax() {
+        match (this.Row) {
+            Slot.Expr(_) => { return None; }
+            Slot.Stmt(_) => { return None; }
+            Slot.Block(_) => { return None; }
+            Slot.TypeSyntax(id) => { return Some(id); }
+            Slot.Function(_) => { return None; }
+            Slot.Other(_) => { return None; }
+        }
+    }
+
+    pub FunctionId? AsFunction() {
+        match (this.Row) {
+            Slot.Expr(_) => { return None; }
+            Slot.Stmt(_) => { return None; }
+            Slot.Block(_) => { return None; }
+            Slot.TypeSyntax(_) => { return None; }
+            Slot.Function(id) => { return Some(id); }
+            Slot.Other(_) => { return None; }
+        }
+    }
+}
+
+pub type Edge {
+    pub string Role;
+    pub NodeId Child;
+    pub constructor;
+}
+
+pub type Node {
+    pub string Kind;
+    pub scanner.Span Location;
+    pub List<Edge> Children;
+    pub string Data;
+    pub string Flags;
+    pub constructor;
+}
+
+pub type Diagnostic {
+    pub string Code;
+    pub scanner.Span Location;
+    pub string Expected;
+    pub string Found;
+    pub string Recovery;
+    pub scanner.Span Detail;
+    pub constructor;
+}
+
+pub type Link {
+    pub scanner.Span Primary;
+    pub scanner.Span Related;
+    pub string Reason;
+    pub constructor;
+}
+
+// The parser constructs only typed syntax. Node is the outward, textual
+// projection for consumers of the v2 wire vocabulary. A client of Add can
+// also supply a non-language label, explicitly isolated in the Other table.
+pub enum NodeKind {
+    NameNode, IntegerNode, BooleanNode, StringNode, BinaryNode,
+    CallNode, MemberNode, UnaryNode, InterpolateNode, ByteNode,
+    CharNode, NullNode, OptionalMemberNode, PropagateNode, SharedNode,
+    WithNode, ListNode, CollectionNode, PairNode, SpreadNode, IndexNode, SliceNode, FromEndNode,
+    BlockExprNode, MatchExprNode, ErrorExprNode,
+    BindNode, ReturnNode, ExprStmtNode, AssignNode, IfNode,
+    DestructureNode, ThrowNode, YieldNode, WhileNode, ForeachNode,
+    BreakNode, ContinueNode, MatchStmtNode, ErrorStmtNode,
+    BlockNode,
+    TypeNode, OptionalTypeNode, ErrorTypeNode,
+    FunctionNode,
+    FileNode, ImportNode, TypeDeclNode, EnumDeclNode, InterfaceNode, ConstraintNode, VariantNode,
+    FieldNode, ConstructorNode, ParameterNode, FieldBindNode, ArgumentNode,
+    FieldUpdateNode, ArmNode, PatternNode, ErrorDeclNode,
+    ClientLabel(string)
+}
+
+enum Table { Expr, Stmt, Block, TypeSyntax, Function, Other }
+
+Table TableOf(NodeKind kind) {
+    return match (kind) {
+        NodeKind.NameNode => Table.Expr,
+        NodeKind.IntegerNode => Table.Expr,
+        NodeKind.BooleanNode => Table.Expr,
+        NodeKind.StringNode => Table.Expr,
+        NodeKind.BinaryNode => Table.Expr,
+        NodeKind.CallNode => Table.Expr,
+        NodeKind.MemberNode => Table.Expr,
+        NodeKind.UnaryNode => Table.Expr,
+        NodeKind.InterpolateNode => Table.Expr,
+        NodeKind.ByteNode => Table.Expr,
+        NodeKind.CharNode => Table.Expr,
+        NodeKind.NullNode => Table.Expr,
+        NodeKind.OptionalMemberNode => Table.Expr,
+        NodeKind.PropagateNode => Table.Expr,
+        NodeKind.SharedNode => Table.Expr,
+        NodeKind.WithNode => Table.Expr,
+        NodeKind.ListNode => Table.Expr,
+        NodeKind.CollectionNode => Table.Expr,
+        NodeKind.PairNode => Table.Expr,
+        NodeKind.SpreadNode => Table.Expr,
+        NodeKind.IndexNode => Table.Expr,
+        NodeKind.SliceNode => Table.Expr,
+        NodeKind.FromEndNode => Table.Expr,
+        NodeKind.BlockExprNode => Table.Expr,
+        NodeKind.MatchExprNode => Table.Expr,
+        NodeKind.ErrorExprNode => Table.Expr,
+        NodeKind.BindNode => Table.Stmt,
+        NodeKind.ReturnNode => Table.Stmt,
+        NodeKind.ExprStmtNode => Table.Stmt,
+        NodeKind.AssignNode => Table.Stmt,
+        NodeKind.IfNode => Table.Stmt,
+        NodeKind.DestructureNode => Table.Stmt,
+        NodeKind.ThrowNode => Table.Stmt,
+        NodeKind.YieldNode => Table.Stmt,
+        NodeKind.WhileNode => Table.Stmt,
+        NodeKind.ForeachNode => Table.Stmt,
+        NodeKind.BreakNode => Table.Stmt,
+        NodeKind.ContinueNode => Table.Stmt,
+        NodeKind.MatchStmtNode => Table.Stmt,
+        NodeKind.ErrorStmtNode => Table.Stmt,
+        NodeKind.BlockNode => Table.Block,
+        NodeKind.TypeNode => Table.TypeSyntax,
+        NodeKind.OptionalTypeNode => Table.TypeSyntax,
+        NodeKind.ErrorTypeNode => Table.TypeSyntax,
+        NodeKind.FunctionNode => Table.Function,
+        NodeKind.FileNode => Table.Other,
+        NodeKind.ImportNode => Table.Other,
+        NodeKind.TypeDeclNode => Table.Other,
+        NodeKind.EnumDeclNode => Table.Other,
+        NodeKind.InterfaceNode => Table.Other,
+        NodeKind.ConstraintNode => Table.Other,
+        NodeKind.VariantNode => Table.Other,
+        NodeKind.FieldNode => Table.Other,
+        NodeKind.ConstructorNode => Table.Other,
+        NodeKind.ParameterNode => Table.Other,
+        NodeKind.FieldBindNode => Table.Other,
+        NodeKind.ArgumentNode => Table.Other,
+        NodeKind.FieldUpdateNode => Table.Other,
+        NodeKind.ArmNode => Table.Other,
+        NodeKind.PatternNode => Table.Other,
+        NodeKind.ErrorDeclNode => Table.Other,
+        NodeKind.ClientLabel(_) => Table.Other
+    };
+}
+
+pub string Spelling(NodeKind kind) {
+    return match (kind) {
+        NodeKind.NameNode => "Name",
+        NodeKind.IntegerNode => "Integer",
+        NodeKind.BooleanNode => "Boolean",
+        NodeKind.StringNode => "String",
+        NodeKind.BinaryNode => "Binary",
+        NodeKind.CallNode => "Call",
+        NodeKind.MemberNode => "Member",
+        NodeKind.UnaryNode => "Unary",
+        NodeKind.InterpolateNode => "Interpolate",
+        NodeKind.ByteNode => "Byte",
+        NodeKind.CharNode => "Char",
+        NodeKind.NullNode => "Null",
+        NodeKind.OptionalMemberNode => "OptionalMember",
+        NodeKind.PropagateNode => "Propagate",
+        NodeKind.SharedNode => "Shared",
+        NodeKind.WithNode => "With",
+        NodeKind.ListNode => "List",
+        NodeKind.CollectionNode => "Collection",
+        NodeKind.PairNode => "Pair",
+        NodeKind.SpreadNode => "Spread",
+        NodeKind.IndexNode => "Index",
+        NodeKind.SliceNode => "Slice",
+        NodeKind.FromEndNode => "FromEnd",
+        NodeKind.BlockExprNode => "BlockExpr",
+        NodeKind.MatchExprNode => "MatchExpr",
+        NodeKind.ErrorExprNode => "ErrorExpr",
+        NodeKind.BindNode => "Bind",
+        NodeKind.ReturnNode => "Return",
+        NodeKind.ExprStmtNode => "ExprStmt",
+        NodeKind.AssignNode => "Assign",
+        NodeKind.IfNode => "If",
+        NodeKind.DestructureNode => "Destructure",
+        NodeKind.ThrowNode => "Throw",
+        NodeKind.YieldNode => "Yield",
+        NodeKind.WhileNode => "While",
+        NodeKind.ForeachNode => "Foreach",
+        NodeKind.BreakNode => "Break",
+        NodeKind.ContinueNode => "Continue",
+        NodeKind.MatchStmtNode => "MatchStmt",
+        NodeKind.ErrorStmtNode => "ErrorStmt",
+        NodeKind.BlockNode => "Block",
+        NodeKind.TypeNode => "Type",
+        NodeKind.OptionalTypeNode => "OptionalType",
+        NodeKind.ErrorTypeNode => "ErrorType",
+        NodeKind.FunctionNode => "Function",
+        NodeKind.FileNode => "File",
+        NodeKind.ImportNode => "Import",
+        NodeKind.TypeDeclNode => "TypeDecl",
+        NodeKind.EnumDeclNode => "EnumDecl",
+        NodeKind.InterfaceNode => "Interface",
+        NodeKind.ConstraintNode => "Constraint",
+        NodeKind.VariantNode => "Variant",
+        NodeKind.FieldNode => "Field",
+        NodeKind.ConstructorNode => "Constructor",
+        NodeKind.ParameterNode => "Parameter",
+        NodeKind.FieldBindNode => "FieldBind",
+        NodeKind.ArgumentNode => "Argument",
+        NodeKind.FieldUpdateNode => "FieldUpdate",
+        NodeKind.ArmNode => "Arm",
+        NodeKind.PatternNode => "Pattern",
+        NodeKind.ErrorDeclNode => "ErrorDecl",
+        NodeKind.ClientLabel(text) => text
+    };
+}
+
+NodeKind FromLabel(string text) {
+    if (text == "Name") { return NodeKind.NameNode; }
+    if (text == "Integer") { return NodeKind.IntegerNode; }
+    if (text == "Boolean") { return NodeKind.BooleanNode; }
+    if (text == "String") { return NodeKind.StringNode; }
+    if (text == "Binary") { return NodeKind.BinaryNode; }
+    if (text == "Call") { return NodeKind.CallNode; }
+    if (text == "Member") { return NodeKind.MemberNode; }
+    if (text == "Unary") { return NodeKind.UnaryNode; }
+    if (text == "Interpolate") { return NodeKind.InterpolateNode; }
+    if (text == "Byte") { return NodeKind.ByteNode; }
+    if (text == "Char") { return NodeKind.CharNode; }
+    if (text == "Null") { return NodeKind.NullNode; }
+    if (text == "OptionalMember") { return NodeKind.OptionalMemberNode; }
+    if (text == "Propagate") { return NodeKind.PropagateNode; }
+    if (text == "Shared") { return NodeKind.SharedNode; }
+    if (text == "With") { return NodeKind.WithNode; }
+    if (text == "List") { return NodeKind.ListNode; }
+    if (text == "Collection") { return NodeKind.CollectionNode; }
+    if (text == "Pair") { return NodeKind.PairNode; }
+    if (text == "Spread") { return NodeKind.SpreadNode; }
+    if (text == "Index") { return NodeKind.IndexNode; }
+    if (text == "Slice") { return NodeKind.SliceNode; }
+    if (text == "FromEnd") { return NodeKind.FromEndNode; }
+    if (text == "BlockExpr") { return NodeKind.BlockExprNode; }
+    if (text == "MatchExpr") { return NodeKind.MatchExprNode; }
+    if (text == "ErrorExpr") { return NodeKind.ErrorExprNode; }
+    if (text == "Bind") { return NodeKind.BindNode; }
+    if (text == "Return") { return NodeKind.ReturnNode; }
+    if (text == "ExprStmt") { return NodeKind.ExprStmtNode; }
+    if (text == "Assign") { return NodeKind.AssignNode; }
+    if (text == "If") { return NodeKind.IfNode; }
+    if (text == "Destructure") { return NodeKind.DestructureNode; }
+    if (text == "Throw") { return NodeKind.ThrowNode; }
+    if (text == "Yield") { return NodeKind.YieldNode; }
+    if (text == "While") { return NodeKind.WhileNode; }
+    if (text == "Foreach") { return NodeKind.ForeachNode; }
+    if (text == "Break") { return NodeKind.BreakNode; }
+    if (text == "Continue") { return NodeKind.ContinueNode; }
+    if (text == "MatchStmt") { return NodeKind.MatchStmtNode; }
+    if (text == "ErrorStmt") { return NodeKind.ErrorStmtNode; }
+    if (text == "Block") { return NodeKind.BlockNode; }
+    if (text == "Type") { return NodeKind.TypeNode; }
+    if (text == "OptionalType") { return NodeKind.OptionalTypeNode; }
+    if (text == "ErrorType") { return NodeKind.ErrorTypeNode; }
+    if (text == "Function") { return NodeKind.FunctionNode; }
+    if (text == "File") { return NodeKind.FileNode; }
+    if (text == "Import") { return NodeKind.ImportNode; }
+    if (text == "TypeDecl") { return NodeKind.TypeDeclNode; }
+    if (text == "EnumDecl") { return NodeKind.EnumDeclNode; }
+    if (text == "Interface") { return NodeKind.InterfaceNode; }
+    if (text == "Constraint") { return NodeKind.ConstraintNode; }
+    if (text == "Variant") { return NodeKind.VariantNode; }
+    if (text == "Field") { return NodeKind.FieldNode; }
+    if (text == "Constructor") { return NodeKind.ConstructorNode; }
+    if (text == "Parameter") { return NodeKind.ParameterNode; }
+    if (text == "FieldBind") { return NodeKind.FieldBindNode; }
+    if (text == "Argument") { return NodeKind.ArgumentNode; }
+    if (text == "FieldUpdate") { return NodeKind.FieldUpdateNode; }
+    if (text == "Arm") { return NodeKind.ArmNode; }
+    if (text == "Pattern") { return NodeKind.PatternNode; }
+    if (text == "ErrorDecl") { return NodeKind.ErrorDeclNode; }
+    return NodeKind.ClientLabel(text);
+}
+
+pub type Syntax {
+    pub NodeKind Tag;
+    pub scanner.Span Location;
+    pub List<Edge> Children;
+    pub string Data;
+    pub string Flags;
+    pub constructor;
+
+    Node Display() {
+        return Node(Spelling(this.Tag), this.Location, this.Children, this.Data, this.Flags);
+    }
+}
+
+bool Before(Diagnostic a, Diagnostic b) {
+    if (a.Location.Start != b.Location.Start) {
+        return a.Location.Start < b.Location.Start;
+    }
+    var i = 0;
+    while (i < a.Code.ByteLength && i < b.Code.ByteLength) {
+        if (a.Code.ByteAt(i) != b.Code.ByteAt(i)) {
+            return a.Code.ByteAt(i) < b.Code.ByteAt(i);
+        }
+        i += 1;
+    }
+    if (a.Code.ByteLength != b.Code.ByteLength) {
+        return a.Code.ByteLength < b.Code.ByteLength;
+    }
+    return a.Location.End < b.Location.End;
+}
+
+Address Append(mut ListBuilder<Syntax> table, TreeId owner, Syntax node) {
+    let at = Address(owner, table.Count);
+    table.Add(node);
+    return at;
+}
+
+pub interface DiagnosticSink {
+    mut void Report(Diagnostic diagnostic);
+}
+
+pub mutable type Counter : DiagnosticSink {
+    pub mut int Count;
+    pub constructor;
+
+    pub mut void Report(Diagnostic diagnostic) {
+        this.Count += 1;
+    }
+}
+
+pub void ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items)
+    where S : DiagnosticSink
+{
+    foreach (let item in items) {
+        sink.Report(item);
+    }
+}
+
+pub unique mutable type Builder : DiagnosticSink {
+    TreeId Owner;
+    mut ListBuilder<Syntax> Expressions;
+    mut ListBuilder<Syntax> Statements;
+    mut ListBuilder<Syntax> Blocks;
+    mut ListBuilder<Syntax> Types;
+    mut ListBuilder<Syntax> Functions;
+    mut ListBuilder<Syntax> Others;
+    mut ListBuilder<Diagnostic> Errors;
+    mut ListBuilder<Link> Links;
+    mut bool Overflow;
+
+    pub mut void Relate(scanner.Span at, scanner.Span prior, string reason) {
+        if (this.Links.Count < 100) { this.Links.Add(Link(at, prior, reason)); }
+    }
+
+    pub mut NodeId Add(Node node) {
+        let syntax = Syntax(FromLabel(node.Kind), node.Location, node.Children, node.Data, node.Flags);
+        return this.AddSyntax(syntax);
+    }
+
+    pub mut NodeId AddSyntax(Syntax node) {
+        return match (TableOf(node.Tag)) {
+            Table.Expr => NodeId(Slot.Expr(ExprId(Append(mut this.Expressions, this.Owner, node)))),
+            Table.Stmt => NodeId(Slot.Stmt(StmtId(Append(mut this.Statements, this.Owner, node)))),
+            Table.Block => NodeId(Slot.Block(BlockId(Append(mut this.Blocks, this.Owner, node)))),
+            Table.TypeSyntax => NodeId(Slot.TypeSyntax(TypeSyntaxId(Append(mut this.Types, this.Owner, node)))),
+            Table.Function => NodeId(Slot.Function(FunctionId(Append(mut this.Functions, this.Owner, node)))),
+            Table.Other => NodeId(Slot.Other(Append(mut this.Others, this.Owner, node)))
+        };
+    }
+
+    pub Node Get(NodeId id) { return this.SyntaxAt(id).Display(); }
+
+    pub Syntax SyntaxAt(NodeId id) {
+        return match (id.Row) {
+            Slot.Expr(e) => this.Expressions[e.At.Local(this.Owner)],
+            Slot.Stmt(s) => this.Statements[s.At.Local(this.Owner)],
+            Slot.Block(b) => this.Blocks[b.At.Local(this.Owner)],
+            Slot.TypeSyntax(t) => this.Types[t.At.Local(this.Owner)],
+            Slot.Function(f) => this.Functions[f.At.Local(this.Owner)],
+            Slot.Other(at) => this.Others[at.Local(this.Owner)]
+        };
+    }
+
+    pub int ErrorCount() { return this.Errors.Count; }
+
+    // Stable insertion. Parsing normally reports in order, and even reversed
+    // reports are bounded by the per-file diagnostic limit.
+    pub mut void Report(Diagnostic diag) {
+        var i = this.Errors.Count;
+        if (i > 0 && diag.Recovery == "insert_missing_token") {
+            let last = this.Errors[i - 1];
+            if (last.Recovery == diag.Recovery && last.Expected == diag.Expected &&
+                last.Location.Start == diag.Location.Start && last.Location.End == diag.Location.End &&
+                last.Detail.Start == diag.Detail.Start) {
+                return;
+            }
+        }
+        if (i == 100) {
+            this.Overflow = true;
+            return;
+        }
+        this.Errors.Add(diag);
+        while (i > 0) {
+            let prev = this.Errors[i - 1];
+            if (!Before(diag, prev)) { break; }
+            this.Errors.Set(i, prev);
+            i -= 1;
+        }
+        if (i + 1 != this.Errors.Count) { this.Errors.Set(i, diag); }
+    }
+}
+
+pub Builder Start(mut Session session) {
+    session.Serial += 1;
+    return Builder(TreeId(session.Domain, session.Serial), ListBuilder<Syntax>(), ListBuilder<Syntax>(),
+                   ListBuilder<Syntax>(), ListBuilder<Syntax>(), ListBuilder<Syntax>(),
+                   ListBuilder<Syntax>(), ListBuilder<Diagnostic>(), ListBuilder<Link>(), false);
+}
+
+pub type Tree {
+    TreeId Owner;
+    pub string Source;
+    pub NodeId Root;
+    pub bool Truncated;
+    pub List<Diagnostic> Diagnostics;
+    List<Syntax> Expressions;
+    List<Syntax> Statements;
+    List<Syntax> Blocks;
+    List<Syntax> Types;
+    List<Syntax> Functions;
+    List<Syntax> Others;
+    pub List<Link> Links;
+
+    pub int ErrorCount() { return this.Diagnostics.Count; }
+
+    // Includes nodes superseded by grouping or discarded during recovery.
+    // The event stream counts only nodes reachable from Root.
+    pub int StoredCount() {
+        return this.Expressions.Count + this.Statements.Count + this.Blocks.Count +
+               this.Types.Count + this.Functions.Count + this.Others.Count;
+    }
+
+    // Checked table enumeration for analysis. The slot alone is never an ID.
+    pub ExprId? ExprAt(int index) {
+        if (!this.Expressions.IsValidIndex(index)) { return None; }
+        return Some(ExprId(Address(this.Owner, index)));
+    }
+
+    pub Node? GetExpr(ExprId id) {
+        return this.Expressions.TryGet(id.At.Local(this.Owner))?.Display();
+    }
+
+    pub Node? GetStmt(StmtId id) {
+        return this.Statements.TryGet(id.At.Local(this.Owner))?.Display();
+    }
+
+    pub Node? GetBlock(BlockId id) {
+        return this.Blocks.TryGet(id.At.Local(this.Owner))?.Display();
+    }
+
+    pub Node? GetTypeSyntax(TypeSyntaxId id) {
+        return this.Types.TryGet(id.At.Local(this.Owner))?.Display();
+    }
+
+    pub Node? GetFunction(FunctionId id) {
+        return this.Functions.TryGet(id.At.Local(this.Owner))?.Display();
+    }
+
+    pub Node? Get(NodeId id) {
+        return match (id.Row) {
+            Slot.Expr(e) => this.GetExpr(e),
+            Slot.Stmt(s) => this.GetStmt(s),
+            Slot.Block(b) => this.GetBlock(b),
+            Slot.TypeSyntax(t) => this.GetTypeSyntax(t),
+            Slot.Function(f) => this.GetFunction(f),
+            Slot.Other(at) => this.Others.TryGet(at.Local(this.Owner))?.Display()
+        };
+    }
+
+    // Parentheses widen a Name expression, never its identifier. Locate the
+    // spelling lazily, skipping grouping trivia including names in comments.
+    pub scanner.Span? NameLocation(ExprId id) {
+        if (let node = this.GetExpr(id)) {
+            if (node.Kind != "Name" || node.Data.ByteLength == 0) { return None; }
+            var i = node.Location.Start;
+            let end = node.Location.End;
+            if (i < 0 || end > this.Source.ByteLength || end - i < node.Data.ByteLength) { return None; }
+            // A borrowed parameter ends with its identifier, even if the
+            // modifier or an intervening comment starts with the same letter.
+            if (node.Flags == "borrow") { i = end - node.Data.ByteLength; }
+            if (!this.Source.IsBoundary(i)) { return None; }
+            while (i < end) {
+                let b = this.Source.ByteAt(i);
+                if (b == node.Data.ByteAt(0)) {
+                    if (node.Data.ByteLength > end - i) { return None; }
+                    let stop = i + node.Data.ByteLength;
+                    let source = this.Source;
+                    if (source.IsBoundary(stop) && source.ViewBytes(i, stop).Equals(node.Data)) {
+                        return Some(scanner.Span(i, stop));
+                    }
+                    return None;
+                }
+                if (b == b'/' && i + 1 < end && this.Source.ByteAt(i + 1) == b'/') {
+                    while (i < end && this.Source.ByteAt(i) != b'\r' && this.Source.ByteAt(i) != b'\n') {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        return None;
+    }
+}
+
+pub Tree Finish(move Builder builder, string source, NodeId root, bool truncated) {
+    let Builder {
+        Owner: owner, Expressions: expressions, Statements: statements,
+        Blocks: blocks, Types: types, Functions: functions, Others: others,
+        Errors: errors, Overflow: overflow, Links: links
+    } = move builder;
+    return Tree(owner, source, root, truncated || overflow, List<Diagnostic>.From(move errors),
+                List<Syntax>.From(move expressions), List<Syntax>.From(move statements),
+                List<Syntax>.From(move blocks), List<Syntax>.From(move types),
+                List<Syntax>.From(move functions), List<Syntax>.From(move others),
+                List<Link>.From(move links));
+}

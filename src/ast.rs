@@ -143,6 +143,11 @@ pub fn display_name(key: &str) -> String {
 
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    /// Module ownership for visibility checks on declarations in distinct files.
+    pub modules: std::collections::BTreeMap<FileId, String>,
+    pub interfaces: Vec<Interface>,
+    /// Import path span to its explicit file-local alias, if any.
+    pub aliases: std::collections::BTreeMap<Span, Name>,
     pub error_decls: Vec<Span>,
     /// The parser leaves allow_library=false. The project loader sets it for api without Main.
     pub allow_library: bool,
@@ -153,7 +158,24 @@ pub struct Program {
 }
 
 #[derive(Clone, Debug)]
+pub struct Interface {
+    pub name: Name,
+    pub public: bool,
+    pub methods: Vec<Function>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Constraint {
+    pub parameter: Name,
+    pub bounds: Vec<Name>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct EnumDecl {
+    pub key: bool,
+    pub constraints: Vec<Constraint>,
     pub type_params: Vec<Name>,
     pub public: bool,
     pub name: Name,
@@ -169,6 +191,9 @@ pub struct Variant {
 
 #[derive(Clone, Debug)]
 pub struct TypeDecl {
+    pub key: bool,
+    pub implements: Vec<Name>,
+    pub constraints: Vec<Constraint>,
     pub type_params: Vec<Name>,
     pub unique: bool,
     pub constructor: Option<Span>,
@@ -191,6 +216,9 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// Subset of type_params declared with borrow, retaining the keyword span.
+    pub borrowed: Vec<Name>,
+    pub constraints: Vec<Constraint>,
     /// Rejected parameter slots in source order. Never include an invented signature.
     pub error_params: Vec<Span>,
     pub type_params: Vec<Name>,
@@ -279,6 +307,11 @@ pub struct Expr {
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    Spread(Box<Expr>),
+    /// Dictionary/Set or their builders. Dictionary entries use Pair;
+    /// other items and spreads are expressions in source order.
+    Collection(Name, Vec<TypeRef>, Vec<Expr>),
+    Pair(Box<Expr>, Box<Expr>),
     Error,
     Move(Box<Expr>),
     Generic(Box<Expr>, Vec<TypeRef>),
@@ -350,6 +383,18 @@ pub enum BinOp {
 }
 
 impl Ty {
+    pub fn table(&self) -> Option<(&Ty, Option<&Ty>, bool)> {
+        if let Ty::Generic(name, args) = self {
+            match (name.as_str(), args.as_slice()) {
+                ("Dictionary" | "DictionaryBuilder", [k, v]) => {
+                    return Some((k, Some(v), name == "DictionaryBuilder"));
+                }
+                ("Set" | "SetBuilder", [k]) => return Some((k, None, name == "SetBuilder")),
+                _ => {}
+            }
+        }
+        None
+    }
     pub fn applied(name: &str, mut args: Vec<Ty>) -> Ty {
         if args.len() == 1 {
             let t = Box::new(args.pop().unwrap());

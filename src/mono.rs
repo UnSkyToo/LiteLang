@@ -31,9 +31,11 @@ pub struct Plan {
 impl Plan {
     pub fn manifest(&self, sources: &Sources) -> serde_json::Value {
         use serde_json::json;
+        let deps = crate::graph::Dependencies::analyze(&self.facts);
         serde_json::Value::Array(self.instances.iter().map(|i| json!({
             "symbol":i.symbol, "declaration":display_name(&i.declaration),
             "type_arguments":i.arguments.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "io":deps.io(&i.symbol),"effects":deps.effects(&i.symbol),"requires_gc":deps.requires_gc(&i.symbol),
             "site":{"file":sources.files[i.site.file].path,"start":i.site.start,"end":i.site.end}
         })).collect())
     }
@@ -188,6 +190,22 @@ impl<'a> Planner<'a> {
     // else uses exactly the same native representation as a non-generic type.
     fn lower_ty(&mut self, ty: &Ty, site: Span) -> Result<Ty> {
         Ok(match ty {
+            Ty::Generic(name, args) if ty.table().is_some() => {
+                let types = args
+                    .iter()
+                    .map(|t| self.lower_ty(t, site))
+                    .collect::<Result<Vec<_>>>()?;
+                let concrete = Ty::Generic(name.clone(), types);
+                if args.len() == 2 && !self.plan.facts.table_pairs.contains_key(&concrete) {
+                    let pair = Ty::Generic("KeyValuePair".into(), args.clone());
+                    let element = Ty::Named(self.layout(&pair, site)?);
+                    self.plan
+                        .facts
+                        .table_pairs
+                        .insert(concrete.clone(), element);
+                }
+                concrete
+            }
             Ty::Generic(..) | Ty::Named(_) | Ty::Option(_) => Ty::Named(self.layout(ty, site)?),
             Ty::List(t) => Ty::List(Box::new(self.lower_ty(t, site)?)),
             Ty::ListBuilder(t) => Ty::ListBuilder(Box::new(self.lower_ty(t, site)?)),
@@ -216,6 +234,9 @@ impl<'a> Planner<'a> {
             };
             if let Some(&record) = self.records.get(base) {
                 let mut decl = TypeDecl {
+                    key: record.key,
+                    implements: vec![],
+                    constraints: vec![],
                     name: Name {
                         text: key.clone(),
                         span: record.name.span,

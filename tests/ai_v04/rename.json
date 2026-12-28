@@ -1,0 +1,8 @@
+{
+  "symbol": "syntax.scanner.Next",
+  "scope": "project",
+  "allow_public": true,
+  "apply": false,
+  "extra_reads": [],
+  "reason": "不能直接写入。complete 只覆盖 lexer，无法确认其他目标的引用。先在 project 范围确认解析到同一顶层函数、覆盖完整且无阻塞，核对全部引用。预览改名为 Advance，验证所有目标通过，核对定义和引用的改动，并检查项目外调用者。当前没有已验证的项目预览和 plan_id。验收人确认输入未变且 plan_id 与核准的预览一致后，才可用该 plan_id 请求应用。"
+}

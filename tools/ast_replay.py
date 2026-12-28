@@ -1,4 +1,4 @@
-"""Reproduce two extra blind trials in isolated copies of the actual selfhost tree."""
+"""Replay the two recorded AST edits on disposable copies of the frozen v0.3 sources."""
 import argparse
 import json
 import os
@@ -40,7 +40,7 @@ def mutate(source, key):
 
 def run(lite, folder, key, prepare, reference=None):
     folder.mkdir(exist_ok=True, parents=True)
-    for f in (ROOT / "selfhost").glob("*.lite"):
+    for f in (ROOT / "tests/fixtures/v03/selfhost").glob("*.lite"):
         if f.is_file():
             shutil.copyfile(f, folder / f.name)
     ast = folder / "ast.lite"
@@ -87,6 +87,7 @@ def run(lite, folder, key, prepare, reference=None):
                               timeout=10, env={**os.environ, "LITE_TEST_LIST":"1"})
         assert proc.returncode == code and b"live=0" in proc.stderr, proc
         events = [json.loads(line) for line in proc.stdout.splitlines()]
+        assert events[-1]["event"] == "Summary" and events[-1]["version"] == 1
         if key == "group":
             group = next(e for e in events if e.get("kind") == "Group")
             assert (group["start"],group["end"],group["children"]) == (text.index("(1"),text.rindex(")")+1,1)
@@ -95,7 +96,12 @@ def run(lite, folder, key, prepare, reference=None):
         else:
             if reference:
                 rust = subprocess.run([reference], input=text.encode(), capture_output=True, timeout=10)
-                assert rust.returncode == code and events == [json.loads(line) for line in rust.stdout.splitlines()]
+                # The frozen encoder still emits v1. These two inputs use only
+                # v1 syntax, so every field except Summary.version must agree.
+                actual = [json.loads(line) for line in rust.stdout.splitlines()]
+                assert rust.returncode == code and not rust.stderr
+                assert actual[-1]["version"] in (1, 2)
+                assert actual == [*events[:-1], dict(events[-1], version=actual[-1]["version"])]
             diag = next(e for e in events if e["event"] == "Diagnostic")
             previous = diag["related"][0]
             expected = "pub constructor;" if text.startswith("type") else "E"
@@ -118,7 +124,8 @@ if __name__ == "__main__":
         for k in TASKS:
             run(a.lite.resolve(), a.out.resolve() / k, k, True)
     else:
-        with tempfile.TemporaryDirectory(dir=ROOT/"target", prefix="real-ast-") as work:
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=a.out.resolve().parent, prefix="real-ast-") as work:
             records = [run(a.lite.resolve(), Path(work)/k, k, False, a.reference) for k in TASKS]
         a.out.write_text(json.dumps(records, ensure_ascii=False, indent=2)+"\n", encoding="utf8")
         print("Real AST trial replays passed")

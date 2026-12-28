@@ -1,0 +1,22 @@
+import semantics.source;
+import probe;
+
+int Main() {
+    let provider = source.Memory(Dictionary {
+        "lite.toml": "\u{FEFF}# 项目\r\n[targets]\r\nz=\"cmd.last\"\r\na\t=\t\"cmd.first\" # first\r\n[project]\r\nname=\"demo\"\r\nsource=\"lib/src\"",
+        "lib/src/cmd/last/main.lite": "import right; int Main() { return 2; }",
+        "lib/src/cmd/first/main.lite": "import left as l; import right; import absent; int Main() { return 1; }",
+        "lib/src/right/b.lite": "import base; pub int R() { return 2; }",
+        "lib/src/left/a.lite": "import base; pub int L() { return 1; }",
+        "lib/src/base/中 文.lite": "\u{FEFF}// source\r\npub int V() { return 42; }",
+        "lib/src/base/a.lite": "",
+        "lib/src/base/Z.lite": "import std.io;",
+        "lib/src/base/x.LITE": "bad case",
+        "lib/src/base/sub/bad.lite": "bad child",
+        "lib/src/std/io/evil.lite": "bad shadow"
+    });
+    return match (source.LoadFrom(provider, ["--project", "lite.toml", "--all-targets"])) {
+        Ok(project) => probe.Show(project),
+        Err(error) => probe.Fail(error)
+    };
+}

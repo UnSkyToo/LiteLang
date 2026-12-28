@@ -167,6 +167,12 @@ impl Checker<'_, '_> {
             return value;
         }
         let local = &self.locals[self.index(name).unwrap()];
+        if self
+            .symbols
+            .reject_capture(&value.ty, expr.span, self.errors)
+        {
+            return Value::new(Ty::Error);
+        }
         if !self.symbols.unique(&value.ty) || !local.owned {
             self.errors.push(
                 Diagnostic::new(
@@ -212,12 +218,16 @@ impl Checker<'_, '_> {
         let value = self.expr(source);
         let element = match value.ty {
             Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => *t,
+            ref ty if let Some((key, item, _)) = ty.table() => match item {
+                Some(v) => Ty::Generic("KeyValuePair".into(), vec![key.clone(), v.clone()]),
+                None => key.clone(),
+            },
             Ty::Error => Ty::Error,
             _ => {
                 self.error(
                     "E1301",
                     source.span,
-                    "foreach 需要 List、ListView 或 ListBuilder",
+                    "foreach 需要列表、列表视图、字典、集合或相应构建器",
                 );
                 Ty::Error
             }
@@ -309,12 +319,13 @@ mod tests {
             void F(move Pair p) {
                 foreach (let x in p.Items) {
                     p.Output.Add(x);
-                    { var p = ListBuilder<int>(); p.Add(x); }
+                    { var inner = ListBuilder<int>(); inner.Add(x); }
                 }
                 let q = move p;
             }
             int Main() { return 0; }";
         crate::check(source, true).unwrap();
+        errors(&source.replace("inner", "p"), "E1401");
         let invalid = source.replace("p.Output.Add(x);", "let first = move p;");
         let d = &errors(&invalid, "E0204")[0];
         assert_eq!(d.paths[0].0, "p.Items");

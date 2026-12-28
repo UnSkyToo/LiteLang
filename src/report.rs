@@ -1,7 +1,13 @@
 //! Text and editor output project the same diagnostic records.
 use crate::{CheckedProgram, ast::*, diag::Diagnostic, graph::Dependencies, project::Sources};
 use serde_json::{Value, json};
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+};
+
+mod api;
+pub use api::{api, module_api, project_api};
 
 // The single-file adapters can also receive raw, invalid UTF-8.
 enum Files<'a> {
@@ -14,8 +20,8 @@ fn phase(d: &Diagnostic) -> &'static str {
         "E0000" | "E0001" | "E0002" | "E0003" | "E0004" | "E0009" => "lexer",
         "E0005" | "E0006" => "parser",
         _ if d.recovery.is_some() => "parser",
-        "E0101" | "E0103" | "E0601" | "E0602" | "E0603" | "E0604" | "E1201" => "name",
-        "E0404" | "E0405" | "E0901" | "E0902" | "E1202" => "ownership",
+        "E0101" | "E0103" | "E0601" | "E0602" | "E0603" | "E0604" | "E1201" | "E1401" => "name",
+        "E0404" | "E0405" | "E0901" | "E0902" | "E1202" | "E1503" => "ownership",
         code if code.starts_with("E02") => "ownership",
         "E0501" => "codegen",
         "E9001" | "E9002" => "toolchain",
@@ -236,9 +242,15 @@ impl Files<'_> {
             .flat_map(|r| deps.path(r))
             .map(|step| self.path_step(&step.name, step.span))
             .collect::<Vec<_>>();
+        let conditional = roots
+            .iter()
+            .flat_map(|r| deps.conditional(r))
+            .map(|name| display_name(&name))
+            .collect::<BTreeSet<_>>();
         json!({
             "version": 1, "ok": true, "diagnostics": [],
             "requires_gc": root.is_some(), "gc_path": path, "io": deps.io_for(roots),
+            "effects": deps.effects_for(roots), "conditional_effects": conditional,
         })
     }
 }
@@ -267,170 +279,6 @@ pub fn text(file: &str, source: &[u8], diagnostics: &[Diagnostic]) -> String {
 
 pub fn status(file: &str, deps: &Dependencies) -> Value {
     Files::Single(file, &[]).status(deps, &["Main".into()])
-}
-
-fn short(name: &Name) -> &str {
-    name.text.rsplit('$').next().unwrap()
-}
-
-fn type_parameters(params: &[Name]) -> Value {
-    Value::Array(
-        params
-            .iter()
-            .map(|p| json!({"name": p.text, "constraint": "value"}))
-            .collect(),
-    )
-}
-
-struct Api<'a> {
-    files: Files<'a>,
-    module: &'a str,
-    deps: &'a Dependencies,
-}
-
-impl Api<'_> {
-    fn signature(&self, function: &Function, owner: Option<&TypeDecl>) -> Value {
-        let name = &function.name;
-        let key = owner
-            .map(|t| format!("{}.{}", t.name.text, name.text))
-            .unwrap_or_else(|| name.text.clone());
-        let params = function
-            .params
-            .iter()
-            .map(|p| {
-                let mode = match p.mode {
-                    Mode::Read => "read",
-                    Mode::Mut => "mut",
-                    Mode::Move => "move",
-                };
-                json!({"name":p.name.text, "mode":mode, "type":p.ty.ty.to_string()})
-            })
-            .collect::<Vec<_>>();
-        let mut result = json!({
-            "name":short(name), "params":params, "return_type":function.ret.ty.to_string(),
-            "module":self.module, "public":function.public && owner.is_none_or(|t| t.public),
-            "type_parameters":type_parameters(&function.type_params),
-            "definition":self.files.location(name.span),
-            "throws":function.throws.as_ref().map(|t| t.ty.to_string()),
-            "requires_gc":self.deps.requires_gc(&key), "io":self.deps.io(&key),
-        });
-        if owner.is_some() {
-            result["receiver"] = json!(if function.mutable { "mut" } else { "read" });
-        }
-        result
-    }
-
-    fn describe(&self, program: &Program, roots: &[String], imports: &[Name]) -> Value {
-        let mut out = self.files.status(self.deps, roots);
-        out["module"] = json!(self.module);
-        out["file"] = json!(self.files.source(0).0);
-        if crate::project::standard(self.files.source(0).0).is_some() {
-            out["stdlib_version"] = json!(env!("CARGO_PKG_VERSION"));
-        }
-        out["imports"] = Value::Array(
-            imports
-                .iter()
-                .map(|i| json!({"module": i.text, "site": self.files.location(i.span)}))
-                .collect(),
-        );
-
-        // Executables retain the original single-file API. Libraries export
-        // only public declarations. Dependencies participate in both checks.
-        let visible =
-            |name: &Name, public: bool| name.span.file == 0 && (public || !program.allow_library);
-        out["functions"] = Value::Array(
-            program
-                .functions
-                .iter()
-                .filter(|f| visible(&f.name, f.public) && !f.external)
-                .map(|f| self.signature(f, None))
-                .collect(),
-        );
-        out["types"] = Value::Array(
-            program
-                .types
-                .iter()
-                .filter(|t| visible(&t.name, t.public))
-                .map(|t| self.type_decl(t, program.allow_library))
-                .collect(),
-        );
-        out["enums"] = Value::Array(
-            program
-                .enums
-                .iter()
-                .filter(|e| visible(&e.name, e.public))
-                .map(|e| self.enum_decl(e))
-                .collect(),
-        );
-        out
-    }
-
-    fn type_decl(&self, t: &TypeDecl, library: bool) -> Value {
-        let fields = t
-            .fields
-            .iter()
-            .filter(|f| !library || f.public)
-            .map(|f| {
-                json!({"name": f.name.text, "mutable": f.mutable, "type": f.ty.ty.to_string(),
-                    "public": t.public && f.public, "definition": self.files.location(f.name.span)})
-            })
-            .collect::<Vec<_>>();
-        let methods = t
-            .methods
-            .iter()
-            .filter(|f| !library || f.public)
-            .map(|f| self.signature(f, Some(t)))
-            .collect::<Vec<_>>();
-        json!({
-            "name": short(&t.name), "module": self.module, "public": t.public,
-            "type_parameters": type_parameters(&t.type_params),
-            "unique": t.unique, "constructible": t.public && t.constructor.is_some(),
-            "definition": self.files.location(t.name.span),
-            "mutable": t.mutable, "fields": fields, "methods": methods,
-            "shared_only": t.fields.iter().any(|f| matches!(f.ty.ty, Ty::Shared(..)))
-        })
-    }
-
-    fn enum_decl(&self, e: &EnumDecl) -> Value {
-        let variants = e
-            .variants
-            .iter()
-            .map(|v| {
-                json!({
-                    "name": v.name.text, "payload": v.payload.as_ref().map(|p| p.ty.to_string()),
-                    "definition": self.files.location(v.name.span),
-                })
-            })
-            .collect::<Vec<_>>();
-        json!({
-            "name": short(&e.name), "module": self.module, "public": e.public,
-            "type_parameters": type_parameters(&e.type_params),
-            "definition": self.files.location(e.name.span), "variants": variants,
-        })
-    }
-}
-
-pub fn project_api(checked: &CheckedProgram) -> Value {
-    let root = &checked.sources.files[0];
-    Api {
-        files: Files::Project(&checked.sources),
-        module: &root.module,
-        deps: &checked.deps,
-    }
-    .describe(&checked.program, &checked.roots, &root.imports)
-}
-
-pub fn api(file: &str, program: &Program, deps: &Dependencies) -> Value {
-    let roots = crate::graph::entry_points(program)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect::<Vec<_>>();
-    Api {
-        files: Files::Single(file, &[]),
-        module: file.strip_suffix(".lite").unwrap_or(file),
-        deps,
-    }
-    .describe(program, &roots, &program.imports)
 }
 
 #[cfg(test)]

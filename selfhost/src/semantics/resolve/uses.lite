@@ -1,0 +1,215 @@
+import semantics.names;
+import syntax.ast;
+
+// A receiver carries only information known before type inference. In
+// particular, constructing a record or calling a function produces a Value.
+enum Receiver {
+    Value, Imported(names.SymbolId), Enumeration(names.SymbolId),
+    Optional, Insertion, Blocked
+}
+
+type Word {
+    names.ScopeId Scope;
+    Site At;
+    names.NameId Id;
+}
+
+string ActualRole(string role, string kind, string builtin) {
+    if (role == "base") {
+        if (kind == "alias") { return "qualifier"; }
+        if (kind == "type" || kind == "enum" || kind == "interface" ||
+            kind == "type_parameter") { return "type"; }
+        if (builtin != "" && builtin != "this" && builtin != "Some" &&
+            builtin != "None" && builtin != "print") { return "type"; }
+        return "read";
+    }
+    if (role == "call" && (kind == "type" || builtin == "ByteError" ||
+        builtin == "ScalarError" || builtin == "StringBuilder" ||
+        builtin == "List" || builtin == "ListBuilder" || builtin == "Dictionary" ||
+        builtin == "DictionaryBuilder" || builtin == "Set" ||
+        builtin == "SetBuilder" || builtin == "KeyValuePair")) { return "construct"; }
+    return role;
+}
+
+Receiver Defined(mut Index index, Word word, string role, names.SymbolId id, bool imported) {
+    let declaration = index.Symbol(id);
+    let actual = ActualRole(role, declaration.Kind, "");
+    if (imported && (!declaration.Public ||
+        (actual == "construct" && declaration.Kind == "type" && !index.Constructors.Contains(id)))) {
+        index.Error(word.At, "E0604", Some(declaration.At));
+        index.Record(word.Scope, word.At, word.Id, actual, "inaccessible", "private", Some(id), "");
+        return Receiver.Blocked;
+    }
+    index.Record(word.Scope, word.At, word.Id, actual, "resolved", "", Some(id), "");
+    if (declaration.Kind == "alias") { return Receiver.Imported(id); }
+    if (declaration.Kind == "enum") { return Receiver.Enumeration(id); }
+    return Receiver.Value;
+}
+
+Receiver Predefined(mut Index index, Word word, string role, string text) {
+    let actual = ActualRole(role, "", text);
+    index.Record(word.Scope, word.At, word.Id, actual, "resolved", "", None, text);
+    if (text == "Option") { return Receiver.Optional; }
+    if (text == "InsertResult") { return Receiver.Insertion; }
+    return Receiver.Value;
+}
+
+Receiver Missing(mut Index index, Word word, string role, string code) {
+    index.Error(word.At, code, None);
+    let actual = ActualRole(role, "", "");
+    index.Record(word.Scope, word.At, word.Id, actual, "missing", "not_found", None, "");
+    return Receiver.Blocked;
+}
+
+Receiver Blocked(mut Index index, Word word, string role) {
+    let actual = ActualRole(role, "", "");
+    index.Record(word.Scope, word.At, word.Id, actual, "error", "dependency_error", None, "");
+    return Receiver.Blocked;
+}
+
+Receiver Instance(mut Index index, Word word, string role) {
+    let actual = ActualRole(role, "", "");
+    index.Record(word.Scope, word.At, word.Id, actual, "deferred", "receiver_type", None, "");
+    return Receiver.Value;
+}
+
+Receiver Root(mut Index index, Word word, string role) {
+    if (role == "field") { return Instance(mut index, word, role); }
+    let text = index.Pool.Text(word.Id) ?? "";
+    if (role == "variant" && (text == "Ok" || text == "Err")) {
+        return Predefined(mut index, word, role, text);
+    }
+    if (let id = index.Find(word.Scope, word.Id)) {
+        return Defined(mut index, word, role, id, false);
+    }
+    if (Builtin(text)) { return Predefined(mut index, word, role, text); }
+    return Missing(mut index, word, role, "E0103");
+}
+
+Receiver Export(mut Index index, names.SymbolId alias, Word word, string role) {
+    let edge = index.Imports[index.Aliases[alias]];
+    if (let module = edge.Destination) {
+        let unit = index.Unit(module);
+        if (let id = index.Find(unit.Scope, word.Id)) {
+            let external = index.File(word.At.File).Module != edge.Path;
+            return Defined(mut index, word, role, id, external);
+        }
+        if (!unit.Damaged) { return Missing(mut index, word, role, "E0604"); }
+    }
+    return Blocked(mut index, word, role);
+}
+
+Receiver Member(mut Index index, Receiver base, Word word, string role) {
+    match (base) {
+        Receiver.Value => { return Instance(mut index, word, role); }
+        Receiver.Blocked => { return Blocked(mut index, word, role); }
+        Receiver.Imported(alias) => { return Export(mut index, alias, word, role); }
+        Receiver.Enumeration(owner) => {
+            let members = index.Members[owner];
+            if (let id = index.Find(members, word.Id)) {
+                return Defined(mut index, word, "variant", id, false);
+            }
+            return Missing(mut index, word, "variant", "E0103");
+        }
+        Receiver.Optional => {
+            let text = index.Pool.Text(word.Id) ?? "";
+            if (text == "Some" || text == "None") {
+                return Predefined(mut index, word, "variant", text);
+            }
+            return Missing(mut index, word, "variant", "E0103");
+        }
+        Receiver.Insertion => {
+            let text = index.Pool.Text(word.Id) ?? "";
+            if (text == "Inserted" || text == "Existing") {
+                return Predefined(mut index, word, "variant", text);
+            }
+            return Missing(mut index, word, "variant", "E0103");
+        }
+    }
+}
+
+// Grouped expression names and type applications have a wider node extent
+// than the identifier. For ungrouped names reuse the AST's immutable string.
+Word Identifier(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node) {
+    let file = index.Region(scope).At.File;
+    var span = node.Location;
+    if (span.End - span.Start != node.Data.ByteLength) {
+        span = NextWord(tree.Source, span.Start, span.End);
+    }
+    let id = index.Pool.Intern(node.Data);
+    return Word(scope, Location(file, span), id);
+}
+
+Receiver Path(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node, string role) {
+    let count = Segments(node.Data);
+    if (count == 1) {
+        let word = Identifier(mut index, tree, scope, node);
+        return Root(mut index, word, role);
+    }
+    let file = index.Region(scope).At.File;
+    let text = tree.Source;
+    var start = node.Location.Start;
+    var base = Receiver.Value;
+    var i = 0;
+    while (i < count) {
+        let span = NextWord(text, start, node.Location.End);
+        if (span.Start == span.End) { break; }
+        let id = index.Pool.InternView(text.ViewBytes(span.Start, span.End));
+        let word = Word(scope, Location(file, span), id);
+        if (i == 0) {
+            var prefix = "qualifier";
+            if (role == "variant" && count == 2) { prefix = "type"; }
+            base = Root(mut index, word, prefix);
+        } else {
+            var part = "type";
+            if (i + 1 == count) { part = role; }
+            base = Member(mut index, base, word, part);
+        }
+        start = span.End;
+        i += 1;
+    }
+    return base;
+}
+
+void TypeArguments(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node) {
+    foreach (let edge in node.Children) {
+        Walk(mut index, tree, scope, Child(tree, edge.Child), "type");
+    }
+}
+
+Receiver ExpressionPath(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node, string role) {
+    if (node.Kind == "Name") {
+        let result = Path(mut index, tree, scope, node, role);
+        TypeArguments(mut index, tree, scope, node);
+        return result;
+    }
+    if (node.Kind == "ErrorExpr") { return Receiver.Blocked; }
+    if (node.Kind == "Call") {
+        var result = Receiver.Value;
+        foreach (let edge in node.Children) {
+            let child = Child(tree, edge.Child);
+            if (edge.Role == "target") {
+                let callee = ExpressionPath(mut index, tree, scope, child, "call");
+                if (callee == Receiver.Blocked) { result = Receiver.Blocked; }
+            } else { Walk(mut index, tree, scope, child, "read"); }
+        }
+        return result;
+    }
+    if (node.Kind != "Member" && node.Kind != "OptionalMember") {
+        Walk(mut index, tree, scope, node, "read");
+        return Receiver.Value;
+    }
+    var base = Receiver.Value;
+    foreach (let edge in node.Children) {
+        let child = Child(tree, edge.Child);
+        if (edge.Role == "target") {
+            base = ExpressionPath(mut index, tree, scope, child, "base");
+        } else if (edge.Role == "name" && child.Kind == "Name") {
+            let word = Identifier(mut index, tree, scope, child);
+            let result = Member(mut index, base, word, role);
+            TypeArguments(mut index, tree, scope, child);
+            return result;
+        }
+    }
+    return Receiver.Blocked;
+}

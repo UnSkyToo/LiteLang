@@ -1,0 +1,26 @@
+import semantics.source;
+
+pub int Show(source.Project project) {
+    foreach (let target in project.Targets) { print($"target {target}"); }
+    foreach (let file in project.Files) {
+        let tree = file.Tree;
+        var names = StringBuilder();
+        foreach (let name in file.Targets) { names.Append(" "); names.Append(name); }
+        let owners = string.From(move names);
+        if (let at = file.Invalid) {
+            print($"{file.Module} {file.Path} invalid {at.Start} {at.End} {at.InputLength}{owners}");
+        } else {
+            if (tree.Source != file.Text) { return 4; }
+            print($"{file.Module} {file.Path} {file.Text.ByteLength} {tree.StoredCount()} {tree.ErrorCount()}{owners}");
+        }
+    }
+    return 0;
+}
+
+pub int Fail(source.SourceError error) {
+    match (error) {
+        source.SourceError.InvalidUtf8(at) => { print($"invalid {at.Start} {at.End} {at.InputLength}"); }
+        source.SourceError.Failure(message) => { print(message); }
+    }
+    return 2;
+}

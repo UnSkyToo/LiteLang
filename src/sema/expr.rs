@@ -43,6 +43,11 @@ impl Checker<'_, '_> {
                 Value::new(Ty::Error)
             }
             List(items) => self.list_literal(span, items, expected),
+            Collection(name, refs, items) => self.collection(span, name, refs, items, expected),
+            Spread(_) | Pair(..) => {
+                self.error("E1601", span, "展开和键值项只能出现在相应的集合初始化中");
+                Value::new(Ty::Error)
+            }
             Index(base, i) => self.list_index(span, base, i),
             Slice(base, start, end) => {
                 self.list_slice(span, base, start.as_deref(), end.as_deref())
@@ -183,6 +188,24 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn field(&mut self, base: Value, field: &Name) -> Value {
+        if base.ty.table().is_some()
+            || matches!(
+                base.ty,
+                Ty::Char
+                    | Ty::View
+                    | Ty::String
+                    | Ty::List(_)
+                    | Ty::ListBuilder(_)
+                    | Ty::ListView(_)
+            )
+        {
+            self.facts
+                .builtins
+                .insert(field.span, format!("{}.{}", base.ty, field.text));
+        }
+        if base.ty.table().is_some() {
+            return self.table_field(&base, field);
+        }
         match &base.ty {
             Ty::Named(name)
             | Ty::Generic(name, _)
@@ -282,11 +305,13 @@ impl Checker<'_, '_> {
         let (_, args) = generic::parts(&original.ty).unwrap();
         let mut seen = HashMap::new();
         for (name, expr) in fields {
-            if let Some(at) = seen.insert(&name.text, name.span) {
+            if let Some(&at) = seen.get(&name.text) {
                 self.errors.push(
                     Diagnostic::new("E0101", name.span, format!("重复替换字段 {}", name.text))
                         .related(at, "previous_field"),
                 );
+            } else {
+                seen.insert(&name.text, name.span);
             }
             if let Some(field) = ty.fields.iter().find(|f| f.name.text == name.text) {
                 self.access_member(name, &field.name, field.public);
@@ -365,16 +390,12 @@ impl Checker<'_, '_> {
         }
         if matches!(op, Eq | Ne) {
             let numeric = matches!(a.ty, Ty::Byte | Ty::Int) && matches!(b.ty, Ty::Byte | Ty::Int);
-            let tag_only = if let Ty::Named(n) | Ty::Generic(n, _) = &a.ty {
+            if !numeric && a.ty == b.ty {
                 self.symbols
-                    .enums
-                    .get(n.as_str())
-                    .is_some_and(|e| e.variants.iter().all(|v| v.payload.is_none()))
-            } else {
-                false
-            };
+                    .require_capability(&a.ty, span, "Equatable", self.errors);
+            }
             let valid = numeric
-                || (a.ty == b.ty && (matches!(a.ty, Ty::Char | Ty::Bool | Ty::String) || tag_only))
+                || a.ty == b.ty
                 || matches!(
                     (&a.ty, &b.ty),
                     (Ty::Shared(_, true), Ty::Null) | (Ty::Null, Ty::Shared(_, true))

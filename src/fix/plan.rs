@@ -4,6 +4,7 @@ use lite::{
     ast::{FileId, Span},
     diag::{Diagnostic, Fix},
 };
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -57,6 +58,32 @@ fn overlaps(a: Span, b: Span) -> bool {
 }
 
 impl Plan {
+    pub fn changeset(
+        &self,
+        base: &str,
+        files: impl Iterator<Item = (FileId, String, String)>,
+    ) -> Value {
+        let files = files
+            .filter_map(|(id, file, fingerprint)| {
+                let edits = self
+                    .edits
+                    .iter()
+                    .filter(|e| e.0.file == id)
+                    .map(|(site, replacement, group)| {
+                        json!({
+                            "start":site.start, "end":site.end, "replacement":replacement,
+                            "group":format!("fix-{group}")
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (!edits.is_empty()).then(
+                    || json!({"file":file, "original_fingerprint":fingerprint, "edits":edits}),
+                )
+            })
+            .collect::<Vec<_>>();
+        json!({"version":1, "base_snapshot":base, "files":files})
+    }
+
     pub fn select(
         &mut self,
         diagnostics: &[Diagnostic],

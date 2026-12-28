@@ -1,0 +1,27 @@
+int Borrow(Dictionary<string, List<int>> data, StringView key) {
+    if (!data.ContainsView(key)) { return 0; }
+    return data.Count;
+}
+
+int Main() {
+    var items = DictionaryBuilder<string, List<int>>();
+    items.Add("old", [1]);
+    items.Add("AB", [42]);
+    let erased = items.Remove("old");
+    let source = "_AB!";
+    let word = source.ViewBytes(1, 3);
+    let frozen = Dictionary<string, List<int>>.From(move items);
+    let copy = frozen;
+    var index = DictionaryBuilder { "AB": 42 };
+    var i = 0;
+    while (i < 100) {
+        if (Borrow(copy, word) != 1) { return 1; }
+        match (index.InsertView(word, 99)) {
+            InsertResult<int>.Inserted => { return 3; }
+            InsertResult<int>.Existing(old) => { if (old != 42) { return 4; } }
+        }
+        i += 1;
+    }
+    if (frozen.Count != 1) { return 2; }
+    return 42;
+}

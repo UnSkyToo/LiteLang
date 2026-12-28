@@ -2,7 +2,8 @@ use super::*;
 
 fn collection_type(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Generic(name, _) if matches!(&name.kind,
-        ExprKind::Name(n) if matches!(n.text.as_str(), "List" | "ListBuilder")))
+        ExprKind::Name(n) if matches!(n.text.as_str(), "List" | "ListBuilder" |
+            "Dictionary" | "DictionaryBuilder" | "Set" | "SetBuilder")))
 }
 
 impl Emitter<'_, '_> {
@@ -25,9 +26,9 @@ impl Emitter<'_, '_> {
             ExprKind::OptionalMember(base, name) => {
                 self.optional_member(dst, base, name, Some(args), span)?;
             }
-            _ if collection_type(callee) => self.list_static(dst, None, args, span)?,
+            _ if collection_type(callee) => self.collection_static(dst, None, args, span)?,
             ExprKind::Member(base, method) if collection_type(base) => {
-                self.list_static(dst, Some(&method.text), args, span)?;
+                self.collection_static(dst, Some(&method.text), args, span)?;
             }
             ExprKind::Name(n) if n.text == "print" => {
                 let arg = self.place(&args[0].expr)?;
@@ -76,6 +77,20 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    fn collection_static(
+        &mut self,
+        dst: &Slot,
+        method: Option<&str>,
+        args: &[Arg],
+        span: Span,
+    ) -> IrResult<()> {
+        if dst.ty.table().is_some() {
+            self.table_static(dst, method, args, span)
+        } else {
+            self.list_static(dst, method, args, span)
+        }
+    }
+
     fn invoke(&mut self, dst: &Slot, call: String) {
         if matches!(dst.ty, Ty::Named(_) | Ty::Void) {
             self.line(format!("call void {call}"));
@@ -98,8 +113,10 @@ impl Emitter<'_, '_> {
                 self.user_call(&format!("{name}.{method}"), Some(receiver), args, dst, None)?;
             self.invoke(dst, call);
             Ok(())
-        } else if is_collection(&receiver.ty) {
+        } else if is_list(&receiver.ty) {
             self.list_method(dst, receiver, method, args, span)
+        } else if receiver.ty.table().is_some() {
+            self.table_method(dst, receiver, method, args, span)
         } else {
             self.builtin(receiver, method, args, dst, span)
         }
@@ -191,7 +208,8 @@ impl Emitter<'_, '_> {
                 "std$io$RawWrite" => "lite_io_write",
                 "std$io$RawFlush" => "lite_io_flush",
                 "std$io$RawWriteErrorLine" => "lite_io_error_line",
-                _ => return Err(format!("invalid external function {}", display_name(key))),
+                _ => crate::platform::binding(f)
+                    .ok_or_else(|| format!("invalid external function {}", display_name(key)))?,
             }
             .to_owned()
         } else {

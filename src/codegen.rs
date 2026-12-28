@@ -5,15 +5,17 @@
 //! taken a copy or received ownership. All slots live in the entry block.
 use crate::ast::*;
 use crate::facts::Facts;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 mod calls;
 mod control;
+mod eq;
 mod expr;
 mod layout;
 mod lists;
 mod stmt;
+mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +77,7 @@ fn llvm(ty: &Ty) -> String {
         Ty::View | Ty::ListView(_) => "%View".into(),
         Ty::Bool => "i1".into(),
         Ty::Named(name) => format!("%T.{name}"),
+        _ if ty.table().is_some() => "ptr".into(),
         Ty::String | Ty::Builder | Ty::Shared(..) | Ty::Null | Ty::List(_) | Ty::ListBuilder(_) => {
             "ptr".into()
         }
@@ -84,7 +87,7 @@ fn llvm(ty: &Ty) -> String {
     }
 }
 
-fn is_collection(ty: &Ty) -> bool {
+fn is_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(_) | Ty::ListBuilder(_) | Ty::ListView(_))
 }
 
@@ -169,6 +172,8 @@ fn generate(
         shapes: BTreeMap::new(),
         helpers: BTreeSet::new(),
         element_ops: BTreeSet::new(),
+        comparisons: HashMap::new(),
+        hashes: HashMap::new(),
         sites: BTreeSet::new(),
         site_files: BTreeSet::new(),
         instrumented,
@@ -233,10 +238,37 @@ fn generate(
         }
     }
     module.emit_helpers();
+    if module
+        .functions
+        .get("Main")
+        .is_some_and(|f| !f.params.is_empty())
+    {
+        module
+            .globals
+            .push_str("declare ptr @lite_args(i32, ptr)\n");
+        code.push_str(
+            r#"
+define i32 @wmain(i32 %argc, ptr %argv) {
+entry:
+  %slot = alloca ptr
+  %args = call ptr @lite_args(i32 %argc, ptr %argv)
+  store ptr %args, ptr %slot
+  %result = call i32 @F.Main(ptr %slot)
+  call void @lite_list_release(ptr %args)
+"#,
+        );
+    } else {
+        code.push_str("\ndefine i32 @main() {\nentry:\n  %result = call i32 @F.Main()\n");
+    }
     if module.globals.contains("@lite_list_") || code.contains("@lite_list_") {
         module.globals.push_str(lists::DECLS);
     }
-    code.push_str("\ndefine i32 @main() {\nentry:\n  %result = call i32 @F.Main()\n");
+    if module.globals.contains("@lite_table_") || code.contains("@lite_table_") {
+        module.globals.push_str(tables::DECLS);
+    }
+    if code.contains("@lite_fs_") {
+        module.globals.push_str(crate::platform::declarations());
+    }
     if gc {
         writeln!(code, "  call void @{collect}()").unwrap();
     }
@@ -263,6 +295,8 @@ struct Module<'a> {
     shapes: BTreeMap<String, layout::Shape>,
     helpers: BTreeSet<(String, &'static str)>,
     element_ops: BTreeSet<&'static str>,
+    pub(super) comparisons: HashMap<Ty, String>,
+    pub(super) hashes: HashMap<Ty, String>,
     sites: BTreeSet<(FileId, usize)>,
     site_files: BTreeSet<FileId>,
     instrumented: bool,
@@ -528,7 +562,7 @@ impl Emitter<'_, '_> {
                 self.module.helpers.insert((name.clone(), op));
                 self.line(format!("call void @{op}.{name}(ptr {})", slot.addr));
             }
-            Ty::String | Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder => {
+            Ty::String | Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder | Ty::Generic(..) => {
                 let s = self.load(slot);
                 let callee = layout::pointer_op(&slot.ty, op);
                 self.line(format!("call void @{callee}(ptr {s})"));
@@ -552,9 +586,12 @@ impl Emitter<'_, '_> {
                 Cleanup::Pop(root)
             }
             Ty::Named(name) if !self.module.shapes[name].needs_drop => return,
-            Ty::Builder | Ty::String | Ty::Named(_) | Ty::List(_) | Ty::ListBuilder(_) => {
-                Cleanup::Drop(slot.clone())
-            }
+            Ty::Builder
+            | Ty::String
+            | Ty::Named(_)
+            | Ty::List(_)
+            | Ty::ListBuilder(_)
+            | Ty::Generic(..) => Cleanup::Drop(slot.clone()),
             _ => return,
         };
         self.frame.cleanups.push(cleanup);

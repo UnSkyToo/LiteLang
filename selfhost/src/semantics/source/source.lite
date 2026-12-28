@@ -1,0 +1,54 @@
+import std.io;
+import syntax.ast;
+
+pub enum SourceError {
+    InvalidUtf8(io.ByteRange),
+    Failure(string)
+}
+
+// Names are relative to the directory containing the manifest or entry.
+// ListFiles("") lists the root. Entries are direct names, with a trailing
+// slash for a directory. The provider must preserve exact case.
+// None denotes absence. Empty contents and empty directories are present.
+pub interface SourceProvider {
+    List<string>? ListFiles(string relativeDirectory) throws SourceError;
+    string? ReadSource(string relativeFile) throws SourceError;
+}
+
+pub type File {
+    pub string Path;
+    pub string Module;
+    pub string Text;
+    pub ast.Tree Tree;
+    pub List<string> Targets;
+    pub io.ByteRange? Invalid;
+}
+
+pub type Project {
+    pub List<File> Files;
+    pub List<string> Targets;
+    // Selected root modules, in target order. File mode has one root.
+    pub List<string> Entries;
+    pub bool Manifest;
+}
+
+pub Project Load(List<string> args) throws SourceError {
+    let command = Arguments(args)?;
+    return LoadDisk(command)?;
+}
+
+// The provider is rooted already, so the entry must be a single name.
+pub Project LoadFrom<borrow P>(P provider, List<string> args) throws SourceError where P : SourceProvider {
+    let command = Arguments(args)?;
+    let entry = command.Entry;
+    if (entry == "." || entry == "..") { throw SourceError.Failure("expected entry name"); }
+    var i = 0;
+    while (i < entry.ByteLength) {
+        let ch = entry.ByteAt(i);
+        if (ch == b'/' || ch == b'\\' || ch == b':' || ch == 0) {
+            throw SourceError.Failure("expected entry name");
+        }
+        i += 1;
+    }
+    return SnapshotOf(provider, command)?;
+}

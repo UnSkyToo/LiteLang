@@ -18,14 +18,39 @@ pub(super) fn applied(name: &str, args: Vec<Ty>) -> Ty {
     }
 }
 
-impl Symbols<'_> {
+impl<'a> Symbols<'a> {
+    pub(super) fn borrowed_param(&self, ty: &Ty) -> Option<&'a Name> {
+        let Ty::Param(n) = ty else {
+            return None;
+        };
+        self.borrowed.iter().find(|p| p.text == *n)
+    }
+
+    pub(super) fn reject_capture(&self, ty: &Ty, at: Span, errors: &mut Vec<Diagnostic>) -> bool {
+        let Some(p) = self.borrowed_param(ty) else {
+            return false;
+        };
+        errors.push(
+            Diagnostic::new(
+                "E1503",
+                at,
+                format!("借用参数 {ty} 只能在本次调用中访问或转借，不能保存、移交或返回"),
+            )
+            .related(p.span, "borrow_parameter"),
+        );
+        true
+    }
+
     pub(super) fn unique(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Builder | Ty::ListBuilder(_))
+            || matches!(ty.table(), Some((_, _, true)))
             || parts(ty).is_some_and(|(n, _)| self.types.get(n).is_some_and(|t| t.unique))
     }
 
     pub(super) fn arity(&self, name: &str) -> Option<usize> {
         match name {
+            "Dictionary" | "DictionaryBuilder" => Some(2),
+            "Set" | "SetBuilder" => Some(1),
             "Option" | "List" | "ListBuilder" | "ListView" | "Shared" => Some(1),
             _ => self
                 .types
@@ -40,8 +65,15 @@ impl Symbols<'_> {
     // of a nominal value reduces to its declaration and actual arguments.
     pub(super) fn storable(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Bool | Ty::String | Ty::Char | Ty::Int | Ty::Byte | Ty::Param(_) => true,
+            Ty::Bool | Ty::String | Ty::Char | Ty::Int | Ty::Byte => true,
+            Ty::Param(_) => self.borrowed_param(ty).is_none(),
             Ty::List(t) | Ty::Option(t) => self.storable(t),
+            _ if let Some((key, value, builder)) = ty.table() => {
+                !builder
+                    && self.storable(key)
+                    && self.supports(key, "Key")
+                    && value.is_none_or(|v| self.storable(v))
+            }
             Ty::Named(n) | Ty::Generic(n, _) => {
                 let (_, args) = parts(ty).unwrap();
                 (self.enums.contains_key(n.as_str())
@@ -57,6 +89,28 @@ impl Symbols<'_> {
     }
 
     pub(super) fn constraint(&self, ty: &Ty, at: Span, errors: &mut Vec<Diagnostic>) -> bool {
+        if self.reject_capture(ty, at, errors) {
+            return false;
+        }
+        let before = errors.len();
+        match ty {
+            Ty::Option(t) | Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
+                self.constraint(t, at, errors);
+            }
+            Ty::Named(n) | Ty::Generic(n, _) => {
+                if self.interface_value(n, at, errors) {
+                    return false;
+                }
+                for arg in generic::parts(ty).unwrap().1 {
+                    self.constraint(arg, at, errors);
+                }
+                self.applied_bounds(ty, at, errors);
+            }
+            _ => {}
+        }
+        if errors.len() != before {
+            return false;
+        }
         if self.storable(ty) {
             return true;
         }
@@ -129,6 +183,8 @@ pub(super) fn needs_context(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Name(n) => n.text == "None",
         ExprKind::List(items) => items.iter().all(needs_context),
+        ExprKind::Collection(_, refs, items) => refs.is_empty() && items.iter().all(needs_context),
+        ExprKind::Pair(k, v) => needs_context(k) || needs_context(v),
         ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Name(n) if n.text == "Some") =>
         {
             matches!(args.as_slice(), [arg] if arg.mode == Mode::Read && needs_context(&arg.expr))
@@ -205,7 +261,7 @@ impl Checker<'_, '_> {
     // Probe without committing loans, diagnostics, flow edges, or facts. A
     // later operand may give an earlier None or [] its type, but its effects
     // must still occur later. Memoize nested probes to avoid exponential work.
-    fn argument_type(&mut self, expr: &Expr) -> Ty {
+    pub(super) fn argument_type(&mut self, expr: &Expr) -> Ty {
         // Most arguments require no speculative checker or local copies.
         match &expr.kind {
             ExprKind::Name(n) => {
@@ -284,9 +340,60 @@ impl Checker<'_, '_> {
                 valid = false;
                 continue;
             };
-            valid &= self.symbols.constraint(&ty, at, self.errors);
+            valid &= self.function_argument(f, param, &ty, at);
             types.push(ty);
         }
         valid.then_some(types)
+    }
+
+    fn function_argument(&mut self, f: &Function, param: &Name, ty: &Ty, at: Span) -> bool {
+        if !f.borrowed.iter().any(|p| p.text == param.text) {
+            return self.symbols.constraint(ty, at, self.errors);
+        }
+        if *ty == Ty::Error {
+            return false;
+        }
+        if matches!(ty, Ty::Shared(..) | Ty::Null | Ty::Void) {
+            self.errors.push(
+                Diagnostic::new("E1503", at, format!("不能借用 {ty} 作为类型实参"))
+                    .related(param.span, "borrow_parameter"),
+            );
+            return false;
+        }
+        let before = self.errors.len();
+        self.symbols.value_type(
+            &TypeRef {
+                ty: ty.clone(),
+                span: at,
+            },
+            self.errors,
+        );
+        self.errors.len() == before
+    }
+
+    pub(super) fn function_arguments(
+        &mut self,
+        site: Span,
+        f: &Function,
+        refs: &[TypeRef],
+        args: &[Arg],
+    ) -> Option<Vec<Ty>> {
+        let types = if refs.is_empty() && !f.type_params.is_empty() {
+            self.infer(site, f, args)?
+        } else if f.borrowed.is_empty() || refs.len() != f.type_params.len() {
+            self.type_arguments(site, f.type_params.len(), refs)?
+        } else {
+            let mut valid = true;
+            for (p, r) in f.type_params.iter().zip(refs) {
+                valid &= self.function_argument(f, p, &r.ty, r.span);
+            }
+            if !valid {
+                return None;
+            }
+            refs.iter().map(|r| r.ty.clone()).collect()
+        };
+        self.symbols
+            .check_bounds(&f.type_params, &f.constraints, &types, site, self.errors)
+            .then_some(types)
     }
 }

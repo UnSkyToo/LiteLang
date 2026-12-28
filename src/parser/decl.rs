@@ -1,12 +1,19 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum FunctionKind {
+    Free,
+    Method,
+    Contract,
+}
+
 impl Parser<'_> {
     pub(super) fn program(&mut self, program: &mut Program) -> Result<()> {
         let mut imports = true;
         while self.current.kind != TokenKind::Eof {
             let start = self.current.span.start;
             let result = if imports && self.current.text == "import" {
-                self.import().map(|path| program.imports.push(path))
+                self.import(program)
             } else {
                 imports = false;
                 self.declaration(program, start)
@@ -19,28 +26,46 @@ impl Parser<'_> {
         self.check_lookahead()
     }
 
-    fn import(&mut self) -> Result<Name> {
+    fn import(&mut self, program: &mut Program) -> Result<()> {
         self.advance()?;
         let path = self.path()?;
+        let alias = if self.eat("as")? {
+            Some(self.name()?)
+        } else {
+            None
+        };
         if self.starts_declaration() || self.current.kind == TokenKind::Eof {
             self.need(";", false)?;
         } else {
             self.expect(";")?;
         }
-        Ok(path)
+        if let Some(alias) = alias {
+            program.aliases.insert(path.span, alias);
+        }
+        program.imports.push(path);
+        Ok(())
     }
 
     fn declaration(&mut self, program: &mut Program, start: usize) -> Result<()> {
         let public = self.eat("pub")?;
+        let key = self.key_modifier() && self.eat("key")?;
         match self.current.text {
-            "unique" | "mutable" | "type" => program.types.push(self.type_decl(start, public)?),
-            "enum" => program.enums.push(self.enum_decl(start, public)?),
+            "unique" | "mutable" | "type" => {
+                program.types.push(self.type_decl(start, public, key)?)
+            }
+            "enum" => program.enums.push(self.enum_decl(start, public, key)?),
+            "interface" => program.interfaces.push(self.interface(start, public)?),
             _ if is_identifier(self.current) => {
                 let ret = self.type_ref(1)?;
                 let name = self.name()?;
-                program
-                    .functions
-                    .push(self.function(start, public, None, ret, name)?);
+                program.functions.push(self.function(
+                    start,
+                    public,
+                    false,
+                    ret,
+                    name,
+                    FunctionKind::Free,
+                )?);
             }
             _ => {
                 let mut d = self.expected("declaration");
@@ -53,10 +78,65 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn enum_decl(&mut self, start: usize, public: bool) -> Result<EnumDecl> {
+    fn interface(&mut self, start: usize, public: bool) -> Result<Interface> {
         self.advance()?;
         let name = self.name()?;
-        let type_params = self.type_params()?;
+        self.expect("{")?;
+        let mut methods = Vec::new();
+        while !self.eat("}")? {
+            if self.current.kind == TokenKind::Eof || self.declaration_keyword() {
+                self.need("}", false)?;
+                break;
+            }
+            let first = self.current;
+            let cursor = self.lexer.clone();
+            let previous = self.previous_end;
+            let errors = self.diagnostics.len();
+            match self.contract_method(first.span.start) {
+                Ok(method) => methods.push(method),
+                Err(error) => {
+                    // With no closing brace after a complete function body, the
+                    // signature can belong to the next top-level declaration.
+                    // Roll back only an otherwise clean, non-mut signature.
+                    let possible_function = is_identifier(first)
+                        && self.current.text == "{"
+                        && error.expected == [";"]
+                        && self.diagnostics.len() == errors;
+                    self.synchronize(error, first.span.start, Boundary::InterfaceMember, 1)?;
+                    if possible_function
+                        && self.pending.is_none()
+                        && (self.current.kind == TokenKind::Eof || self.declaration_keyword())
+                    {
+                        self.diagnostics.truncate(errors);
+                        self.lexer = cursor;
+                        self.current = first;
+                        self.previous_end = previous;
+                        self.need("}", false)?;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Interface {
+            name,
+            public,
+            methods,
+            span: self.since(start),
+        })
+    }
+
+    fn contract_method(&mut self, start: usize) -> Result<Function> {
+        let mutable = self.eat("mut")?;
+        let ret = self.type_ref(1)?;
+        let name = self.name()?;
+        self.function(start, true, mutable, ret, name, FunctionKind::Contract)
+    }
+
+    fn enum_decl(&mut self, start: usize, public: bool, key: bool) -> Result<EnumDecl> {
+        self.advance()?;
+        let name = self.name()?;
+        let (type_params, _) = self.type_params(false)?;
+        let constraints = self.constraints()?;
         let variants = self.braced_items(|p| {
             let name = p.name()?;
             let payload = if p.eat("(")? {
@@ -69,6 +149,8 @@ impl Parser<'_> {
             Ok(Variant { name, payload })
         })?;
         Ok(EnumDecl {
+            key,
+            constraints,
             type_params,
             public,
             name,
@@ -77,18 +159,66 @@ impl Parser<'_> {
         })
     }
 
-    fn type_params(&mut self) -> Result<Vec<Name>> {
+    fn type_params(&mut self, allow_borrow: bool) -> Result<(Vec<Name>, Vec<Name>)> {
         let mut params = vec![];
+        let mut borrowed = vec![];
         if self.eat("<")? {
             loop {
-                params.push(self.name()?);
+                // A bare "borrow" is still a legal parameter name.
+                let modifier = if self.current.text == "borrow"
+                    && self.lexer.clone().next_token().is_ok_and(is_identifier)
+                {
+                    Some(self.advance()?.span)
+                } else {
+                    None
+                };
+                let name = self.name()?;
+                if let Some(keyword) = modifier {
+                    if allow_borrow {
+                        borrowed.push(Name {
+                            text: name.text.clone(),
+                            span: self.since(keyword.start),
+                        });
+                    } else {
+                        let mut d =
+                            Diagnostic::new("E1503", keyword, "仅顶层函数可以声明 borrow 类型参数");
+                        d.skipped = Some(keyword);
+                        d.recovery = Some("synchronize");
+                        self.report(Box::new(d))?;
+                    }
+                }
+                params.push(name);
                 if !self.eat(",")? {
                     break;
                 }
             }
             self.expect(">")?;
         }
-        Ok(params)
+        Ok((params, borrowed))
+    }
+
+    fn paths(&mut self) -> Result<Vec<Name>> {
+        let mut paths = vec![self.path()?];
+        while self.eat(",")? {
+            paths.push(self.path()?);
+        }
+        Ok(paths)
+    }
+
+    fn constraints(&mut self) -> Result<Vec<Constraint>> {
+        let mut constraints = Vec::new();
+        while self.current.text == "where" {
+            let start = self.advance()?.span.start;
+            let parameter = self.name()?;
+            self.expect(":")?;
+            let bounds = self.paths()?;
+            constraints.push(Constraint {
+                parameter,
+                bounds,
+                span: self.since(start),
+            });
+        }
+        Ok(constraints)
     }
 
     pub(super) fn type_args(&mut self, depth: usize) -> Result<Vec<TypeRef>> {
@@ -168,12 +298,18 @@ impl Parser<'_> {
         })
     }
 
-    fn type_decl(&mut self, start: usize, public: bool) -> Result<TypeDecl> {
+    fn type_decl(&mut self, start: usize, public: bool, key: bool) -> Result<TypeDecl> {
         let unique = self.eat("unique")?;
         let mutable = self.eat("mutable")?;
         self.expect("type")?;
         let name = self.name()?;
-        let type_params = self.type_params()?;
+        let (type_params, _) = self.type_params(false)?;
+        let implements = if self.eat(":")? {
+            self.paths()?
+        } else {
+            Vec::new()
+        };
+        let constraints = self.constraints()?;
         self.expect("{")?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -207,7 +343,14 @@ impl Parser<'_> {
             let ty = self.type_ref(1)?;
             let name = self.name()?;
             if matches!(self.current.text, "(" | "<") {
-                methods.push(self.function(member_start, public, Some(mutable), ty, name)?);
+                methods.push(self.function(
+                    member_start,
+                    public,
+                    mutable,
+                    ty,
+                    name,
+                    FunctionKind::Method,
+                )?);
             } else {
                 self.need(";", false)?;
                 fields.push(Field {
@@ -220,6 +363,9 @@ impl Parser<'_> {
             }
         }
         Ok(TypeDecl {
+            key,
+            implements,
+            constraints,
             public,
             unique,
             name,
@@ -233,7 +379,6 @@ impl Parser<'_> {
     }
 
     fn parameters(&mut self) -> Result<(Vec<Param>, Vec<Span>)> {
-        self.expect("(")?;
         let mut params = vec![];
         let mut rejected = vec![];
         while !matches!(
@@ -281,12 +426,24 @@ impl Parser<'_> {
         &mut self,
         start: usize,
         public: bool,
-        receiver_mut: Option<bool>,
+        mutable: bool,
         ret: TypeRef,
         name: Name,
+        kind: FunctionKind,
     ) -> Result<Function> {
         // Resolution diagnoses method-local type parameters at their name (E1001).
-        let type_params = self.type_params()?;
+        let (type_params, borrowed) = if kind == FunctionKind::Contract {
+            (vec![], vec![])
+        } else {
+            self.type_params(kind == FunctionKind::Free)?
+        };
+        // Recover a signature with a missing opening parenthesis, but do not
+        // reinterpret fields, generic methods or bodies as contracts.
+        if kind == FunctionKind::Contract && !matches!(self.current.text, ";" | "<" | "{") {
+            self.need("(", false)?;
+        } else {
+            self.expect("(")?;
+        }
         let (params, error_params) = self.parameters()?;
         let throws = if self.eat("throws")? {
             let ty = self.type_slot(1)?;
@@ -303,16 +460,33 @@ impl Parser<'_> {
         } else {
             None
         };
-        let external = receiver_mut.is_none() && self.eat(";")?;
-        let body = if external { Vec::new() } else { self.block(0)? };
+        let constraints = if kind == FunctionKind::Free {
+            self.constraints()?
+        } else {
+            vec![]
+        };
+        let external = kind == FunctionKind::Free && self.eat(";")?;
+        let body = if kind == FunctionKind::Contract {
+            if self.current.text == "{" {
+                return Err(self.expected(";"));
+            }
+            self.need(";", false)?;
+            Vec::new()
+        } else if external {
+            Vec::new()
+        } else {
+            self.block(0)?
+        };
         Ok(Function {
+            borrowed,
+            constraints,
             error_params,
             public,
             type_params,
             external,
             throws,
             name,
-            mutable: receiver_mut.unwrap_or(false),
+            mutable,
             params,
             ret,
             body,

@@ -1,0 +1,526 @@
+import syntax.scanner;
+import syntax.ast;
+
+// Only the token being examined is live. EOF and a failed read are distinct:
+// a failure just beyond a closing brace must not erase the completed declaration.
+type Look {
+    scanner.Span At;
+    string Kind;
+    string Data;
+}
+
+Look Classify(scanner.Token token) {
+    let at = token.Location;
+    return match (token.Kind) {
+        scanner.TokenKind.Word => Look(at, "word", ""),
+        scanner.TokenKind.Symbol => Look(at, "symbol", ""),
+        scanner.TokenKind.Digits => Look(at, "Integer", ""),
+        scanner.TokenKind.ByteLiteral(b) => Look(at, "Byte", $"{b + 0}"),
+        scanner.TokenKind.CharLiteral(ch) => Look(at, "Char", $"{ch.ToInt()}"),
+        scanner.TokenKind.StringStart => Look(at, "String", ""),
+        scanner.TokenKind.InterpolatedStart => Look(at, "Interpolate", "")
+    };
+}
+
+Look Read(string source, mut scanner.Cursor cursor) {
+    return match (scanner.Next(source, mut cursor)) {
+        Err(error) => Look(error.Location, "failed", error.Code),
+        Ok(step) => match (step) {
+            scanner.LexStep.Found(token) => Classify(token),
+            scanner.LexStep.End(at) => Look(at, "end", "")
+        }
+    };
+}
+
+bool Spells(string source, Look token, string text) {
+    return source.ViewBytes(token.At.Start, token.At.End).Equals(text);
+}
+
+bool Identifier(string source, Look token) {
+    if (token.Kind != "word") { return false; }
+    let word = source.ViewBytes(token.At.Start, token.At.End);
+    return !word.Equals("import") && !word.Equals("type") && !word.Equals("enum") &&
+           !word.Equals("interface") && !word.Equals("pub") &&
+           !word.Equals("unique") && !word.Equals("mutable") &&
+           !word.Equals("mut") && !word.Equals("move") && !word.Equals("shared") &&
+           !word.Equals("let") && !word.Equals("var") && !word.Equals("return") &&
+           !word.Equals("if") && !word.Equals("else") && !word.Equals("while") &&
+           !word.Equals("foreach") && !word.Equals("in") && !word.Equals("break") &&
+           !word.Equals("continue") && !word.Equals("match") && !word.Equals("yield") &&
+           !word.Equals("throw") && !word.Equals("throws") && !word.Equals("with") &&
+           !word.Equals("null") && !word.Equals("true") && !word.Equals("false");
+}
+
+unique mutable type Parser {
+    string Source;
+    mut scanner.Cursor Cursor;
+    mut Look Current;
+    mut int Previous;
+    // A missing operand can follow trivia. Include its zero-width span in
+    // ancestors without moving the insertion point after the last real token.
+    mut int GapEnd;
+    mut ast.Builder Tree;
+    mut bool Stopped;
+    mut bool Truncated;
+    mut int Deepest;
+    mut scanner.Span Hole;
+    // A required token with no safe insertion aborts this production. Keep
+    // Current parked until the enclosing statement, arm, hole or declaration
+    // can discard the unfinished construct and choose a synchronization point.
+    mut string Fault;
+    mut string Expected;
+    mut scanner.Span FaultAt;
+
+    bool Done() {
+        return this.Stopped || this.Fault != "" || this.Current.Kind == "end" || this.Current.Kind == "failed";
+    }
+
+    bool At(string text) {
+        return !this.Done() && Spells(this.Source, this.Current, text);
+    }
+
+    bool HasName() {
+        return !this.Done() && Identifier(this.Source, this.Current);
+    }
+
+    int Start() {
+        return this.Current.At.Start;
+    }
+
+    string Text() {
+        if (this.Current.Kind == "end") { return "EOF"; }
+        return this.Source.SliceBytes(this.Current.At.Start, this.Current.At.End);
+    }
+
+    scanner.Span Since(int start) {
+        var end = this.Previous;
+        if (this.GapEnd > end) { end = this.GapEnd; }
+        if (start > end) { end = start; }
+        return scanner.Span(start, end);
+    }
+
+    mut void Advance() {
+        if (this.Done()) { return; }
+        this.Previous = this.Current.At.End;
+        this.Current = Read(this.Source, mut this.Cursor);
+    }
+
+    mut bool Eat(string text) {
+        if (!this.At(text)) { return false; }
+        this.Advance();
+        return true;
+    }
+
+    mut void Report(ast.Diagnostic diag) {
+        if (this.Stopped) { return; }
+        if (this.Tree.ErrorCount() >= 100) {
+            this.Truncated = true;
+            this.Stopped = true;
+            return;
+        }
+        this.Tree.Report(diag);
+    }
+
+    mut void Stop(string code, scanner.Span at) {
+        this.Report(ast.Diagnostic(code, at, "", "", "stop", at));
+        this.Stopped = true;
+    }
+
+    mut bool Halted() {
+        if (this.Stopped || this.Fault != "") { return true; }
+        if (this.Current.Kind == "failed") {
+            let failure = this.Current;
+            this.Stop(failure.Data, failure.At);
+            return true;
+        }
+        if (this.Current.Kind == "end" && this.Hole.End > 0) {
+            let opening = this.Hole;
+            this.Stop("E0003", opening);
+            return true;
+        }
+        return false;
+    }
+
+    mut void Missing(string expected, string action) {
+        if (this.Halted()) { return; }
+        var point = this.Current.At;
+        if (action == "insert_missing_token") { point = scanner.Span(this.Previous, this.Previous); }
+        let diag = ast.Diagnostic("E0005", this.Current.At, expected, this.Text(), action, point);
+        this.Report(diag);
+    }
+
+    mut void Need(string text) {
+        if (this.Eat(text)) { return; }
+        if (text == ";" || text == "," || text == ")" || text == "]" || text == "}") {
+            this.Missing(text, "insert_missing_token");
+        } else {
+            this.Fail("E0005", text);
+        }
+    }
+
+    mut void Fail(string code, string expected) {
+        if (this.Halted()) { return; }
+        this.Fault = code;
+        this.Expected = expected;
+        this.FaultAt = this.Current.At;
+    }
+
+    mut bool Check(int depth, scanner.Span at) {
+        if (this.Halted()) { return false; }
+        if (depth > 64) {
+            this.Stop("E0006", at);
+            return false;
+        }
+        if (this.Deepest < depth) { this.Deepest = depth; }
+        return true;
+    }
+
+    mut ast.NodeId Make(ast.NodeKind kind, int start, List<ast.Edge> edges, string data, string flags) {
+        let span = this.Since(start);
+        return this.Tree.AddSyntax(ast.Syntax(kind, span, edges, data, flags));
+    }
+
+    mut ast.NodeId Leaf(ast.NodeKind kind, scanner.Span at, string data) {
+        return this.Tree.AddSyntax(ast.Syntax(kind, at, List<ast.Edge>(), data, ""));
+    }
+
+    // A grouped gap keeps the diagnostic's location but its parent includes
+    // the closing parenthesis. An argument gap at EOF spans to the end.
+    mut ast.NodeId ThroughLast(ast.NodeKind kind, int start, List<ast.Edge> edges, string data) {
+        let last = edges[edges.Count - 1];
+        var end = this.Tree.Get(last.Child).Location.End;
+        if (this.Previous > end) { end = this.Previous; }
+        return this.Tree.AddSyntax(ast.Syntax(kind, scanner.Span(start, end), edges, data, ""));
+    }
+
+    mut ast.NodeId Gap(ast.NodeKind kind, string expected) {
+        let pos = this.Start();
+        if (this.Current.Kind != "end") { this.GapEnd = pos; }
+        this.Missing(expected, "error_node");
+        return this.Leaf(kind, scanner.Span(pos, pos), "E0005");
+    }
+}
+
+void Add(mut ListBuilder<ast.Edge> edges, string role, ast.NodeId id) {
+    edges.Add(ast.Edge(role, id));
+}
+
+string Flag(string flags, string next) {
+    if (flags == "") { return next; }
+    return $"{flags},{next}";
+}
+
+string Mode(mut Parser p) {
+    if (p.Eat("mut")) { return "mut"; }
+    if (p.Eat("move")) { return "move"; }
+    return "read";
+}
+
+// Lookahead reads only copies. A failed probe owns no nodes, diagnostics or
+// modifications to the actual cursor. Track angle depth iteratively so even an
+// unterminated chain of '<' costs at most 64 nested type scans per position.
+bool Generic(string source, scanner.Cursor afterOpen, bool initializer) {
+    var cursor = afterOpen;
+    var depth = 1;
+    var token = Read(source, mut cursor);
+    while (true) {
+        if (!Identifier(source, token)) { return false; }
+        token = Read(source, mut cursor);
+        if (Spells(source, token, ".")) {
+            token = Read(source, mut cursor);
+            continue;
+        }
+        if (Spells(source, token, "<")) {
+            if (depth == 64) { return false; }
+            depth += 1;
+            token = Read(source, mut cursor);
+            continue;
+        }
+        while (true) {
+            if (Spells(source, token, "?")) { token = Read(source, mut cursor); }
+            if (Spells(source, token, ",")) {
+                token = Read(source, mut cursor);
+                break;
+            }
+            if (!Spells(source, token, ">")) { return false; }
+            depth -= 1;
+            token = Read(source, mut cursor);
+            if (depth == 0) {
+                if (initializer) { return Spells(source, token, "{"); }
+                return Spells(source, token, "(") || Spells(source, token, ".");
+            }
+        }
+    }
+}
+
+Look Peek(Parser p) {
+    var cursor = p.Cursor;
+    return Read(p.Source, mut cursor);
+}
+
+string Path(mut Parser p, bool importing) {
+    let first = p.Text();
+    p.Advance();
+    if (!p.At(".")) { return first; }
+    var text = StringBuilder();
+    text.Append(first);
+    while (p.Eat(".")) {
+        if (!p.HasName()) {
+            if (importing) { return ""; }
+            p.Fail("E0005", "identifier");
+            break;
+        }
+        text.Append(".");
+        text.Append(p.Text());
+        p.Advance();
+    }
+    return string.From(move text);
+}
+
+void TypeArguments(mut Parser p, mut ListBuilder<ast.Edge> edges, int depth, string role) {
+    if (!p.Eat("<")) { return; }
+    while (true) {
+        let start = p.Start();
+        let arg = TypeRef(mut p, depth + 1);
+        if (p.Fault != "") {
+            Add(mut edges, role, Discard(mut p, "type", ast.NodeKind.ErrorTypeNode, start, depth + 1));
+        } else {
+            Add(mut edges, role, arg);
+        }
+        if (p.Eat(",")) { continue; }
+        break;
+    }
+    p.Need(">");
+}
+
+ast.NodeId TypeRef(mut Parser p, int depth) {
+    let at = p.Current.At;
+    if (!p.Check(depth, at)) { return p.Leaf(ast.NodeKind.ErrorTypeNode, at, "E0006"); }
+    if (!p.HasName()) {
+        if (p.Done() || p.At(">") || p.At(",") || Close(p) || p.At(";") || p.At("{")) {
+            return p.Gap(ast.NodeKind.ErrorTypeNode, "type");
+        }
+        return Recover(mut p, "type", ast.NodeKind.ErrorTypeNode, at.Start, depth);
+    }
+    let text = Path(mut p, false);
+    var edges = ListBuilder<ast.Edge>();
+    TypeArguments(mut p, mut edges, depth, "arg");
+    let simple = p.Make(ast.NodeKind.TypeNode, at.Start, List<ast.Edge>.From(move edges), text, "");
+    if (!p.Eat("?")) { return simple; }
+    return p.Make(ast.NodeKind.OptionalTypeNode, at.Start, [ast.Edge("inner", simple)], "", "");
+}
+
+ast.NodeId Name(mut Parser p, bool generic, int depth) {
+    if (!p.HasName()) {
+        let missing = p.Current.At;
+        p.Fail("E0005", "identifier");
+        return p.Leaf(ast.NodeKind.ErrorExprNode, missing, "E0005");
+    }
+    let at = p.Current.At;
+    let text = p.Text();
+    p.Advance();
+    if (!generic || !p.At("<") || !Generic(p.Source, p.Cursor, false)) {
+        return p.Leaf(ast.NodeKind.NameNode, at, text);
+    }
+    var edges = ListBuilder<ast.Edge>();
+    TypeArguments(mut p, mut edges, depth, "arg");
+    return p.Make(ast.NodeKind.NameNode, at.Start, List<ast.Edge>.From(move edges), text, "");
+}
+
+// A string opening and a hole-closing brace are already consumed by scanner.
+// Neither can go through Advance before the next call to NextStringPart.
+scanner.Token Opening(Look token) {
+    if (token.Kind == "Interpolate") {
+        return scanner.Token(scanner.TokenKind.InterpolatedStart, token.At);
+    }
+    return scanner.Token(scanner.TokenKind.StringStart, token.At);
+}
+
+void ReadParts(mut Parser p, scanner.Token opening, int depth, bool skip,
+               mut ListBuilder<ast.Edge> parts) {
+    while (!p.Stopped) {
+        match (scanner.NextStringPart(p.Source, mut p.Cursor, opening)) {
+            Err(error) => {
+                p.Stop(error.Code, error.Location);
+                return;
+            }
+            Ok(part) => {
+                if (!skip && part.Location.Start < part.Location.End) {
+                    Add(mut parts, "part", p.Leaf(ast.NodeKind.StringNode, part.Location, part.Value));
+                }
+                p.Previous = part.Delimiter.End;
+                p.Current = Read(p.Source, mut p.Cursor);
+                if (part.End == scanner.PartEnd.Quote) { return; }
+                let outer = p.Hole;
+                p.Hole = part.Delimiter;
+                if (skip) {
+                    if (!p.Check(depth + 1, part.Delimiter)) { return; }
+                    Skip(mut p, "hole", depth + 1, part.Delimiter.End);
+                } else {
+                    let start = p.Start();
+                    let value = Expression(mut p, depth + 1, 1);
+                    if (p.Fault != "") {
+                        Add(mut parts, "part", Discard(mut p, "hole", ast.NodeKind.ErrorExprNode, start, depth + 1));
+                    } else {
+                        Add(mut parts, "part", value);
+                    }
+                }
+                if (p.Halted()) { return; }
+                if (!p.At("}")) {
+                    let bad = p.Current.At;
+                    p.Stop("E0003", bad);
+                    return;
+                }
+                p.Hole = outer;
+            }
+        }
+    }
+}
+
+ast.NodeId StringValue(mut Parser p, int depth) {
+    let token = p.Current;
+    let opening = Opening(token);
+    if (token.Kind == "String") {
+        match (scanner.NextStringPart(p.Source, mut p.Cursor, opening)) {
+            Err(error) => {
+                p.Stop(error.Code, error.Location);
+                return p.Leaf(ast.NodeKind.ErrorExprNode, error.Location, error.Code);
+            }
+            Ok(part) => {
+                p.Previous = part.Delimiter.End;
+                p.Current = Read(p.Source, mut p.Cursor);
+                let at = scanner.Span(token.At.Start, part.Delimiter.End);
+                return p.Leaf(ast.NodeKind.StringNode, at, part.Value);
+            }
+        }
+    }
+    var parts = ListBuilder<ast.Edge>();
+    ReadParts(mut p, opening, depth, false, mut parts);
+    return p.Make(ast.NodeKind.InterpolateNode, token.At.Start, List<ast.Edge>.From(move parts), "", "");
+}
+
+bool KeyModifier(Parser p) {
+    if (!p.At("key")) { return false; }
+    let next = Peek(p);
+    return Spells(p.Source, next, "type") || Spells(p.Source, next, "enum");
+}
+
+bool DeclarationKeyword(Parser p) {
+    return p.At("pub") || p.At("enum") || p.At("type") || p.At("unique") ||
+           p.At("mutable") || p.At("import") || p.At("interface") || KeyModifier(p);
+}
+
+bool DeclarationStart(Parser p) {
+    return DeclarationKeyword(p) || (p.HasName() && Identifier(p.Source, Peek(p)));
+}
+
+bool StatementStart(Parser p) {
+    return p.At("let") || p.At("var") || p.At("return") || p.At("if") || p.At("while") ||
+           p.At("foreach") || p.At("match") || p.At("yield") || p.At("throw") ||
+           p.At("break") || p.At("continue");
+}
+
+bool Close(Parser p) {
+    return p.At("}") || p.At(")") || p.At("]");
+}
+
+// Leave the next item and all enclosing delimiters to their respective owners.
+// Quoted text can contain every synchronization token, even in a nested hole.
+void Skip(mut Parser p, string scope, int depth, int start) {
+    let hole = scope == "hole";
+    let item = scope == "argument" || scope == "parameter" || scope == "arm" ||
+               scope == "type" || scope == "field" || scope == "variant";
+    var nesting = 0;
+    while (!p.Done()) {
+        let at = p.Current.At;
+        if (nesting == 0) {
+            if (hole) {
+                if (p.At("}")) { return; }
+            } else {
+                if (scope == "type" && (p.At(">") || p.At("{"))) { return; }
+                if (item && (p.At(",") || Close(p) || p.At(";"))) { return; }
+                if (p.At("}") && scope != "declaration") { return; }
+                if (p.Eat(";")) { return; }
+                if (at.Start != start) {
+                    if (scope == "statement" && StatementStart(p)) { return; }
+                    if (scope == "declaration" && DeclarationStart(p)) { return; }
+                }
+            }
+        }
+        if (p.Current.Kind == "String" || p.Current.Kind == "Interpolate") {
+            if (!p.Check(depth + nesting, at)) { return; }
+            let opening = Opening(p.Current);
+            var ignored = ListBuilder<ast.Edge>();
+            ReadParts(mut p, opening, depth + nesting, true, mut ignored);
+        } else {
+            if (p.At("{") || (!hole && (p.At("(") || p.At("["))) || (scope == "type" && p.At("<"))) {
+                nesting += 1;
+                if (!p.Check(depth + nesting, at)) { return; }
+            } else {
+                if (nesting > 0 && (p.At("}") || (!hole && Close(p)) || (scope == "type" && p.At(">")))) {
+                    nesting -= 1;
+                }
+            }
+            let boundary = nesting == 0 && p.At("}") && !hole && (!item || scope == "arm");
+            p.Advance();
+            if (boundary) { return; }
+        }
+    }
+}
+
+// Delay reporting until the caller has inspected the boundary after the skipped tokens.
+ast.Diagnostic SkipDiagnostic(mut Parser p, string scope, string expected, int start, int depth) {
+    var code = "E0005";
+    var wanted = expected;
+    var at = p.Current.At;
+    if (p.Fault != "") {
+        code = p.Fault;
+        wanted = p.Expected;
+        at = p.FaultAt;
+        p.Fault = "";
+        p.Expected = "";
+    }
+    var found = "";
+    if (!p.Halted()) {
+        if (at.Start == p.Start()) { found = p.Text(); }
+        var from = start;
+        if (scope == "statement") { from = at.Start; }
+        Skip(mut p, scope, depth, from);
+    }
+    return ast.Diagnostic(code, at, wanted, found, "synchronize", p.Since(start));
+}
+
+scanner.Span Synchronize(mut Parser p, string scope, string expected, int start, int depth) {
+    let diag = SkipDiagnostic(mut p, scope, expected, start, depth);
+    p.Report(diag);
+    return diag.Detail;
+}
+
+ast.NodeId Discard(mut Parser p, string scope, ast.NodeKind kind, int start, int depth) {
+    let code = p.Fault;
+    let span = Synchronize(mut p, scope, "", start, depth);
+    return p.Leaf(kind, span, code);
+}
+
+ast.NodeId Recover(mut Parser p, string scope, ast.NodeKind kind, int start, int depth) {
+    let span = Synchronize(mut p, scope, scope, start, depth);
+    return p.Leaf(kind, span, "E0005");
+}
+
+ast.NodeId BadDeclaration(mut Parser p, string expected, int start) {
+    let span = Synchronize(mut p, "declaration", expected, start, 0);
+    return p.Leaf(ast.NodeKind.ErrorDeclNode, span, "E0005");
+}
+
+pub ast.Tree Parse(string source, mut ast.Session session) {
+    var cursor = scanner.CreateCursor();
+    let first = Read(source, mut cursor);
+    var parser = Parser(source, cursor, first, 0, 0, ast.Start(mut session), false, false,
+                        0, scanner.Span(0, 0), "", "", scanner.Span(0, 0));
+    let root = File(mut parser);
+    let Parser {
+        Source: _, Cursor: _, Current: _, Previous: _, GapEnd: _, Tree: builder,
+        Stopped: _, Truncated: truncated, Deepest: _, Hole: _, Fault: _, Expected: _, FaultAt: _
+    } = move parser;
+    return ast.Finish(move builder, source, root, truncated);
+}

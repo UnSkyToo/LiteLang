@@ -6,58 +6,62 @@ LiteLang 是一门原生编译型语言。目标是让 AI 能在有限上下文�
 
 LiteLang 编译器将成为这门语言的第一个大型项目。我们会沿着[自举路线](docs/design/self-hosting.md)逐步用 LiteLang 重写编译器，用实际开发中遇到的问题决定优先加入哪些语言特性。
 
-## 运行 v0.3.0
+## 运行 v0.4.0
 
-[v0.3.0](docs/design/v0.3.0/README.md) 在 Windows x64 上用 Rust 种子编译器生成了独立的原生解析器。它直接导入 [scanner](selfhost/scanner.lite)，用 LiteLang [解析](selfhost/parse.lite)、[建树](selfhost/ast.lite)和[编码](selfhost/encode.lite)。编译器的默认前端仍在 Rust 中。
+[v0.4.0](docs/design/v0.4.0/README.md) 提供 Windows x64 原生编译器、可独立运行的词法器、解析器和名称解析器。三个程序都用 LiteLang 编写，按[同一份清单](selfhost/lite.toml)分别构建。Rust 种子继续负责类型、权限、调用图和 LLVM 原生生成。
 
-在 Windows x64 PowerShell 7 中准备 Rust MSVC 工具链、MSVC Build Tools、Windows SDK 和 x64 CPython 3.11。以下命令把原文件直接送进标准输入，避免 PowerShell 文本管道改变字节。
+在 PowerShell 7 中准备 Rust MSVC 工具链、x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。第一条命令将固定版本的 LLVM 安装在 `target/llvm`。已解压工具包时，可直接按包内 README 操作。
 
 ```powershell
 .\tools\setup-llvm.ps1
 cargo build --locked --release --bins
 $lite = ".\target\release\lite.exe"
-& $lite api selfhost/ast.lite --json
-& $lite check selfhost/parser.lite --no-gc --json
-& $lite build selfhost/parser.lite --no-gc
-cmd.exe /d /c "selfhost\parser.exe < selfhost\parser.lite > target\parser.jsonl"
-$LASTEXITCODE
+& $lite check --project selfhost/lite.toml --all-targets --no-gc --json
+foreach ($name in "lexer","parser","resolver") {
+    & $lite build --project selfhost/lite.toml --target $name --no-gc
+    if ($LASTEXITCODE) { throw "build failed" }
+}
+.\selfhost\.lite\resolver\resolver.exe --project selfhost/lite.toml --all-targets --count-only
+```
+
+去掉 `--count-only` 会输出[名称绑定事件](docs/design/v0.4.0/events.md)。程序读取实际清单和可达的目录成员，从嵌入的同版标准库原文加载所需模块。它会标出等待类型检查的成员，完整语义检查使用 `lite check`。无 GC 程序仍会为列表、字典和字符串分配内存。
+
+### 找到一个声明和所有调用
+
+```powershell
+& $lite definition --project selfhost/lite.toml --target lexer --file src/cmd/lexer/main.lite --offset 4479 --json
+& $lite references --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --json
+& $lite context --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --intent change-signature --max-bytes 16384 --json
+& $lite impact --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --json
+& $lite rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
+```
+
+第一条从词法器的调用找到[扫描器声明](selfhost/src/syntax/scanner/scan.lite)。按项目查询能看到三个调用点，分别负责词法错误映射、语法错误区间和损坏插值的关联位置。仅选 lexer 会遗漏后两处。以上命令可只用 `lite.exe` 离线运行。更多用法见[九个语义命令](docs/design/v0.4.0/queries.md)。
+
+改名默认预览。先复核 `coverage`、完整编辑列表和仓库外的公开调用者，再用同一组选项加上 `--apply --plan-id <预览标识>`。改公开函数还需 `--allow-public`。依赖、目录成员或清单改变后必须重新查询。将新名换成已占用的 `Offset` 会报错并保留原文件。项目 `fix --apply` 写入前也会复查全部目标。见[写入保护与边界](docs/design/v0.4.0/context.md)。
+
+### 处理原始字节
+
+```powershell
+cmd.exe /d /c "selfhost\.lite\lexer\lexer.exe < selfhost\src\syntax\scanner\scan.lite > target\scanner.jsonl"
+Get-Content target\scanner.jsonl -Tail 1
+cmd.exe /d /c "selfhost\.lite\parser\parser.exe < selfhost\src\cmd\parser\main.lite > target\parser.jsonl"
 Get-Content target\parser.jsonl -Tail 1
 ```
 
-成功时退出 0，最后一行是 `Summary`。传入 `int Main(){return 1 + ;}` 时退出 1，树中保留左操作数和右边的空缺。不可读、超出 64 MiB 或刷新失败时退出 2。程序独立运行，不需要编译器或 LLVM。比较契约见[解析协议](docs/design/v0.3.0/protocol.md)。
+用文件重定向保留原始字节。词法器成功时以 v1 `Eof` 结束，解析器以 v2 `Summary` 结束。标准输入最多 64 MiB，名称解析器对每个源码文件采用相同上限。源码错误退出 1，命令、读取、容量或刷新失败退出 2。使用期间无需安装编译器、Python 或 LLVM。
 
-### 迁移与修复
+### 从旧版迁移
 
-`lite fix main.lite --json` 只预览。检查计划后，`lite fix main.lite --apply --no-gc` 才能改动项目中的用户源码。应用时重新读取并验证整张导入图，修复前后都保持相同的 GC 约束。工具可插入唯一确定的分号，不能替你决定缺失的除数、是否复制、如何移交或公开哪个字段。
-
-从上版迁移时，原来先传播再取成员的 `Read()?.Size` 应写成 `(Read()?).Size`。`?.` 现在专指可选访问。跨模块的字段、方法和顺序构造分别需要公开。详见[迁移清单](docs/design/v0.3.0/migration.md)、[列表与借用成本](docs/design/v0.3.0/collections.md)和[实际验收](docs/experiments/v0.3.0-windows-x64.md)。
-
-常规回归运行 `cargo test --locked`。完整验证运行 `.\tools\verify.ps1 -Release`，需 rustfmt、Clippy、rust-docs 及本地 Git 历史中的 `df1bae6`。工具在独立目录创建临时硬链接来验证越界保护，需允许测试进程创建这些夹具。发布包、独立的六个样例及分项报告生成在 `dist/`。
-
-## 继续使用独立词法器
-
-[v0.2.0](docs/design/v0.2.0/README.md) 的 Rust 种子编译器可以把 [lexer.lite](selfhost/lexer.lite) 和 [scanner.lite](selfhost/scanner.lite) 编译成一个独立的 Windows x64 词法器。扫描、转义、插值和 JSON Lines 编码都用 LiteLang 编写。编译器本身仍使用 Rust 前端。
-
-在 PowerShell 7 中使用 Rust MSVC 工具链、x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。检查和查询不启动 Python 或 LLVM。构建使用项目内固定版本的 LLVM 和内嵌 C 运行库。
+文件模式继续使用 `lite check main.lite`，不搜索相邻清单。多文件目录模块须显式使用 `--project`。局部变量不能与可见的参数或局部变量同名。`lite fix main.lite --json` 只预览，`--apply` 可应用已验证的分号等修复，无法替你选择新的绑定。参见[迁移清单](docs/design/v0.4.0/migration.md)、[接口与借用泛型](docs/design/v0.4.0/language.md)和[有序集合](docs/design/v0.4.0/collections.md)。
 
 ```powershell
-.\tools\setup-llvm.ps1
-cargo build --locked --release --bins
-$lite = ".\target\release\lite.exe"
-& $lite api std.io --json
-& $lite api selfhost/scanner.lite --json
-& $lite check selfhost/lexer.lite --no-gc --json
-& $lite build selfhost/lexer.lite --no-gc
-cmd.exe /d /c "selfhost\lexer.exe < selfhost\scanner.lite > target\scanner.jsonl"
+& $lite build tests/v04_language/lookup.lite --no-gc
+.\tests\v04_language\lookup.exe
 $LASTEXITCODE
-Get-Content target\scanner.jsonl -Tail 1
 ```
 
-最后一行应为唯一的 `Eof`，两个偏移都等于原文件字节长度。使用二进制管道或文件重定向，文本管道可能改变换行和编码。输入上限为 64 MiB。源码错误以一条 `Error` 结束，退出 1。输入超限、读写或刷新故障走 stderr，退出 2。运行生成的程序无需安装编译器和 LLVM。
-
-导入同目录模块使用 `import scanner;`，标准库使用 `import std.io;`。公开函数的签名和错误类型可用 `api` 查询。把 `scanner.Next(source, mut cursor)?(RunError.Lexical)` 改成没有传播后缀的调用，会改变匹配对象并产生诊断。显式映射在失败时包装一次，保留原始区间。
-
-执行 `cargo test --locked` 可运行常规测试。`.\tools\verify.ps1 -Release` 会运行所有原生测试、C 故障注入、独立语料对照和 AI 修复回放，用干净源码构建并解压验证两个新包。输出位于 `dist/`。详见[验收记录](docs/experiments/v0.2.0-windows-x64.md)。
+[字典示例](tests/v04_language/lookup.lite) 把两个不同作用域的同名键分别映射到 20 和 22。重复插入保留首值，程序退出 42。构建器移交后再使用会被拒绝，改用独立快照会复制表项。
 
 ## v0.1.0 兼容示例
 
@@ -94,7 +98,7 @@ cargo test --locked --test native -- --ignored
 .\tools\verify.ps1 -Release
 ```
 
-第一条命令可在没有 LLVM 的环境运行。第二条显式运行首版 Windows 原生测试。最后一条验证当前版本。需要 Rust 的 rustfmt、Clippy 和 rust-docs 组件。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
+第一条命令可在没有 LLVM 的环境运行。第二条显式运行首版 Windows 原生测试。最后一条验证当前版本。需要 Rust 的 rustfmt、Clippy 和 rust-docs 组件、本地 Git 历史中的 `df1bae6` 及创建临时硬链接与目录连接的权限。验证包含故障注入、三组独立协议、修改重放、离线构建和两个包的解压复测。工具包、七个独立原生样例及分项报告在 `dist/`，见[本版实测](docs/experiments/v0.4.0-windows-x64.md)。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
 
 ## 从哪里开始
 
@@ -103,7 +107,7 @@ cargo test --locked --test native -- --ignored
 - [AI 协作指南](AGENTS.md) 说明如何在本仓库查找依据、修改和验证。
 - [内存管理讨论](docs/design/memory.md) 从一个缓冲区被重复使用的例子开始。
 
-v0.2.0 支持同目录模块，仍限定单线程 Windows x64。通用集合、跨函数传递共享句柄和其他目标平台尚未支持。
+本版限定单线程 Windows x64。跨函数传递共享句柄、动态分派、跨项目重命名和无 Rust 重建仍在范围外。
 
 ## 项目历史
 

@@ -8,11 +8,14 @@ struct Decl {
     public: bool,
 }
 
-type Declarations = BTreeMap<String, Decl>;
+#[derive(Default)]
+struct Module {
+    declarations: BTreeMap<String, Decl>,
+    damaged: bool,
+}
 
-fn key(sources: &Sources, file: FileId, name: &str) -> String {
-    let module = &sources.files[file].module;
-    if file == 0 && standard(module).is_none() {
+fn key(root: &str, module: &str, name: &str) -> String {
+    if module == root && standard(module).is_none() {
         name.into()
     } else {
         format!("{}${name}", module.replace('.', "$"))
@@ -40,64 +43,148 @@ fn builtin(s: &str) -> bool {
             | "List"
             | "ListBuilder"
             | "ListView"
+            | "Dictionary"
+            | "DictionaryBuilder"
+            | "Set"
+            | "SetBuilder"
+            | "KeyValuePair"
+            | "InsertResult"
+            | "Equatable"
+            | "Key"
             | "print"
     )
 }
 
-pub(super) fn merge(sources: &Sources, units: Vec<Unit>, errors: &mut Vec<Diagnostic>) -> Program {
-    let mut table = vec![Declarations::new(); units.len()];
-    for (file, unit) in units.iter().enumerate() {
-        let mut declare = |name: &Name, public| {
-            let qualified = || display_name(&key(sources, file, &name.text));
+fn declarations<'a>(
+    sources: &'a Sources,
+    units: &[(FileId, Unit)],
+    root: &str,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeMap<&'a str, Module> {
+    let mut table = BTreeMap::<&str, Module>::new();
+    // File IDs already follow the snapshot's stable module and path order.
+    // Declaration kinds are stored separately, so restore source order here.
+    for (file, unit) in units {
+        let module = sources.files[*file].module.as_str();
+        let tree = &unit.tree;
+        let symbols = table.entry(module).or_default();
+        symbols.damaged |= !tree.error_decls.is_empty();
+        let scope = &mut symbols.declarations;
+        let mut headers = tree
+            .types
+            .iter()
+            .map(|t| (&t.name, t.public))
+            .chain(tree.enums.iter().map(|e| (&e.name, e.public)))
+            .chain(tree.interfaces.iter().map(|i| (&i.name, i.public)))
+            .chain(tree.functions.iter().map(|f| (&f.name, f.public)))
+            .collect::<Vec<_>>();
+        headers.sort_by_key(|(name, _)| name.span);
+        for (name, public) in headers {
+            let qualified = || display_name(&key(root, module, &name.text));
             if builtin(&name.text) {
                 errors.push(Diagnostic::new(
                     "E0101",
                     name.span,
                     format!("不能重定义内置名称 {}，请重命名", qualified()),
                 ));
-            } else if let Some(&(_, site)) = unit.imports.get(&name.text) {
-                errors.push(shadow(name, site));
-            } else if let Some(earlier) = table[file].insert(
-                name.text.clone(),
-                Decl {
-                    site: name.span,
-                    public,
-                },
-            ) {
+            } else if let Some(earlier) = scope.get(&name.text) {
                 errors.push(
                     Diagnostic::new("E0101", name.span, format!("重复声明 {}", qualified()))
                         .related(earlier.site, "previous_declaration"),
                 );
+            } else {
+                scope.insert(
+                    name.text.clone(),
+                    Decl {
+                        site: name.span,
+                        public,
+                    },
+                );
             }
-        };
-        for t in &unit.tree.types {
-            declare(&t.name, t.public);
-        }
-        for e in &unit.tree.enums {
-            declare(&e.name, e.public);
-        }
-        for f in &unit.tree.functions {
-            declare(&f.name, f.public);
         }
     }
+    for d in errors
+        .iter()
+        .filter(|d| d.code.starts_with("E00") || d.recovery.is_some())
+    {
+        if let Some(source) = sources.files.get(d.primary.file)
+            && let Some(module) = table.get_mut(source.module.as_str())
+        {
+            module.damaged = true;
+        }
+    }
+    table
+}
+
+pub(super) fn merge(
+    sources: &Sources,
+    units: Vec<(FileId, Unit)>,
+    root: &str,
+    errors: &mut Vec<Diagnostic>,
+) -> Program {
+    let table = declarations(sources, &units, root, errors);
     let mut result = Program::default();
-    for (file, Unit { mut tree, imports }) in units.into_iter().enumerate() {
+    result.modules.extend(
+        sources
+            .files
+            .iter()
+            .enumerate()
+            .map(|(id, f)| (id, f.module.clone())),
+    );
+    for (file, unit) in units {
+        let Unit {
+            mut tree,
+            mut imports,
+            embedded,
+        } = unit;
+        let source = &sources.files[file];
+        let module = source.module.as_str();
+        imports.retain(|alias, (_, site)| {
+            if builtin(alias) {
+                errors.push(Diagnostic::new(
+                    "E0602",
+                    *site,
+                    format!("导入限定名不能使用内置名称 {alias}"),
+                ));
+                false
+            } else if let Some(decl) = table[module].declarations.get(alias) {
+                errors.push(
+                    Diagnostic::new("E0602", *site, format!("导入限定名 {alias} 与模块声明冲突"))
+                        .related(decl.site, "previous_declaration"),
+                );
+                false
+            } else {
+                true
+            }
+        });
         let mut resolver = Resolver {
-            sources,
+            root,
+            module,
+            text: &source.text,
+            embedded,
             table: &table,
-            file,
-            imports,
+            imports: &imports,
             locals: vec![],
             type_params: BTreeMap::new(),
             errors,
         };
-        if file == 0 {
-            result.imports = tree.imports;
+        if module == root {
+            result.imports.extend(tree.imports);
         }
+        result.aliases.extend(tree.aliases);
         result.error_decls.extend(tree.error_decls);
+        for i in &mut tree.interfaces {
+            resolver.top(&mut i.name);
+            resolver.parameters(&[]);
+            for m in &mut i.methods {
+                resolver.function(m, true, i.public);
+            }
+        }
         for t in &mut tree.types {
             resolver.parameters(&t.type_params);
             resolver.top(&mut t.name);
+            resolver.bounds(&mut t.implements, t.public);
+            resolver.constraints(&mut t.constraints, t.public);
             if let Some(site) = t.constructor {
                 if !t.public {
                     resolver.errors.push(
@@ -138,6 +225,7 @@ pub(super) fn merge(sources: &Sources, units: Vec<Unit>, errors: &mut Vec<Diagno
         for e in &mut tree.enums {
             resolver.parameters(&e.type_params);
             resolver.top(&mut e.name);
+            resolver.constraints(&mut e.constraints, e.public);
             for v in &mut e.variants {
                 if let Some(payload) = &mut v.payload {
                     resolver.ty(payload, e.public);
@@ -146,7 +234,7 @@ pub(super) fn merge(sources: &Sources, units: Vec<Unit>, errors: &mut Vec<Diagno
         }
         for f in &mut tree.functions {
             resolver.parameters(&f.type_params);
-            if file != 0 && f.name.text == "Main" {
+            if module != root && f.name.text == "Main" {
                 resolver.errors.push(Diagnostic::new(
                     "E0602",
                     f.name.span,
@@ -157,6 +245,7 @@ pub(super) fn merge(sources: &Sources, units: Vec<Unit>, errors: &mut Vec<Diagno
         }
         result.types.extend(tree.types);
         result.enums.extend(tree.enums);
+        result.interfaces.extend(tree.interfaces);
         result.functions.extend(tree.functions);
     }
     result
@@ -172,10 +261,12 @@ fn shadow(name: &Name, import: Span) -> Diagnostic {
 }
 
 struct Resolver<'a> {
-    sources: &'a Sources,
-    table: &'a [Declarations],
-    file: FileId,
-    imports: BTreeMap<String, (FileId, Span)>,
+    root: &'a str,
+    module: &'a str,
+    text: &'a str,
+    embedded: bool,
+    table: &'a BTreeMap<&'a str, Module>,
+    imports: &'a Imports,
     locals: Vec<String>,
     type_params: BTreeMap<String, Span>,
     errors: &'a mut Vec<Diagnostic>,
@@ -213,7 +304,7 @@ impl Resolver<'_> {
     }
 
     fn top(&self, name: &mut Name) {
-        name.text = key(self.sources, self.file, &name.text);
+        name.text = key(self.root, self.module, &name.text);
     }
 
     fn missing_import(&mut self, qualifier: &str, at: Span) {
@@ -224,56 +315,99 @@ impl Resolver<'_> {
         ));
     }
 
-    fn lookup(&mut self, file: FileId, name: &str, at: Span, exported: bool) -> String {
-        if let Some(d) = self.table[file].get(name) {
-            if !d.public && (file != self.file || exported) {
-                let message = if file == self.file {
+    fn lookup(&mut self, module: &str, name: &str, at: Span, exported: bool) -> String {
+        let resolved = key(self.root, module, name);
+        // Missing modules already have a diagnostic on the import. A broken
+        // declaration in an existing module can also hide a valid export.
+        let Some(scope) = self.table.get(module) else {
+            return resolved;
+        };
+        if let Some(d) = scope.declarations.get(name) {
+            if !d.public && (module != self.module || exported) {
+                let message = if module == self.module {
                     format!("公开签名不能暴露私有类型 {name}")
                 } else {
-                    format!("{} 中的 {name} 未公开", self.sources.files[file].module)
+                    format!("{module} 中的 {name} 未公开")
                 };
                 self.errors.push(
                     Diagnostic::new("E0604", at, message).related(d.site, "private_declaration"),
                 );
             }
-        } else if file != self.file {
+        } else if module != self.module && !scope.damaged {
             self.errors.push(Diagnostic::new(
                 "E0604",
                 at,
-                format!("{} 没有声明 {name}", self.sources.files[file].module),
+                format!("{module} 没有声明 {name}"),
             ));
         }
-        key(self.sources, file, name)
+        resolved
     }
 
     fn path(&mut self, raw: &str, at: Span, exported: bool) -> String {
         if let Some((alias, name)) = raw.split_once('.') {
-            let Some(&(file, _)) = self.imports.get(alias) else {
-                self.missing_import(alias, at);
+            let Some((module, _)) = self.imports.get(alias) else {
+                self.missing_import(
+                    alias,
+                    Span {
+                        end: at.start + alias.len(),
+                        ..at
+                    },
+                );
                 return raw.into();
             };
             if name.contains('.') {
                 self.errors
                     .push(Diagnostic::new("E0601", at, "不能通过导入模块转引其他模块"));
+                return raw.into();
             }
-            self.lookup(file, name, at, exported)
+            self.lookup(
+                module,
+                name,
+                Span {
+                    start: at.end.saturating_sub(name.len()),
+                    ..at
+                },
+                exported,
+            )
         } else if builtin(raw) {
             raw.into()
         } else {
-            self.lookup(self.file, raw, at, exported)
+            self.lookup(self.module, raw, at, exported)
+        }
+    }
+
+    fn bounds(&mut self, bounds: &mut [Name], exported: bool) {
+        for bound in bounds {
+            if let Some(&site) = self.type_params.get(&bound.text) {
+                self.errors.push(
+                    Diagnostic::new("E1502", bound.span, "类型参数不能作为接口约束")
+                        .related(site, "type_parameter"),
+                );
+            } else {
+                bound.text = self.path(&bound.text, bound.span, exported);
+            }
+        }
+    }
+
+    fn constraints(&mut self, constraints: &mut [Constraint], exported: bool) {
+        for clause in constraints {
+            self.bounds(&mut clause.bounds, exported);
         }
     }
 
     fn ty(&mut self, r: &mut TypeRef, exported: bool) {
-        self.resolve_type(&mut r.ty, r.span, exported);
+        let mut sites = TypeSites::new(self.text, r.span);
+        self.resolve_type(&mut r.ty, &mut sites, exported);
     }
 
-    fn resolve_type(&mut self, ty: &mut Ty, span: Span, exported: bool) {
+    fn resolve_type(&mut self, ty: &mut Ty, sites: &mut TypeSites<'_>, exported: bool) {
         match ty {
             Ty::Named(name) if self.type_params.contains_key(name) => {
+                sites.path(name);
                 *ty = Ty::Param(std::mem::take(name));
             }
             Ty::Named(name) | Ty::Shared(SharedTarget { name, .. }, _) | Ty::Generic(name, _) => {
+                let span = sites.path(name);
                 if let Some(&site) = self.type_params.get(name) {
                     self.errors.push(
                         Diagnostic::new(
@@ -289,12 +423,12 @@ impl Resolver<'_> {
                 *name = self.path(name, span, exported);
                 if let Ty::Generic(_, args) | Ty::Shared(SharedTarget { args, .. }, _) = ty {
                     for arg in args {
-                        self.resolve_type(arg, span, exported);
+                        self.resolve_type(arg, sites, exported);
                     }
                 }
             }
             Ty::Option(inner) | Ty::List(inner) | Ty::ListBuilder(inner) | Ty::ListView(inner) => {
-                self.resolve_type(inner, span, exported);
+                self.resolve_type(inner, sites, exported);
             }
             _ => {}
         }
@@ -308,7 +442,8 @@ impl Resolver<'_> {
 
     fn variant(&mut self, name: &mut Name) {
         if let Some((ty, case)) = name.text.rsplit_once('.') {
-            let key = self.path(ty, name.span, false);
+            let site = TypeSites::new(self.text, name.span).path(ty);
+            let key = self.path(ty, site, false);
             name.text = format!("{key}.{case}");
         }
     }
@@ -324,6 +459,7 @@ impl Resolver<'_> {
         if !method {
             self.top(&mut f.name);
         }
+        self.constraints(&mut f.constraints, exported);
         self.locals.clear();
         if method {
             self.locals.push("this".into());
@@ -336,16 +472,16 @@ impl Resolver<'_> {
             self.ty(&mut p.ty, exported);
             self.local(&p.name);
         }
-        if f.external {
-            let source = &self.sources.files[self.file];
-            if method || Some(source.text.as_str()) != standard(&source.path) || !binding_matches(f)
-            {
-                self.errors.push(Diagnostic::new(
-                    "E0604",
-                    f.name.span,
-                    "只有受信任标准模块中经验证的私有函数可省略函数体",
-                ));
-            }
+        if f.external
+            && (method
+                || !self.embedded
+                || !(binding_matches(f) || crate::platform::binding(f).is_some()))
+        {
+            self.errors.push(Diagnostic::new(
+                "E0604",
+                f.name.span,
+                "只有受信任标准模块中经验证的私有函数可省略函数体",
+            ));
         }
         self.block(&mut f.body, None);
     }
@@ -428,14 +564,16 @@ impl Resolver<'_> {
             }
             Member(base, member) => {
                 if let Name(alias) = &base.kind {
-                    if let Some(&(file, _)) = self.imports.get(&alias.text) {
-                        member.text = self.lookup(file, &member.text, member.span, false);
+                    if let Some((module, _)) = self.imports.get(&alias.text) {
+                        member.text = self.lookup(module, &member.text, member.span, false);
                         e.kind = Name(member.clone());
                         return;
                     }
                     if !self.locals.contains(&alias.text)
                         && !builtin(&alias.text)
-                        && !self.table[self.file].contains_key(&alias.text)
+                        && !self.table[self.module]
+                            .declarations
+                            .contains_key(&alias.text)
                     {
                         self.missing_import(&alias.text, alias.span);
                     }
@@ -465,8 +603,10 @@ impl Resolver<'_> {
                 self.expr(base);
                 self.type_args(args);
             }
-            Unary(_, arg) | Move(arg) | FromEnd(arg) | OptionalMember(arg, _) => self.expr(arg),
-            Binary(_, left, right) | Index(left, right) => {
+            Unary(_, arg) | Move(arg) | FromEnd(arg) | OptionalMember(arg, _) | Spread(arg) => {
+                self.expr(arg)
+            }
+            Binary(_, left, right) | Index(left, right) | Pair(left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
@@ -474,6 +614,12 @@ impl Resolver<'_> {
                 self.expr(base);
                 for bound in start.iter_mut().chain(end) {
                     self.expr(bound);
+                }
+            }
+            Collection(_, types, parts) => {
+                self.type_args(types);
+                for part in parts {
+                    self.expr(part);
                 }
             }
             Interpolate(parts) | List(parts) => {
@@ -512,7 +658,55 @@ impl Resolver<'_> {
     }
 }
 
+/// Only the outer TypeRef retains a span. Consume the paths still present in
+/// its Ty in source order, skipping sugar and trivia with the original lexer.
+/// The same cursor handles the type before a generic enum pattern's case.
+struct TypeSites<'a> {
+    lexer: parser::lexer::Lexer<'a>,
+    span: Span,
+}
+
+impl<'a> TypeSites<'a> {
+    fn new(text: &'a str, span: Span) -> Self {
+        let raw = text.get(span.start..span.end).unwrap_or_default();
+        Self {
+            lexer: parser::lexer::Lexer::new(raw, span.file),
+            span,
+        }
+    }
+
+    fn path(&mut self, name: &str) -> Span {
+        let mut site = self.span;
+        for (i, segment) in name.split('.').enumerate() {
+            loop {
+                let Ok(token) = self.lexer.next_token() else {
+                    return self.span;
+                };
+                if token.kind == parser::lexer::TokenKind::Eof {
+                    return self.span;
+                }
+                if token.text == segment {
+                    if i == 0 {
+                        site.start = self.span.start + token.span.start;
+                    }
+                    site.end = self.span.start + token.span.end;
+                    break;
+                }
+            }
+        }
+        site
+    }
+}
+
 fn binding_matches(f: &Function) -> bool {
+    if !f.type_params.is_empty()
+        || !f.borrowed.is_empty()
+        || !f.constraints.is_empty()
+        || !f.error_params.is_empty()
+        || !f.body.is_empty()
+    {
+        return false;
+    }
     if f.name.text == "std$identity$RawNext" {
         return !f.public
             && !f.mutable

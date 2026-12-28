@@ -24,6 +24,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests" / "corpus"
+FROZEN = ROOT / "tests/fixtures/v03/selfhost"
+PROJECT = ROOT / "selfhost/src"
 LIMIT = 64 * 1024 * 1024
 BOM = b"\xef\xbb\xbf"
 SOURCES = (
@@ -398,13 +400,30 @@ def check_lexers(results, args):
             results.append(dict(name="df1bae6", failures=[f"{exc} (check --baseline-root)"]))
     for name in SOURCES:
         try:
-            data = (ROOT / name).read_bytes()
+            path = FROZEN / Path(name).name if name.startswith("selfhost/") else ROOT / name
+            data = path.read_bytes()
         except OSError as exc:
             results.append(dict(name=name, failures=[str(exc)]))
             continue
-        compare(results, args, name, data, None)
+        label = name if args.v03 else path.relative_to(ROOT).as_posix()
+        compare(results, args, label, data, None)
         if name in baseline and baseline[name] != data:
             compare(results, args, "v0.2.0/" + name, baseline[name], None)
+    if not args.v03:
+        # All new keywords and predefined names remain Word events in lexer v1.
+        words = ("interface key where borrow as Key Equatable KeyValuePair InsertResult "
+                 "Dictionary DictionaryBuilder Set SetBuilder")
+        compare(results, args, "v04/words", *sequence((("Word", w) for w in words.split()), " "))
+        compare(results, args, "v04/initializer", *sequence([
+            ("Word", "Dictionary"), ("Symbol", "{"), ("Word", "key"), ("Symbol", ":"),
+            ("Digits", "1"), ("Symbol", ","), ("Symbol", ".."), ("Word", "xs"),
+            ("Symbol", "["), ("Symbol", ".."), ("Symbol", "]"), ("Symbol", "}"),
+        ]))
+        for folder in (PROJECT, ROOT / "std"):
+            for path in sorted(folder.rglob("*.lite")):
+                name = path.relative_to(ROOT).as_posix()
+                if path.is_file() and name not in SOURCES:
+                    compare(results, args, name, path.read_bytes(), None)
     data = BOM + b" " * (LIMIT - 4) + b"x"
     expected = [event("Word", LIMIT - 1, LIMIT), event("Eof", LIMIT, LIMIT)]
     compare(results, args, "at-limit", data, expected, files=True)
@@ -450,8 +469,8 @@ def io_case(results, name, exe, data, expected, *, out=b"", err=b"", files=False
         case["failures"].append(f"stderr mismatch, expected {err!r}, got {actual_err[:100]!r}")
 
 
-def check_cursor(results, lite, folder):
-    (folder / "scanner.lite").write_bytes((ROOT / "selfhost/scanner.lite").read_bytes())
+def check_cursor(results, lite, folder, scanner):
+    (folder / "scanner.lite").write_bytes(scanner.read_bytes())
     source = r'''import scanner;
 
 int Trial() throws scanner.Diagnostic {
@@ -552,6 +571,7 @@ def check_io(results, args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stress", action="store_true", help="include mixed inputs and df1bae6 sources")
+    parser.add_argument("--v03", action="store_true", help="replay the v0.3 corpus and frozen scanner only")
     parser.add_argument("--baseline-root", type=Path,
                         help="df1bae6 source directory for --stress without local Git history")
     for option in ("--lite", "--reference", "--lexer", "--out"):
@@ -568,7 +588,8 @@ def main():
         check_lexers(results, args)
         with tempfile.TemporaryDirectory(dir=args.out.parent, prefix="lite-conformance-") as temp:
             check_io(results, args, Path(temp))
-            check_cursor(results, args.lite, Path(temp))
+            scanner = FROZEN / "scanner.lite" if args.v03 else PROJECT / "syntax/scanner/scan.lite"
+            check_cursor(results, args.lite, Path(temp), scanner)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         results.append(dict(name="harness", failures=[str(exc)]))
 

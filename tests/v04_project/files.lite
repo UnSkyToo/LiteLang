@@ -1,0 +1,151 @@
+import std.env;
+import std.fs;
+import std.io;
+import std.path;
+
+string ErrorName(fs.FsError e) {
+    return match (e) {
+        fs.FsError.NotFound(code) => $"missing {code}",
+        fs.FsError.Denied(code) => $"denied {code}",
+        fs.FsError.WrongKind(code) => $"kind {code}",
+        fs.FsError.InvalidUtf8(at) => $"invalid {at.Start} {at.End} {at.InputLength}",
+        fs.FsError.TooLarge(limit) => $"large {limit}",
+        fs.FsError.InvalidLimit(limit) => $"limit {limit}",
+        fs.FsError.System(code) => $"system {code}",
+        fs.FsError.InvalidName => "name"
+    };
+}
+
+string Kind(fs.EntryKind tag) {
+    return match (tag) {
+        fs.EntryKind.File => "file",
+        fs.EntryKind.Directory => "dir",
+        fs.EntryKind.ReparsePoint => "link",
+        fs.EntryKind.Other => "other"
+    };
+}
+
+string PathFailure(path.PathError e) {
+    return match (e) {
+        path.PathError.InvalidPath => "path",
+        path.PathError.InvalidSegment => "segment",
+        path.PathError.InvalidBase => "base"
+    };
+}
+
+int Paths(path.Path cwd, string mode, string value) throws path.PathError {
+    if (mode == "join") {
+        let file = path.Join(cwd, value)?;
+        print(path.FileName(file));
+        if (let parent = path.Parent(file)) {
+            if (path.ToString(parent) == path.ToString(cwd)) { return 0; }
+        }
+        return 3;
+    }
+    if (mode == "nul") {
+        let file = path.Join(cwd, "bad\0name")?;
+        return 4;
+    }
+    if (mode == "base") {
+        let file = path.Resolve(path.Parse("relative")?, path.Parse(value)?)?;
+        return 5;
+    }
+    let input = path.Parse(value)?;
+    let resolved = path.Resolve(cwd, input)?;
+    print(path.ToString(resolved));
+    if (mode == "root") {
+        if (let parent = path.Parent(resolved)) { return 6; }
+        if (path.FileName(resolved) != "") { return 7; }
+    }
+    return 0;
+}
+
+int Read(string mode, path.Path file, int limit) throws fs.FsError {
+    if (mode == "identity") {
+        if (fs.IsReparsePoint(file)?) { print("link"); }
+        else { print(fs.FileIdentity(file)?); }
+        return 0;
+    }
+    if (mode == "dir") {
+        let entries = fs.ReadDir(file)?;
+        foreach (let entry in entries) {
+            let kind = Kind(entry.Kind);
+            print($"{kind} {entry.Name}");
+        }
+    } else {
+        if (mode == "bytes") {
+            let data = fs.ReadBytes(file, limit)?;
+            print($"count {data.Count}");
+            foreach (let b in data) {
+                let number = 0 + b;
+                print($"{number}");
+            }
+        } else {
+            let text = fs.ReadUtf8(file, limit)?;
+            print(text);
+        }
+    }
+    return 0;
+}
+
+int Probe(path.Path file, int times) throws fs.FsError {
+    if (let parent = path.Parent(file)) {
+        var i = 0;
+        while (i < times) {
+            let entries = fs.ReadDir(parent)?;
+            let text = fs.ReadUtf8(file, 8)?;
+            let data = fs.ReadBytes(file, 8)?;
+            match (fs.ReadUtf8(file, 1)) {
+                Ok(_) => { return 8; }
+                Err(e) => { if (ErrorName(e) != "large 1") { return 9; } }
+            }
+            match (fs.ReadDir(file)) {
+                Ok(_) => { return 10; }
+                Err(_) => {}
+            }
+            if (entries.Count == 0 || text != "abc" || data.Count != 3) { return 11; }
+            i += 1;
+        }
+        print("ready");
+        match (io.FlushStdout()) { Ok => {} Err(_) => { return 12; } }
+        return match (io.ReadStdinUtf8()) { Ok(_) => 0, Err(_) => 13 };
+    }
+    return 14;
+}
+
+int Inspect(path.Path cwd, List<string> args) throws path.PathError {
+    let mode = args[0];
+    if (mode != "dir" && mode != "bytes" && mode != "utf8" && mode != "probe" && mode != "identity") {
+        return Paths(cwd, mode, args[1])?;
+    }
+    let input = path.Parse(args[1])?;
+    let file = path.Resolve(cwd, input)?;
+    var limit = 8;
+    if (args[2] == "zero") { limit = 0; }
+    if (args[2] == "negative") { limit = -7; }
+    if (args[2] == "large") { limit = 1048576; }
+    if (args[2] == "repeat") { limit = 128; }
+    if (mode == "probe") {
+        return match (Probe(file, limit)) {
+            Ok(status) => status,
+            Err(failure) => { print(ErrorName(failure)); yield 1; }
+        };
+    }
+    return match (Read(mode, file, limit)) {
+        Ok(status) => status,
+        Err(failure) => { print(ErrorName(failure)); yield 1; }
+    };
+}
+
+int Main(List<string> args) {
+    return match (env.CurrentDirectory()) {
+        Ok(cwd) => match (Inspect(cwd, args)) {
+            Ok(status) => status,
+            Err(error) => { print(PathFailure(error)); yield 2; }
+        },
+        Err(error) => match (error) {
+            env.EnvError.System(_) => 15,
+            env.EnvError.InvalidName => 16
+        }
+    };
+}

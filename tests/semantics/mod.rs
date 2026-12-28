@@ -18,8 +18,7 @@ fn rejected(source: &str) -> Value {
 
 #[test]
 fn declarations_scopes_control_flow_and_types() {
-    accepted(
-        r#"
+    let shadow = r#"
         int F(bool b) { if (b) { return 1; } else { return 2; } }
         int Main() {
             var n = 0;
@@ -27,8 +26,14 @@ fn declarations_scopes_control_flow_and_types() {
             if (n >= 3) { let n = 1; return n; }
             return 0;
         }
-    "#,
-    );
+    "#;
+    let d = rejected(shadow);
+    assert_eq!(d["code"], "E1401");
+    assert_eq!(span_text(shadow, &d["primary"]), "n");
+    assert_eq!(d["primary"]["start"], shadow.find("n = 1").unwrap());
+    assert_eq!(d["related"][0]["start"], shadow.find("n = 0").unwrap());
+    assert_eq!(span_text(shadow, &d["related"][0]), "n");
+    accepted(&shadow.replace("let n = 1; return n;", "let result = 1; return result;"));
     for source in [
         "void Main() {}",
         "int main() { return 0; }",
@@ -174,7 +179,7 @@ fn call_modes_exclusive_loans_and_reborrowing() {
         }}
         mutable type Box {{ mut P Value; mut P Other; }}
         void Pair(mut P a, mut P b) {{ a.X += b.X; }}
-        void Set(mut P a, P b) {{ a.Copy(b); }}
+        void Put(mut P a, P b) {{ a.Copy(b); }}
         void ReadThenWrite(P a, mut P b) {{ b.X = a.X; }}
         void Inspect(Box a, mut P b) {{ b.X = a.Value.X; }}
         void Forward(mut P a, mut P b) {{ Pair(mut a, mut b); }}
@@ -186,13 +191,13 @@ fn call_modes_exclusive_loans_and_reborrowing() {
     "#
         )
     };
-    accepted(&program("Forward(mut p, mut q); Set(mut q, p); p.Copy(q);"));
+    accepted(&program("Forward(mut p, mut q); Put(mut q, p); p.Copy(q);"));
     // v0.2 rejected field arguments with E0206 even for disjoint paths.
-    accepted(&program("Set(mut box.Value, p);"));
+    accepted(&program("Put(mut box.Value, p);"));
     accepted(&program("ReadThenWrite(box.Value, mut box.Other);"));
     accepted(&program("Pair(mut box.Value, mut box.Other);"));
-    rejected(&program("Set(mut box.Value, p);").replace("mut P Value;", "P Value;"));
-    rejected(&program("Set(mut box.Value, p);").replace("var box", "let box"));
+    rejected(&program("Put(mut box.Value, p);").replace("mut P Value;", "P Value;"));
+    rejected(&program("Put(mut box.Value, p);").replace("var box", "let box"));
     let conflict = |stmt: &str| {
         let source = program(stmt);
         let d = rejected(&source);
@@ -202,11 +207,11 @@ fn call_modes_exclusive_loans_and_reborrowing() {
     };
     for stmt in [
         "Pair(mut p, mut p);",
-        "Set(mut p, p);",
+        "Put(mut p, p);",
         "ReadThenWrite(p, mut p);",
         "p.Copy(p);",
         "Pair(mut box.Value, mut box.Value);",
-        "Set(mut box.Value, box.Value);",
+        "Put(mut box.Value, box.Value);",
         "ReadThenWrite(box.Value, mut box.Value);",
     ] {
         conflict(stmt);
@@ -224,7 +229,7 @@ fn call_modes_exclusive_loans_and_reborrowing() {
         assert_eq!(path["path"], name);
         assert_eq!(span_text(&source, &path["site"]), name);
     }
-    for stmt in ["Set(p, q);", "Set(mut p, mut q);", "Set(mut P(1), p);"] {
+    for stmt in ["Put(p, q);", "Put(mut p, mut q);", "Put(mut P(1), p);"] {
         rejected(&program(stmt));
     }
     rejected(&program("").replace("a.X += b.X;", "a = P(1);"));

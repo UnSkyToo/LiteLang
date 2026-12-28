@@ -1,0 +1,74 @@
+int Depth(Option<int?> nested) {
+    if (let item = nested) { return item ?? -1; }
+    return -2;
+}
+
+int Main() {
+    var table = DictionaryBuilder { 3: "c" + "3", 1: "a1", 2: "b2" };
+    var seen = SetBuilder { 3, 1, 2, 3 };
+    let original = table.ToDictionary();
+    let keys = seen.ToSet();
+    if (table.TryAdd(1, "oops") || seen.Add(1)) { return 1; }
+    if ((table.Upsert(1, "A1") ?? "") != "a1") { return 2; }
+    if ((table.Remove(3) ?? "") != "c3" || !seen.Remove(3)) { return 3; }
+    if (let old = table.Remove(3)) { return 4; }
+    if (seen.Remove(3)) { return 5; }
+    table[2] = "B2";
+    table.Add(3, "C3");
+    if (!seen.Add(3)) { return 6; }
+    if (let old = table.Upsert(4, "D4")) { return 7; }
+    if (!seen.Add(4)) { return 8; }
+    table.Reserve(128);
+    seen.Reserve(128);
+    if (table.Capacity < 128 || seen.Capacity < 128) { return 9; }
+    if (table.Count != 4 || seen.Count != 4) { return 10; }
+    foreach (let pair in table) { print($"{pair.Key} {pair.Value}"); }
+    foreach (let key in seen) { print($"{key}"); }
+    foreach (let pair in original) { print($"{pair.Key} {pair.Value}"); }
+    foreach (let key in keys) { print($"{key}"); }
+
+    let capacity = table.Capacity;
+    let slots = seen.Capacity;
+    table.Clear();
+    seen.Clear();
+    if (table.Capacity != capacity || seen.Capacity != slots) { return 11; }
+    if (table.Count != 0 || seen.Count != 0) { return 12; }
+    var i = 0;
+    while (i < 513) {
+        table.Add(i, $"item{i}");
+        if (!seen.Add(i)) { return 13; }
+        i += 1;
+    }
+    i = 1;
+    while (i < 513) {
+        if ((table.Remove(i) ?? "") != $"item{i}" || !seen.Remove(i)) { return 14; }
+        i += 2;
+    }
+    let frozen = Dictionary<int, string>.From(move table);
+    let members = Set<int>.From(move seen);
+    if (frozen.Count != 257 || members.Count != 257) { return 15; }
+    i = 0;
+    foreach (let pair in frozen) {
+        if (pair.Key != i || pair.Value != $"item{i}" || frozen.Get(i) != pair.Value) { return 16; }
+        if (!members.Contains(i) || frozen.ContainsKey(i + 1)) { return 17; }
+        i += 2;
+    }
+    if (i != 514) { return 18; }
+    i = 0;
+    foreach (let key in members) {
+        if (key != i || members.Contains(i + 1)) { return 19; }
+        i += 2;
+    }
+    if (i != 514) { return 20; }
+    var options = DictionaryBuilder<string, int?>();
+    options.Add("empty", None);
+    options.Add("zero", Some(0));
+    let missing = Depth(options.TryGet("missing"));
+    let empty = Depth(options.TryGet("empty"));
+    let zero = Depth(options.TryGet("zero"));
+    print($"{missing} {empty} {zero}");
+    let first = Depth(options.Remove("empty"));
+    let second = Depth(options.Remove("empty"));
+    print($"{first} {second}");
+    return 42;
+}

@@ -1,0 +1,62 @@
+pub type Diagnostic { pub int Offset; pub string Text; }
+pub interface DiagnosticSink {
+    mut void Report(Diagnostic diagnostic);
+}
+
+unique mutable type Builder : DiagnosticSink {
+    mut ListBuilder<Diagnostic> Items;
+
+    pub mut void Report(Diagnostic item) {
+        this.Items.Add(item);
+    }
+}
+
+mutable type Counter : DiagnosticSink {
+    mut int Count;
+
+    pub mut void Report(Diagnostic item) {
+        this.Count += 1;
+    }
+}
+
+pub void ReportAll<borrow S>(mut S sink, ListView<Diagnostic> items)
+    where S : DiagnosticSink
+{
+    foreach (let item in items) {
+        sink.Report(item);
+    }
+}
+
+enum Failure { Stop }
+void Forward<borrow S>(mut S sink, ListView<Diagnostic> items) throws Failure
+    where S : DiagnosticSink
+{
+    ReportAll(mut sink, items);
+    throw Failure.Stop;
+}
+
+void Read<borrow T>(T item) {}
+void Relay<borrow T>(T item) { Read(item); }
+
+int Main() {
+    var builder = Builder(ListBuilder<Diagnostic>());
+    var counter = Counter(0);
+    let items = [Diagnostic(3, "A" + "B"), Diagnostic(9, "C" + "D")];
+    ReportAll(mut builder, items[..]);
+    ReportAll(mut counter, items[..]);
+    if (builder.Items.Count != 2 || counter.Count != 2) { return 1; }
+    if (builder.Items[0].Offset != 3 || builder.Items[1].Offset != 9) { return 2; }
+    if (builder.Items[0].Text != "AB" || builder.Items[1].Text != "CD") { return 3; }
+    match (Forward(mut counter, items[..1])) {
+        Ok => { return 4; }
+        Err(_) => { if (counter.Count != 3) { return 5; } }
+    }
+    builder.Report(items[0]);
+    counter.Report(items[1]);
+    let word = "source";
+    Relay(word.ViewBytes(1, 4));
+    Relay(items[..]);
+    Relay(builder);
+    if (builder.Items.Count != 3 || counter.Count != 4) { return 6; }
+    return 42;
+}

@@ -1,24 +1,42 @@
-# LiteLang 0.3.0 for Windows x64
+# LiteLang 0.4.0 for Windows x64
 
 解压整个目录后，在 PowerShell 中运行下面的命令。
 
 ```powershell
 .\lite.exe --version
-.\lite.exe api selfhost\ast.lite --json
-.\lite.exe check selfhost\parser.lite --no-gc --json
-.\lite.exe build selfhost\parser.lite --no-gc
-cmd.exe /d /c "selfhost\parser.exe < selfhost\parser.lite > parser.jsonl"
+.\lite.exe check --project selfhost/lite.toml --all-targets --no-gc --json
+.\lite.exe api --project selfhost/lite.toml --target parser --json
+.\lite.exe context --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --intent change-signature --json
+.\lite.exe rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
+
+foreach ($name in "lexer","parser","resolver") {
+    .\lite.exe build --project selfhost/lite.toml --target $name --no-gc
+    if ($LASTEXITCODE) { throw "build failed" }
+}
+.\selfhost\.lite\resolver\resolver.exe --project selfhost/lite.toml --all-targets --count-only
+cmd.exe /d /c "selfhost\.lite\parser\parser.exe < selfhost\src\cmd\parser\main.lite > parser.jsonl"
 Get-Content parser.jsonl -Tail 1
-.\lite.exe api std.io --json
-.\lite.exe api selfhost\scanner.lite --json
-.\lite.exe check selfhost\lexer.lite --json --no-gc
-.\lite.exe build selfhost\lexer.lite --no-gc
-cmd.exe /d /c "selfhost\lexer.exe < selfhost\lexer.lite > lexer.jsonl"
+cmd.exe /d /c "selfhost\.lite\lexer\lexer.exe < selfhost\src\cmd\lexer\main.lite > lexer.jsonl"
 $LASTEXITCODE
 Get-Content lexer.jsonl -Tail 1
 ```
 
-两个原生工具从管道或重定向文件读取最多 64 MiB 的原始 UTF-8 字节。成功返回 0，源码错误返回 1，读写、刷新或容量故障返回 2。解析器以 `Summary` 结束。词法器成功时以 `Eof` 结束，源码错误时以 `Error` 结束。避免用会改动换行或字符编码的文本管道测试。
+`parser` 和 `lexer` 从管道或重定向文件读取最多 64 MiB 的原始 UTF-8 字节。成功返回 0，源码错误返回 1，读写、刷新或容量故障返回 2。解析器以 v2 `Summary` 结束。词法器成功时以 `Eof` 结束，源码错误时以 `Error` 结束。避免用会改动换行或字符编码的文本管道测试。
+
+`resolver` 从参数取得源码文件或项目清单，按文件读取，包含损坏字节的源码不提供绑定。删除 `--count-only` 可查看[名称事件](../docs/design/v0.4.0/events.md)。以上查询和改名预览无需安装构建工具。预览应覆盖 3 个目标、1 处声明和 3 处调用。若只选择 lexer，仅能看到 1 个调用点。写入保护和外部调用者风险见[变更流程](../docs/design/v0.4.0/context.md)。
+
+## 键与静态接口
+
+以下两个程序分别验证有序字典的重复键处理，以及同一借用泛型函数对独占构建器和计数器的写入。两者都静默返回 42。
+
+```powershell
+foreach ($name in "lookup","report") {
+    .\lite.exe build examples/$name.lite --no-gc
+    if ($LASTEXITCODE) { throw "build failed" }
+    & ".\examples\$name.exe"
+    $LASTEXITCODE
+}
+```
 
 用 `.\lite.exe fix main.lite --json` 预览可证明的修改。只有显式加上 `--apply` 才写入用户源码。先阅读[迁移规则](../docs/design/v0.3.0/migration.md)，确认传播、访问权限和业务行为。
 
@@ -52,4 +70,4 @@ Get-Content lexer.jsonl -Tail 1
 
 玩家示例输出 `阿青 100 -> 90`。环示例静默退出。给环示例加上 `--no-gc` 应得到 E0501，它指出从入口到共享分配的路径。`--test-runtime` 仅供测试，强制回收并在标准错误输出存活数和分配次数。
 
-语言规则见[泛型和可选值](../docs/design/v0.3.0/language.md)、[集合](../docs/design/v0.3.0/collections.md)和[解析协议](../docs/design/v0.3.0/protocol.md)。跨函数返回视图或传递共享句柄、其他平台与完整编译器自举仍在本版范围之外。
+语言规则见[接口与键](../docs/design/v0.4.0/language.md)、[集合](../docs/design/v0.4.0/collections.md)、[模块](../docs/design/v0.4.0/modules.md)和[迁移清单](../docs/design/v0.4.0/migration.md)。跨函数返回视图或传递共享句柄、其他平台与完整编译器自举仍在本版范围之外。

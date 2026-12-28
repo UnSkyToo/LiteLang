@@ -1,0 +1,8 @@
+// Negative check. An external client cannot replace the private address.
+import semantics.names;
+
+names.NameId Forge(names.NameId id) {
+    return id with { At = id.At };
+}
+
+int Main() { return 0; }

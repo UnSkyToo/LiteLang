@@ -1,0 +1,39 @@
+int Register(mut DictionaryBuilder<string, int> map, string prefix) {
+    let text = prefix + "名字!";
+    return match (map.InsertView(text.ViewBytes(1, 7), 42)) {
+        InsertResult<int>.Inserted => 0,
+        InsertResult<int>.Existing(old) => old
+    };
+}
+
+mutable type Counter { mut int Count; }
+
+int Candidate(mut Counter counter) {
+    counter.Count += 1;
+    return 99;
+}
+
+int Main() {
+    var map = DictionaryBuilder<string, int>();
+    if (Register(mut map, "X") != 0 || Register(mut map, "Y") != 42) { return 1; }
+    let source = "Z" + "名字!";
+    let word = source.ViewBytes(1, 7);
+    let part = source.ViewBytes(1, 4);
+    var counter = Counter(0);
+    let hit = map.InsertView(word, Candidate(mut counter));
+    let old = match (hit) {
+        InsertResult<int>.Inserted => -1,
+        InsertResult<int>.Existing(value) => value
+    };
+    if (old != 42 || counter.Count != 1 || map.Count != 1) { return 2; }
+    if (!map.ContainsView(word) || map.ContainsView(part)) { return 3; }
+    if ((map.TryGetView(word) ?? -1) != 42) { return 4; }
+    let result = Dictionary<string, int>.From(move map);
+    if (!result.ContainsView(word) || result["名字"] != 42) { return 5; }
+    if (let missing = result.TryGetView(part)) { return 6; }
+    var names = SetBuilder { "名字" };
+    if (!names.ContainsView(word) || names.ContainsView(part)) { return 7; }
+    let saved = Set<string>.From(move names);
+    if (!saved.ContainsView(word) || saved.ContainsView(part)) { return 8; }
+    return result.TryGetView(word) ?? -1;
+}

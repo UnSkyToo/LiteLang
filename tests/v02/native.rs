@@ -35,7 +35,11 @@ impl Case {
         for (obj, expected) in [
             ("program.obj", true),
             ("core.obj", true),
+            ("list.obj", false),
+            ("table.obj", false),
             ("io.obj", io),
+            ("fs.obj", false),
+            ("args.obj", false),
             ("gc.obj", gc),
         ] {
             assert_eq!(dir.join(obj).is_file(), expected, "{obj}");

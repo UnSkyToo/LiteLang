@@ -102,28 +102,85 @@ pub fn build(
         .filter(|s| *s != "." && *s != "..")
         .ok_or_else(|| "源文件名无效".to_owned())?;
     let dir = dir.parent().unwrap().join(".lite").join(stem);
+    build_in(
+        &dir,
+        path.with_extension("exe"),
+        ir,
+        gc,
+        instrumented,
+        io,
+        lists,
+    )
+}
+
+/// Project mode already has a dedicated directory for each manifest target.
+pub fn build_target(
+    dir: &Path,
+    name: &str,
+    ir: &str,
+    gc: bool,
+    instrumented: bool,
+    io: bool,
+) -> Result<PathBuf, String> {
+    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("无效的构建目标名".into());
+    }
+    build_in(
+        dir,
+        dir.join(format!("{name}.exe")),
+        ir,
+        gc,
+        instrumented,
+        io,
+        ir.contains("@lite_list_"),
+    )
+}
+
+fn build_in(
+    dir: &Path,
+    output: PathBuf,
+    ir: &str,
+    gc: bool,
+    instrumented: bool,
+    io: bool,
+    lists: bool,
+) -> Result<PathBuf, String> {
+    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}，{e}", dir.display()))?;
+    let tables = ir.contains("@lite_table_") || ir.contains("@lite_hash_string(");
+    let files = ir.contains("@lite_fs_");
+    let args = ir.contains("@lite_args(");
+    // Both platform objects use the list ABI internally. Tables never do.
+    let lists = lists || files || args;
+    let runtime = [
+        (true, "core", include_str!("../runtime/core.c")),
+        (gc, "gc", include_str!("../runtime/gc.c")),
+        (io, "io", include_str!("../runtime/io.c")),
+        (lists, "list", include_str!("../runtime/list.c")),
+        (tables, "table", include_str!("../runtime/table.c")),
+        (files, "fs", include_str!("../runtime/fs.c")),
+        (args, "args", include_str!("../runtime/args.c")),
+    ];
     // Never feed a previous result to the next stage, even if a broken
-    // tool exits successfully without writing its advertised output.
-    for name in [
-        "program.obj",
-        "core.obj",
-        "list.obj",
-        "io.obj",
-        "gc.obj",
-        "program.map",
-        "program.exe",
-    ] {
+    // tool exits successfully without writing its advertised output. Stage
+    // under a name that cannot collide with the valid target "program".
+    for name in ["program.obj", "program.map", "program.tmp.exe"] {
         clear_generated(&dir, name)?;
+    }
+    for (_, name, _) in runtime {
+        clear_generated(&dir, &format!("{name}.obj"))?;
     }
     let ll = dir.join("program.ll");
     write(&ll, ir)?;
     llvm(&ll, &dir.join("program.obj"))?;
     write(&dir.join("lite.h"), include_str!("../runtime/lite.h"))?;
-    write(&dir.join("core.c"), include_str!("../runtime/core.c"))?;
     let mut cl = msvc("cl.exe")?;
     cl.current_dir(&dir).args([
-        "/nologo", "/c", "/std:c11", "/utf-8", "/W4", "/O2", "/Gy", "/MT", "core.c",
+        "/nologo", "/c", "/std:c11", "/utf-8", "/W4", "/O2", "/Gy", "/MT",
     ]);
     let mut link = msvc("link.exe")?;
     link.current_dir(&dir).args([
@@ -137,35 +194,39 @@ pub fn build(
         "/OPT:REF",
         "/OPT:ICF",
         "/MAP:program.map",
-        "/OUT:program.exe",
+        "/OUT:program.tmp.exe",
         "program.obj",
-        "core.obj",
     ]);
     if instrumented {
         cl.arg("/DLITE_TEST");
     }
-    for (enabled, source, object, contents) in [
-        (gc, "gc.c", "gc.obj", include_str!("../runtime/gc.c")),
-        (io, "io.c", "io.obj", include_str!("../runtime/io.c")),
+    for (enabled, header, contents) in [
+        (tables, "table.h", include_str!("../runtime/table.h")),
         (
-            lists,
-            "list.c",
-            "list.obj",
-            include_str!("../runtime/list.c"),
+            files || args,
+            "platform.h",
+            include_str!("../runtime/platform.h"),
         ),
     ] {
         if enabled {
-            write(&dir.join(source), contents)?;
-            cl.arg(source);
-            link.arg(object);
+            write(&dir.join(header), contents)?;
         } else {
-            clear_generated(&dir, source)?;
+            clear_generated(&dir, header)?;
+        }
+    }
+    for (enabled, name, contents) in runtime {
+        let source = format!("{name}.c");
+        if enabled {
+            write(&dir.join(&source), contents)?;
+            cl.arg(source);
+            link.arg(format!("{name}.obj"));
+        } else {
+            clear_generated(&dir, &source)?;
         }
     }
     run(&mut cl, "MSVC cl")?;
     run(&mut link, "MSVC link")?;
-    let output = path.with_extension("exe");
-    fs::rename(dir.join("program.exe"), &output)
+    fs::rename(dir.join("program.tmp.exe"), &output)
         .map_err(|e| format!("无法生成 {}，{e}", output.display()))?;
     Ok(output)
 }
