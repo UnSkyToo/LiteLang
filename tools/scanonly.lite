@@ -55,7 +55,7 @@ int Count(string source, mut scanner.Cursor cursor, int depth) throws Failure {
 
 int Run() throws Failure {
     let text = io.ReadStdinUtf8()?(Failure.Read);
-    var cursor = scanner.Cursor(0);
+    var cursor = scanner.CreateCursor();
     return Count(text, mut cursor, 0)?;
 }
 

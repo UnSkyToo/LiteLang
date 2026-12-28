@@ -26,6 +26,7 @@ pub struct Token<'s> {
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub struct Lexer<'s> {
     source: &'s str,
     pos: usize,
@@ -86,11 +87,13 @@ impl<'s> Lexer<'s> {
             ),
             [b'=' | b'!' | b'<' | b'>' | b'+' | b'-', b'=', ..]
             | [b'=', b'>', ..]
+            | [b'?', b'.' | b'?', ..]
+            | [b'.', b'.', ..]
             | [b'&', b'&', ..]
             | [b'|', b'|', ..] => (Symbol, 2),
             [b'$', b'"', ..] => (InterpolatedStart, 2),
             [b'"', ..] => (StringStart, 1),
-            [b, ..] if b"{}()[],;.?+-*/%<>=!".contains(b) => (Symbol, 1),
+            [b, ..] if b"{}()[],;:.?^+-*/%<>=!".contains(b) => (Symbol, 1),
             _ => {
                 let ch = self.rest().chars().next().unwrap();
                 let span = Span::at(self.file, start, start + ch.len_utf8());

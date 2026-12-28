@@ -29,9 +29,29 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Value {
+        self.expr_expected(expr, None)
+    }
+
+    pub(super) fn expr_expected(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
         use ExprKind::*;
         let span = expr.span;
         let value = match &expr.kind {
+            Error => Value::new(Ty::Error),
+            Move(e) => self.move_value(e),
+            Generic(..) => {
+                self.error("E1001", span, "类型实参只能用于构造、调用或限定成员");
+                Value::new(Ty::Error)
+            }
+            List(items) => self.list_literal(span, items, expected),
+            Index(base, i) => self.list_index(span, base, i),
+            Slice(base, start, end) => {
+                self.list_slice(span, base, start.as_deref(), end.as_deref())
+            }
+            FromEnd(_) => {
+                self.error("E1301", span, "^ 只能用作集合下标或区间端点");
+                Value::new(Ty::Error)
+            }
+            OptionalMember(base, field) => self.optional(span, base, field, None),
             Byte(b) => Value {
                 constant: Some(Constant::Int(i32::from(*b))),
                 ..Value::new(Ty::Byte)
@@ -40,8 +60,8 @@ impl Checker<'_, '_> {
                 constant: Some(Constant::Int(*c as i32)),
                 ..Value::new(Ty::Char)
             },
-            Block(b) => self.block_expr(span, b),
-            Match(subject, arms) => self.match_expr(span, subject, arms),
+            Block(b) => self.block_expr(span, b, expected),
+            Match(subject, arms) => self.match_expr(span, subject, arms, expected),
             Try(operand, mapping) => self.propagate(span, operand, mapping.as_ref()),
             Int(n) => self.checked_int(span, i32::try_from(*n).ok()),
             Bool(b) => Value {
@@ -97,6 +117,11 @@ impl Checker<'_, '_> {
                 }
             }
             Null => Value::new(Ty::Null),
+            Name(n) if n.text == "None" => self.none(span, expected),
+            Name(n) if n.text == "Some" => {
+                self.error("E1101", span, "Some 需要一个载荷");
+                Value::new(Ty::Error)
+            }
             Name(n) => self.read(n),
             Unary(UnOp::Neg, arg) if matches!(arg.kind, Int(2147483648)) => {
                 self.facts.types.insert(arg.span, Ty::Int);
@@ -116,15 +141,13 @@ impl Checker<'_, '_> {
                 }
             }
             Binary(op, left, right) => self.binary(span, *op, left, right),
-            Member(base, field) if let Some(en) = self.enum_base(base) => {
-                self.variant(en, field, None, span)
-            }
-            Member(base, field) => {
-                let value = self.expr(base);
-                self.field(value, field)
+            Member(..) => {
+                let result = self.member_path(expr);
+                self.check_access(expr, false);
+                result
             }
             Call(callee, args) => {
-                let v = self.call(span, callee, args);
+                let v = self.call_expected(span, callee, args, expected);
                 if self.facts.throws.contains_key(&span) {
                     self.check_unhandled(span);
                     Value::new(Ty::Error)
@@ -132,6 +155,7 @@ impl Checker<'_, '_> {
                     v
                 }
             }
+            SharedGeneric(name, refs, args) => self.record(span, name, refs, args, true),
             Shared(name, args) => self.construct(span, name, args, true),
             With(base, fields) => self.with(base, fields),
         };
@@ -139,20 +163,57 @@ impl Checker<'_, '_> {
         value
     }
 
-    fn field(&mut self, base: Value, field: &Name) -> Value {
+    // The loan checker must see only the final projection. Checking every
+    // prefix as a read of the root would reject disjoint sibling paths.
+    fn member_path(&mut self, expr: &Expr) -> Value {
+        let value = match &expr.kind {
+            ExprKind::Member(base, field) => {
+                if let Some(value) = self.variant(base, field, None, expr.span) {
+                    value
+                } else {
+                    let receiver = self.member_path(base);
+                    self.field(receiver, field)
+                }
+            }
+            ExprKind::Name(n) if self.index(n).is_some() => self.read_root(n),
+            _ => return self.expr(expr),
+        };
+        self.facts.types.insert(expr.span, value.ty.clone());
+        value
+    }
+
+    pub(super) fn field(&mut self, base: Value, field: &Name) -> Value {
         match &base.ty {
-            Ty::Named(name) | Ty::Shared(name, false) => {
+            Ty::Named(name)
+            | Ty::Generic(name, _)
+            | Ty::Shared(SharedTarget { name, .. }, false) => {
                 if let Some(ty) = self.symbols.types.get(name.as_str())
                     && let Some(f) = ty.fields.iter().find(|f| f.name.text == field.text)
                 {
+                    self.access_member(field, &f.name, f.public);
+                    let args = match &base.ty {
+                        Ty::Shared(target, _) => target.args.as_slice(),
+                        ty => generic::parts(ty).map_or(&[][..], |(_, args)| args),
+                    };
                     return Value {
                         readonly: base
                             .readonly
                             .or_else(|| (!f.mutable).then_some(f.name.span)),
                         shared_path: base.shared_path,
-                        ..Value::new(f.ty.ty.clone())
+                        ..Value::new(self.instantiate(field.span, &f.ty.ty, &ty.type_params, args))
                     };
                 }
+            }
+            Ty::List(_) | Ty::ListBuilder(_) | Ty::ListView(_) => {
+                return self.list_field(&base, field);
+            }
+            Ty::Option(_) => {
+                self.error(
+                    "E1101",
+                    field.span,
+                    "可选值需要先用 if let、match 或 ?. 读取",
+                );
+                return Value::new(Ty::Error);
             }
             Ty::Shared(_, true) => {
                 self.error(
@@ -203,9 +264,10 @@ impl Checker<'_, '_> {
     fn with(&mut self, base: &Expr, fields: &[(Name, Expr)]) -> Value {
         let original = self.expr(base);
         let ty = match &original.ty {
-            Ty::Named(t)
+            Ty::Named(t) | Ty::Generic(t, _)
                 if let Some(&decl) = self.symbols.types.get(t.as_str())
-                    && !decl.mutable =>
+                    && !decl.mutable
+                    && !decl.unique =>
             {
                 decl
             }
@@ -216,6 +278,8 @@ impl Checker<'_, '_> {
                 return Value::new(Ty::Error);
             }
         };
+        self.access_constructor(base.span, ty);
+        let (_, args) = generic::parts(&original.ty).unwrap();
         let mut seen = HashMap::new();
         for (name, expr) in fields {
             if let Some(at) = seen.insert(&name.text, name.span) {
@@ -224,10 +288,13 @@ impl Checker<'_, '_> {
                         .related(at, "previous_field"),
                 );
             }
-            let value = self.expr(expr);
             if let Some(field) = ty.fields.iter().find(|f| f.name.text == name.text) {
-                self.expect(expr.span, &field.ty.ty, &value);
+                self.access_member(name, &field.name, field.public);
+                let target = self.instantiate(name.span, &field.ty.ty, &ty.type_params, args);
+                let value = self.expr_expected(expr, Some(&target));
+                self.expect(expr.span, &target, &value);
             } else {
+                self.expr(expr);
                 self.error(
                     "E0108",
                     name.span,
@@ -252,6 +319,9 @@ impl Checker<'_, '_> {
         use BinOp::*;
         use Constant::*;
         let a = self.expr(left);
+        if op == Coalesce {
+            return self.coalesce(a, left.span, right);
+        }
         if matches!(op, And | Or) {
             self.expect(left.span, &Ty::Bool, &a);
             // Both operands are checked, but a skipped RHS cannot consume a builder.
@@ -295,7 +365,7 @@ impl Checker<'_, '_> {
         }
         if matches!(op, Eq | Ne) {
             let numeric = matches!(a.ty, Ty::Byte | Ty::Int) && matches!(b.ty, Ty::Byte | Ty::Int);
-            let tag_only = if let Ty::Named(n) = &a.ty {
+            let tag_only = if let Ty::Named(n) | Ty::Generic(n, _) = &a.ty {
                 self.symbols
                     .enums
                     .get(n.as_str())

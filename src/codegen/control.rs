@@ -40,6 +40,103 @@ impl Emitter<'_, '_> {
         Slot { ty, addr }
     }
 
+    pub(super) fn present(&mut self, option: &Slot) -> String {
+        let tag = self.result(format!("load i32, ptr {}", option.addr));
+        self.result(format!("icmp eq i32 {tag}, 0"))
+    }
+
+    pub(super) fn some_payload(&mut self, option: &Slot) -> IrResult<Slot> {
+        let (_, ty) = self.variant(&option.ty, "Some")?;
+        Ok(self.payload(option, ty.ok_or("missing Some payload")?))
+    }
+
+    pub(super) fn coalesce(&mut self, dst: &Slot, left: &Expr, right: &Expr) -> IrResult<()> {
+        // Consume the snapshot directly. None has no active resources.
+        let option = self.init(left)?;
+        let present = self.present(&option);
+        let (yes, no, done) = (self.fresh(), self.fresh(), self.fresh());
+        self.line(format!("br i1 {present}, label %{yes}, label %{no}"));
+        self.label(&yes);
+        let payload = self.some_payload(&option)?;
+        self.move_to(dst, &payload);
+        self.line(format!("br label %{done}"));
+        self.label(&no);
+        self.transfer(dst, right)?;
+        self.line(format!("br label %{done}"));
+        self.label(&done);
+        Ok(())
+    }
+
+    pub(super) fn optional_member(
+        &mut self,
+        dst: &Slot,
+        base: &Expr,
+        name: &Name,
+        args: Option<&[Arg]>,
+        span: Span,
+    ) -> IrResult<()> {
+        let option = if self.borrows_element(base) {
+            self.place(base)?
+        } else {
+            self.temp(base)?
+        };
+        let present = self.present(&option);
+        let (yes, no, done) = (self.fresh(), self.fresh(), self.fresh());
+        self.line(format!("br i1 {present}, label %{yes}, label %{no}"));
+        self.label(&no);
+        self.construct(dst, "None", None)?;
+        self.line(format!("br label %{done}"));
+        self.label(&yes);
+        // Both argument evaluation and its cleanup are inside this branch.
+        let mark = self.frame.cleanups.len();
+        let receiver = self.some_payload(&option)?;
+        if let Some(args) = args {
+            // An already optional result flows directly to dst. Otherwise
+            // wrap exactly once, even if the receiver is itself nested.
+            let flattened = match &receiver.ty {
+                Ty::Named(n) => self
+                    .module
+                    .functions
+                    .get(&format!("{n}.{}", name.text))
+                    .is_some_and(|f| f.ret.ty == dst.ty),
+                Ty::List(t) => name.text == "TryGet" || (name.text == "Get" && **t == dst.ty),
+                _ => false,
+            };
+            if flattened {
+                self.method(&receiver, &name.text, args, dst, span)?;
+            } else {
+                let (_, ty) = self.variant(&dst.ty, "Some")?;
+                let result = self.slot(ty.ok_or("missing optional result type")?);
+                self.method(&receiver, &name.text, args, &result, span)?;
+                self.construct(dst, "Some", Some(&result))?;
+            }
+        } else if matches!(receiver.ty, Ty::Named(_)) {
+            let field = self.member(&receiver, name)?;
+            self.adjust(&field, "retain");
+            if field.ty == dst.ty {
+                self.move_to(dst, &field);
+            } else {
+                self.construct(dst, "Some", Some(&field))?;
+            }
+        } else {
+            let value = self.load(&receiver);
+            let operation = match receiver.ty {
+                Ty::String => format!("call i32 @lite_bytes(ptr {value})"),
+                Ty::Char => format!("call i32 @lite_utf8_length(i32 {value})"),
+                Ty::List(_) => format!("call i32 @lite_list_count(ptr {value})"),
+                _ => return Err(format!("invalid optional property {}", name.text)),
+            };
+            let result = self.slot(Ty::Int);
+            let n = self.result(operation);
+            self.store(&result, &n);
+            self.construct(dst, "Some", Some(&result))?;
+        }
+        self.unwind(mark);
+        self.line(format!("br label %{done}"));
+        self.label(&done);
+        Ok(())
+    }
+
     // Move a previously evaluated payload into a fresh enum. Clear the rest
     // of the union so even scalar payloads can safely be copied as i64 words.
     pub(super) fn construct(
@@ -118,12 +215,17 @@ impl Emitter<'_, '_> {
         arms: &[Arm<T>],
         mut emit: impl FnMut(&mut Self, &T) -> IrResult<bool>,
     ) -> IrResult<bool> {
+        let borrowed = self.borrows_element(subject);
         let (value, tag, error) = if self.module.facts.throws.contains_key(&subject.span) {
             let dst = self.slot(self.ty(subject)?);
             let (flag, error) = self.fallible(subject, &dst)?;
             (dst, flag, Some(error))
         } else {
-            let value = self.init(subject)?;
+            let value = if borrowed {
+                self.place(subject)?
+            } else {
+                self.init(subject)?
+            };
             let tag = self.result(format!("load i32, ptr {}", value.addr));
             (value, tag, None)
         };
@@ -149,8 +251,8 @@ impl Emitter<'_, '_> {
             self.label(&label);
             let mark = self.frame.cleanups.len();
             let locals = self.frame.locals.len();
-            // The subject is a snapshot. Consume only its active payload,
-            // including when the pattern ignores it or the branch exits early.
+            // Consume only the snapshot's active payload. A foreach element
+            // belongs to its collection, even when the pattern ignores it.
             let active = if let Some(error) = &error {
                 Some(if tag == 1 {
                     value.clone()
@@ -161,11 +263,17 @@ impl Emitter<'_, '_> {
                 payload.map(|ty| self.payload(&value, ty))
             };
             if let Some(slot) = active {
-                self.own(&slot);
+                if !borrowed {
+                    self.own(&slot);
+                }
                 if let Some(binding) = &arm.binding
                     && binding.text != "_"
                 {
-                    self.frame.locals.push((binding.text.clone(), slot));
+                    self.frame.locals.push(Local {
+                        name: binding.text.clone(),
+                        slot,
+                        element: borrowed,
+                    });
                 }
             }
             if emit(self, &arm.body)? {

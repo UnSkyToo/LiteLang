@@ -95,7 +95,10 @@ fn a02_embedded_and_user_apis_work_without_a_backend_or_main() {
     }
     let range = named(&io["types"], "ByteRange");
     for name in ["Start", "End"] {
-        assert_eq!(named(&range["fields"], name)["type"], "int");
+        let endpoint = named(&range["fields"], name);
+        assert_eq!(endpoint["type"], "int");
+        assert_eq!(endpoint["public"], true);
+        assert_eq!(endpoint["definition"]["file"], "std.io");
     }
 }
 
@@ -184,10 +187,10 @@ fn a02_public_signatures_cannot_expose_private_types() {
     for signature in [
         "pub void Pass(Hidden h) {}",
         "pub Hidden Make() { return Hidden(1); }",
-        "pub type Outer { Hidden Value; }",
+        "pub type Outer { pub Hidden Value; }",
         "pub enum Outer { Bad(Hidden) }",
         "pub void Work() throws Hidden { throw Hidden(1); }",
-        "pub type Outer { int X; void Pass(Hidden h) {} }",
+        "pub type Outer { int X; pub void Pass(Hidden h) {} }",
     ] {
         let case = Case::new("main", "import api; int Main() { return 0; }");
         let source = format!("type Hidden {{ int X; }}\n{signature}");
@@ -199,6 +202,41 @@ fn a02_public_signatures_cannot_expose_private_types() {
             "{d}"
         );
         related(&d, "api.lite", &source, "Hidden");
+    }
+}
+
+#[test]
+fn private_members_can_use_hidden_types_without_exporting_them() {
+    let main = "import api; int Main() { let v = api.Make(); return v.Read(); }";
+    let case = Case::new("main", main);
+    let source = r#"
+        type Hidden { int X; }
+        pub type Outer {
+            Hidden Value;
+            int Pass(Hidden h) { return h.X; }
+            int Unwrap() { return this.Pass(this.Value); }
+            pub int Read() { return this.Unwrap(); }
+        }
+        pub Outer Make() { return Outer(Hidden(42)); }
+    "#;
+    case.module("api.lite", source);
+    case.check(true, 0);
+    let api = case.frontend("api", "api.lite", true, 0);
+    assert_eq!(api["types"].as_array().unwrap().len(), 1);
+    let outer = named(&api["types"], "Outer");
+    assert_eq!(outer["constructible"], false);
+    assert_eq!(outer["fields"], json!([]));
+    assert_eq!(outer["methods"].as_array().unwrap().len(), 1);
+    assert_eq!(named(&outer["methods"], "Read")["public"], true);
+    for (access, member) in [("v.Value.X", "Value"), ("v.Unwrap()", "Unwrap")] {
+        let caller = main.replace("v.Read()", access);
+        case.module("main.lite", &caller);
+        let d = case.error("E0604");
+        assert!(
+            span(&caller, "main.lite", &d["primary"]).contains(member),
+            "{d}"
+        );
+        related(&d, "api.lite", source, member);
     }
 }
 
@@ -257,8 +295,7 @@ fn a02_resolution_is_file_local_case_sensitive_and_cycle_aware() {
 
 #[test]
 fn a02_permissions_and_diagnostics_use_original_byte_positions() {
-    let model =
-        "pub mutable type Box { mut int Value; }\r\npub void Set(mut Box b) { b.Value = 1; }";
+    let model = "pub mutable type Box { pub mut int Value; pub constructor; }\r\npub void Set(mut Box b) { b.Value = 1; }";
     let main = "\u{feff}import model;\r\nint Main() { let item = model.Box(0); // 💡\r\n    model.Set(mut item); return item.Value; }";
     let case = Case::new("main", main);
     case.module("model.lite", model);
@@ -268,6 +305,10 @@ fn a02_permissions_and_diagnostics_use_original_byte_positions() {
     related(&d, "main.lite", main, "item");
     case.module("main.lite", &main.replace("let item", "var item"));
     case.check(true, 0);
+    let api = case.frontend("api", "model.lite", true, 0);
+    let record = named(&api["types"], "Box");
+    assert_eq!(record["constructible"], true);
+    assert_eq!(named(&record["fields"], "Value")["mutable"], true);
     let prefix = "\u{feff}// 中文\r\npub int Value() { return ";
     let mut bytes = prefix.as_bytes().to_vec();
     bytes.extend_from_slice(&[0xe4, 0xb8]);
@@ -322,7 +363,7 @@ fn a10_gc_paths_cross_files_and_follow_the_requested_roots() {
     diagnostic(&case.frontend("api", "bridge.lite", true, 1), "E0501");
     case.module(
         "bridge.lite",
-        "import heap; pub type Worker { int Id; void Run() { heap.Allocate(); } }",
+        "import heap; pub type Worker { int Id; pub void Run() { heap.Allocate(); } }",
     );
     let api = case.frontend("api", "bridge.lite", false, 0);
     let worker = named(&api["types"], "Worker");
@@ -330,6 +371,33 @@ fn a10_gc_paths_cross_files_and_follow_the_requested_roots() {
     assert_eq!(method["requires_gc"], true);
     assert_eq!(method["io"], json!(["stdout"]));
     diagnostic(&case.frontend("api", "bridge.lite", true, 1), "E0501");
+    // The same method is not a library root when private, but its effects
+    // must still reach a public method that calls it.
+    for (body, reachable) in [("", false), ("this.Run();", true)] {
+        case.module(
+            "bridge.lite",
+            &format!(
+                "import heap; pub type Worker {{ int Id; void Run() {{ heap.Allocate(); }} pub void Start() {{ {body} }} }}"
+            ),
+        );
+        let api = case.frontend("api", "bridge.lite", !reachable, 0);
+        let worker = named(&api["types"], "Worker");
+        assert_eq!(worker["fields"], json!([]));
+        assert_eq!(worker["methods"].as_array().unwrap().len(), 1);
+        let start = named(&worker["methods"], "Start");
+        let streams = if reachable {
+            json!(["stdout"])
+        } else {
+            json!([])
+        };
+        for item in [&api, start] {
+            assert_eq!(item["requires_gc"], reachable);
+            assert_eq!(item["io"], streams);
+        }
+        if reachable {
+            diagnostic(&case.frontend("api", "bridge.lite", true, 1), "E0501");
+        }
+    }
     case.module(
         "bridge.lite",
         "import heap; void Dead() { heap.Allocate(); } pub void Live() {}",

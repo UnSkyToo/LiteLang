@@ -165,7 +165,18 @@ fn interpolations_nest_and_keep_raw_spans() {
 #[test]
 fn ambiguous_index_has_two_distinct_suggestions() {
     let source = "\u{feff}int Main() {\r\n let s = \"中\"; return s[i]; }";
-    let error = bad(source);
+    // The AST now retains the index until the receiver type is known.
+    let p = parse(source).unwrap();
+    let StmtKind::Return(Some(expr)) = &p.functions[0].body[1].kind else {
+        panic!()
+    };
+    let ExprKind::Index(base, index) = &expr.kind else {
+        panic!()
+    };
+    assert_eq!(&source[base.span.end..index.span.start], "[");
+    assert_eq!(&source[expr.span.start..expr.span.end], "s[i]");
+    let errors = crate::check(source, true).unwrap_err();
+    let error = &errors[0];
     assert_eq!(error.code, "E0008");
     assert_eq!(&source[error.primary.start..error.primary.end], "[");
     assert!(error.suggestions[0].1.contains("ByteLength"));
@@ -303,7 +314,7 @@ fn match_forms_and_propagation_keep_distinct_nodes() {
             scanner.Step.End(_) => {}
         }
         let n = match (Read()) {
-            Ok(n) => { yield n + io.Get()?(scanner.Diagnostic.Input).Value; },
+            Ok(n) => { yield n + (io.Get()?(scanner.Diagnostic.Input)).Value; },
             Err(_) => b'\xFF',
         };
     }"#;
@@ -353,7 +364,7 @@ fn match_forms_and_propagation_keep_distinct_nodes() {
     assert_eq!(raw(call.span), "io.Get()");
     assert_eq!(mapping.text, "scanner.Diagnostic.Input");
     assert_eq!(raw(mapping.span), mapping.text);
-    assert_eq!(raw(base.span), "io.Get()?(scanner.Diagnostic.Input)");
+    assert_eq!(raw(base.span), "(io.Get()?(scanner.Diagnostic.Input))");
 }
 
 #[test]
@@ -403,6 +414,9 @@ fn literals_cover_byte_range_and_unicode_scalars() {
 
 #[test]
 fn malformed_v02_syntax_is_rejected_before_resolution() {
+    let record = parse("type T { pub int Field; }").unwrap();
+    assert!(record.types[0].fields[0].public);
+    assert_eq!(record.types[0].fields[0].span, Span::new(9, 23));
     for src in [
         "type T {} import a;",
         "pub import std.io;",
@@ -410,7 +424,7 @@ fn malformed_v02_syntax_is_rejected_before_resolution() {
         "enum K { A(), B }",
         "enum K { A(int, int) }",
         "type T { void F(); }",
-        "type T { pub int Field; }",
+        "type T { mut pub int Field; }",
         "void F() { match (x) {} }",
         "void F() { match (x) { A => 1 } }",
         "void F() { match (x) { A => {}, B => {} } }",
@@ -459,4 +473,170 @@ fn nested_blocks_and_matches_obey_the_tree_limit() {
         ".b".repeat(32)
     );
     assert_eq!(bad(&source).code, "E0006");
+}
+
+#[test]
+fn recovery_distinguishes_absence_damage_and_fatal_lookahead() {
+    let source = "import ok; void F() { return; let x = ; return 1 + ; } int Next() {}💡";
+    let result = recover(source, 5);
+    assert!(result.stopped && !result.truncated);
+    assert_eq!(result.program.imports[0].text, "ok");
+    assert_eq!(result.program.functions[1].name.text, "Next");
+    let body = &result.program.functions[0].body;
+    assert!(matches!(body[0].kind, StmtKind::Return(None)));
+    assert!(matches!(&body[1].kind, StmtKind::Bind { name, init, .. }
+        if name.text == "x" && matches!(init.kind, ExprKind::Error)));
+    let StmtKind::Return(Some(expr)) = &body[2].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Add, left, right) = &expr.kind else {
+        panic!()
+    };
+    assert!(matches!(left.kind, ExprKind::Int(1)));
+    assert!(matches!(right.kind, ExprKind::Error));
+    let at = source.rfind(';').unwrap();
+    assert_eq!(
+        (right.span.start, right.span.end, expr.span.end),
+        (at, at, at)
+    );
+    assert_eq!(result.diagnostics.len(), 3);
+    let missing = &result.diagnostics[1];
+    assert_eq!(missing.primary, Span::at(5, at, at + 1));
+    assert_eq!(missing.expected, ["expression"]);
+    assert_eq!(missing.found.as_deref(), Some(";"));
+    assert_eq!(missing.recovery, Some("error_node"));
+    assert!(missing.fixes.is_empty());
+    assert_eq!(result.diagnostics[2].code, "E0001");
+    assert_eq!(result.diagnostics[2].recovery, Some("stop"));
+}
+
+#[test]
+fn recovery_skips_nested_quoted_punctuation_and_keeps_later_items() {
+    let source = r#"import broken. ; import good;
+        type Broken { List<1> Items; int Kept; }
+        int F(int a,, int b) {
+            ) F(";", G($"{ { yield "};"; } } // }}}}", y)); // ; }
+            return $"x{F(1} // y";
+        }
+        int After() { return 1; }"#;
+    let result = recover(source, 2);
+    assert!(!result.stopped);
+    let raw = |s: Span| &source[s.start..s.end];
+    assert_eq!(raw(result.program.error_decls[0]), "import broken. ;");
+    assert_eq!(result.program.imports[0].text, "good");
+    assert_eq!(
+        result.program.types[0].fields[0].ty.ty,
+        Ty::List(Box::new(Ty::Error))
+    );
+    assert_eq!(result.program.types[0].fields[1].name.text, "Kept");
+    let f = &result.program.functions[0];
+    assert_eq!(f.params[1].name.text, "b");
+    let gap = source.find(",,").unwrap() + 1;
+    assert_eq!(f.error_params, [Span::at(2, gap, gap)]);
+    assert!(matches!(f.body[0].kind, StmtKind::Error));
+    assert!(raw(f.body[0].span).ends_with("y));"));
+    assert!(
+        matches!(&f.body[1].kind, StmtKind::Return(Some(Expr {kind:ExprKind::Interpolate(parts),..}))
+        if matches!(&parts[2].kind,ExprKind::String(s) if s==" // y"))
+    );
+    assert_eq!(result.program.functions[1].name.text, "After");
+    assert_eq!(result.diagnostics.len(), 5);
+    assert!(result.diagnostics.iter().all(|d| d.fixes.is_empty()));
+}
+
+#[test]
+fn only_complete_unambiguous_delimiters_get_edits() {
+    let source =
+        "\u{feff}// 中\r\nint Main() {\r\n let a = \"🦀\" // 1\r\n let b = 2\r\n return F(a,b; }";
+    let result = recover(source, 8);
+    let points = [
+        (source.find(" // 1").unwrap(), ";"),
+        (source.find("2\r").unwrap() + 1, ";"),
+        (source.find(';').unwrap(), ")"),
+    ];
+    assert_eq!(result.diagnostics.len(), points.len());
+    let mut fixed = source.to_owned();
+    for (d, (at, text)) in result.diagnostics.iter().zip(points).rev() {
+        let pos = Span::at(8, at, at);
+        assert_eq!(d.inserted, Some((pos, text.to_owned())));
+        assert_eq!(d.related, [(pos, "insertion".into())]);
+        assert_eq!(d.fixes.len(), 1);
+        assert_eq!(d.fixes[0].effects, ["insert_delimiter"]);
+        assert_eq!(d.fixes[0].applicability, "automatic");
+        assert_eq!(d.fixes[0].edits, [(pos, text.to_owned())]);
+        fixed.insert_str(at, text);
+    }
+    parse(&fixed).unwrap();
+    for bad in [
+        "F(F(1;",
+        "F(G(a,b);",
+        "(F(1;",
+        "F(1 2);",
+        "1 + ;",
+        "[1 2];",
+        "[1;",
+        "F(1,;",
+        "F(,);",
+        "F(1",
+    ] {
+        let result = parse(&format!("int F() {{ return {bad} }}")).unwrap_err();
+        assert!(result.iter().all(|d| d.fixes.is_empty()), "{bad}");
+    }
+}
+
+#[test]
+fn trial_rollback_depth_and_diagnostic_limits() {
+    let expr = expression("scanner.Make < List<Arm<int?> > > (a, G(b, c), d)");
+    let ExprKind::Call(target, args) = expr.kind else {
+        panic!()
+    };
+    assert_eq!(args.len(), 3);
+    assert!(matches!(&args[1].expr.kind,ExprKind::Call(_,inner) if inner.len()==2));
+    let ExprKind::Generic(base, types) = target.kind else {
+        panic!()
+    };
+    assert!(matches!(base.kind, ExprKind::Member(..)));
+    assert_eq!(types[0].ty.to_string(), "List<Arm<Option<int>>>");
+    assert!(matches!(
+        expression("a < b && c > d").kind,
+        ExprKind::Binary(BinOp::And, ..)
+    ));
+    for unit in [
+        "a < ",
+        "a ?? ",
+        "x[",
+        "(",
+        "F(",
+        "[",
+        "match (a) { A => ",
+        "{ yield ",
+    ] {
+        let source = format!(
+            "int Before() {{}} void F() {{ return {}",
+            unit.repeat(10_000)
+        );
+        let result = recover(&source, 9);
+        assert!(result.stopped && !result.truncated);
+        assert_eq!(result.program.functions.len(), 1);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].code, "E0006");
+    }
+    assert_eq!(
+        bad(&format!(
+            "{}int{} F() {{}}",
+            "List<".repeat(64),
+            ">".repeat(64)
+        ))
+        .code,
+        "E0006"
+    );
+    for n in [100, 101] {
+        let result = recover(
+            &format!("void F() {{ {} }} void G() {{}}", "let x = ;".repeat(n)),
+            0,
+        );
+        assert_eq!(result.diagnostics.len(), 100);
+        assert_eq!(result.truncated, n > 100);
+        assert_eq!(result.program.functions.len(), if n > 100 { 0 } else { 2 });
+    }
 }

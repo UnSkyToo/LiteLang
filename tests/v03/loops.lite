@@ -1,0 +1,66 @@
+mutable type Trace { mut int Calls; }
+
+List<int> Numbers(mut Trace t) {
+    t.Calls += 1;
+    return [1, 2, 3];
+}
+
+ListBuilder<int> More(mut Trace t) {
+    t.Calls += 1;
+    var b = ListBuilder<int>();
+    b.Add(4);
+    b.Add(5);
+    return move b;
+}
+
+int Start(mut Trace t) {
+    t.Calls += 1;
+    return 1;
+}
+
+string? Save() {
+    var b = ListBuilder<string>();
+    b.Add("sa" + "ved");
+    foreach (let word in b) { return Some(word); }
+    return None;
+}
+
+int Main() {
+    var t = Trace(0);
+    var total = 0;
+    foreach (let i in Numbers(mut t)) { total += i; }
+    foreach (let j in More(mut t)) { total += j; }
+    let data = [10, 20, 30];
+    foreach (let k in data[Start(mut t)..]) { total += k; }
+    print($"{total} {t.Calls}");
+    let saved = Save() ?? "lost";
+    print(saved);
+    var out = ListBuilder<string>();
+    foreach (let x in [1, 2, 3]) {
+        var n = 0;
+        while (n < 5) {
+            n += 1;
+            let tag = $"item{x}.{n}";
+            let value = {
+                let local = [tag];
+                if (n == 1) { continue; }
+                if (n == 4) { break; }
+                yield local[0];
+            };
+            out.Add(value);
+        }
+    }
+    foreach (let s in out) { print(s); }
+    let found = {
+        foreach (let item in out) {
+            match (Some(item)) {
+                Option<string>.Some(text) => { yield text; }
+                Option<string>.None => { continue; }
+            }
+        }
+        yield "none";
+    };
+    out.Clear();
+    print(found);
+    return 0;
+}

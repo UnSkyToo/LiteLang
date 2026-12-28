@@ -1,0 +1,11 @@
+pub unique mutable type Builder {
+    pub mut ListBuilder<int> Nodes;
+    pub mut ListBuilder<string> Diagnostics;
+    pub constructor;
+}
+
+pub type Tree {
+    pub List<int> Nodes;
+    pub List<string> Diagnostics;
+    pub constructor;
+}

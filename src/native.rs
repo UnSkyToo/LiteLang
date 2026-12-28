@@ -94,6 +94,7 @@ pub fn build(
     gc: bool,
     instrumented: bool,
     io: bool,
+    lists: bool,
 ) -> Result<PathBuf, String> {
     let dir = std::path::absolute(path).map_err(|e| e.to_string())?;
     let stem = path
@@ -107,6 +108,7 @@ pub fn build(
     for name in [
         "program.obj",
         "core.obj",
+        "list.obj",
         "io.obj",
         "gc.obj",
         "program.map",
@@ -128,6 +130,9 @@ pub fn build(
         "/NOLOGO",
         "/MACHINE:X64",
         "/SUBSYSTEM:CONSOLE",
+        // Reserve address space for recursive parser frames. Windows commits
+        // stack pages on demand, including for programs with shallow calls.
+        "/STACK:67108864",
         "/INCREMENTAL:NO",
         "/OPT:REF",
         "/OPT:ICF",
@@ -142,6 +147,12 @@ pub fn build(
     for (enabled, source, object, contents) in [
         (gc, "gc.c", "gc.obj", include_str!("../runtime/gc.c")),
         (io, "io.c", "io.obj", include_str!("../runtime/io.c")),
+        (
+            lists,
+            "list.c",
+            "list.obj",
+            include_str!("../runtime/list.c"),
+        ),
     ] {
         if enabled {
             write(&dir.join(source), contents)?;

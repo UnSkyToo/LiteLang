@@ -1,0 +1,3 @@
+int Advance(mut module.State p) throws module.Failure {
+    return module.Next(mut p.Reader, p.Mark(), p.Table)?;
+}

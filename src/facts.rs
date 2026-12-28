@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 /// Keys are function names or Type.method. Edges are in source order.
 #[derive(Debug, Default)]
 pub struct Facts {
+    /// User call site -> ordered concrete or symbolic arguments. Method calls
+    /// use their receiver's type arguments. Values are substituted by mono.
+    pub type_args: HashMap<Span, Vec<Ty>>,
     /// Every expression with a value, including void calls, receivers, and lvalues.
     /// Excludes the syntactic callee itself and the static string in string.From.
     pub types: HashMap<Span, Ty>,

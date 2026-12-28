@@ -1,0 +1,23 @@
+pub type Id {
+    int Index;
+    pub int Value() { return this.Index; }
+}
+
+pub type Item { pub int Size; }
+pub enum Failure { Missing(int) }
+
+pub mutable type Counter {
+    pub mut int Calls;
+    pub constructor;
+}
+
+pub Id CheckedId(int n) {
+    if (n < 0) { return Id(0); }
+    return Id(n);
+}
+
+pub Item Load(mut Counter counter, int size) throws Failure {
+    counter.Calls += 1;
+    if (size == 0) { throw Failure.Missing(counter.Calls); }
+    return Item(size);
+}

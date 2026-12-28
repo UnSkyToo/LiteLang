@@ -1,0 +1,71 @@
+type Fault { string Message; }
+enum Outer { Read(Fault) }
+mutable type Counter { mut int N; }
+type Item {
+    int Value;
+    int? Extra;
+    int Add(int n) { return this.Value + n; }
+}
+
+int Bump(mut Counter c) {
+    c.N += 1;
+    return c.N;
+}
+
+Item? Read(mut Counter c, bool present) {
+    c.N += 1;
+    if (present) { return Some(Item(40, Some(7))); }
+    return None;
+}
+
+int Depth(Option<int?> nested) {
+    if (let inner = nested) {
+        return match (inner) {
+            Option<int>.None => -1,
+            Option<int>.Some(value) => value
+        };
+    }
+    return -2;
+}
+
+Option<int> Load(int mode) throws Fault {
+    if (mode == 2) { throw Fault("bad" + "!"); }
+    if (mode == 1) { return Some(0); }
+    return None;
+}
+
+int? Forward(int mode) throws Outer {
+    return Load(mode)?(Outer.Read);
+}
+
+void Show(int mode) {
+    match (Forward(mode)) {
+        Ok(answer) => {
+            if (let n = answer) { print($"ok {n}"); }
+            else { print("absent"); }
+        }
+        Err(e) => {
+            match (e) { Outer.Read(f) => { print(f.Message); } }
+        }
+    }
+}
+
+int Main() {
+    let a = Depth(None);
+    let b = Depth(Some(Option<int>.None));
+    let d = Depth(Some(Some(0)));
+    print($"{a} {b} {d}");
+    var c = Counter(0);
+    let first = Read(mut c, false)?.Add(Bump(mut c)) ?? Bump(mut c);
+    print($"{first} {c.N}");
+    let next = Read(mut c, true)?.Add(Bump(mut c)) ?? Bump(mut c);
+    print($"{next} {c.N}");
+    let extra = Read(mut c, true)?.Extra ?? 8;
+    let fallback = Some(Item(0, None))?.Extra ?? 9;
+    print($"{extra} {fallback} {c.N}");
+    if (let item = Read(mut c, true)) { print($"{item.Value} {c.N}"); }
+    Show(0);
+    Show(1);
+    Show(2);
+    return 0;
+}

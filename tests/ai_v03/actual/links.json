@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "        Errors: errors, Overflow: overflow\n    } = move builder;",
+      "after": "        Errors: errors, Overflow: overflow, Links: links\n    } = move builder;"
+    },
+    {
+      "before": "                List<Syntax>.From(move functions), List<Syntax>.From(move others), []);",
+      "after": "                List<Syntax>.From(move functions), List<Syntax>.From(move others),\n                List<Link>.From(move links));"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "解构时绑定 Links，再通过 List<Link>.From(move links) 将全部诊断关联按原顺序移交给 Tree，保持已有数据和清理路径不变。"
+}

@@ -1,0 +1,4 @@
+int Main() {
+    print($"{Score(36)} {Score(2)} {Score(-11)}");
+    return 0;
+}

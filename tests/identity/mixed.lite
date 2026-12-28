@@ -1,0 +1,8 @@
+// Negative check. The diagnostic must point to the StmtId argument.
+import ast;
+
+ast.Node? Mix(ast.Tree tree, ast.StmtId statement) {
+    return tree.GetExpr(statement);
+}
+
+int Main() { return 0; }

@@ -215,5 +215,65 @@
     "name": "vertical-tab",
     "source": "\u000b",
     "events": [["Error",0,1,"E0001"]]
+  },
+  {
+    "name": "optional-range",
+    "source": "x?.y??a[1..^2]",
+    "events": [
+      ["Word",0,1], ["Symbol",1,3], ["Word",3,4], ["Symbol",4,6],
+      ["Word",6,7], ["Symbol",7,8], ["Digits",8,9], ["Symbol",9,11],
+      ["Symbol",11,12], ["Digits",12,13], ["Symbol",13,14], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "separated-symbols",
+    "source": "? . ? ? . . ?(",
+    "events": [
+      ["Symbol",0,1], ["Symbol",2,3], ["Symbol",4,5], ["Symbol",6,7],
+      ["Symbol",8,9], ["Symbol",10,11], ["Symbol",12,13], ["Symbol",13,14],
+      ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "adjacent-symbols",
+    "source": "???....?",
+    "events": [
+      ["Symbol",0,2], ["Symbol",2,4], ["Symbol",4,6], ["Symbol",6,7],
+      ["Symbol",7,8], ["Eof",8,8]
+    ]
+  },
+  {
+    "name": "destructure-bindings",
+    "source": "let P{X:x,Y:_}",
+    "events": [
+      ["Word",0,3], ["Word",4,5], ["Symbol",5,6], ["Word",6,7],
+      ["Symbol",7,8], ["Word",8,9], ["Symbol",9,10], ["Word",10,11],
+      ["Symbol",11,12], ["Word",12,13], ["Symbol",13,14], ["Eof",14,14]
+    ]
+  },
+  {
+    "name": "generic-close-and-comparison",
+    "source": "F<List<T>>(x)>=y",
+    "events": [
+      ["Word",0,1], ["Symbol",1,2], ["Word",2,6], ["Symbol",6,7],
+      ["Word",7,8], ["Symbol",8,9], ["Symbol",9,10], ["Symbol",10,11],
+      ["Word",11,12], ["Symbol",12,13], ["Symbol",13,15], ["Word",15,16],
+      ["Eof",16,16]
+    ]
+  },
+  {
+    "name": "symbols-in-text-and-hole",
+    "source": "\uFEFF$\"中?.{x?.y??z}..^:\"",
+    "events": [
+      ["InterpolatedStart",3,5], ["Text",5,10,"中?."], ["HoleStart",10,11],
+      ["Word",11,12], ["Symbol",12,14], ["Word",14,15], ["Symbol",15,17],
+      ["Word",17,18], ["HoleEnd",18,19], ["Text",19,23,"..^:"],
+      ["StringEnd",23,24], ["Eof",24,24]
+    ]
+  },
+  {
+    "name": "error-after-new-symbols",
+    "source": ":^@x",
+    "events": [["Symbol",0,1], ["Symbol",1,2], ["Error",2,3,"E0001"]]
   }
 ]

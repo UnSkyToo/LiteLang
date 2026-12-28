@@ -120,8 +120,14 @@ fn readonly_error_identifies_the_same_call_and_declaration_in_text_and_json() {
     ] {
         let case = Case::new("player", &source);
         let result = case.json("check", &[], 1);
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["diagnostics"].as_array().unwrap().len(), 1);
         let d = &result["diagnostics"][0];
         assert_eq!(d["code"], "E0201", "{result}");
+        assert_eq!(d["phase"], "ownership");
+        for fix in d["fixes"].as_array().unwrap() {
+            assert_ne!(fix["applicability"], "automatic", "{fix}");
+        }
         let use_at = source.find("mut player").unwrap() + "mut ".len();
         let binding = source.find("let player").unwrap() + "let ".len();
         assert_eq!(
@@ -176,7 +182,8 @@ fn readonly_error_identifies_the_same_call_and_declaration_in_text_and_json() {
 
 #[test]
 fn api_describes_value_fields_receivers_and_all_parameter_modes() {
-    let case = Case::new("player", &example("player"));
+    let source = example("player");
+    let case = Case::new("player", &source);
     let api = case.json("api", &["--no-gc"], 0);
     assert_eq!(api["requires_gc"], false);
     let snapshot = named(&api["types"], "Snapshot");
@@ -184,11 +191,21 @@ fn api_describes_value_fields_receivers_and_all_parameter_modes() {
     assert_eq!(named(&snapshot["fields"], "HP")["mutable"], false);
     let player = named(&api["types"], "Player");
     assert_eq!(player["mutable"], true);
+    assert_eq!(player["constructible"], false);
+    // The same field names occur earlier in Snapshot. Anchor each definition
+    // at Player so an incorrect lookup by name alone cannot pass.
+    let owner = source.find("mutable type Player").unwrap();
+    let definition = |name: &str| {
+        let start = owner + source[owner..].find(name).unwrap();
+        json!({"file":"player.lite","start":start,"end":start + name.len()})
+    };
     assert_eq!(
         player["fields"],
         json!([
-            {"name":"Name","type":"string","mutable":false},
-            {"name":"HP","type":"int","mutable":true}
+            {"name":"Name","type":"string","mutable":false,"public":false,
+             "definition":definition("Name")},
+            {"name":"HP","type":"int","mutable":true,"public":false,
+             "definition":definition("HP")}
         ])
     );
     let save = named(&player["methods"], "Save");

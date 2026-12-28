@@ -5,13 +5,18 @@ use crate::facts::Facts;
 use std::collections::HashMap;
 
 mod body;
+mod borrow;
 mod calls;
 mod control;
 mod declarations;
 mod expr;
 mod failures;
 mod flow;
+mod generic;
+mod lists;
+mod option;
 mod text;
+use borrow::Loan;
 use flow::{BlockId, Flow, Op, Slot};
 #[cfg(test)]
 mod tests;
@@ -64,6 +69,12 @@ fn reserved(name: &str) -> bool {
             | "print"
             | "Shared"
             | "StringBuilder"
+            | "List"
+            | "ListView"
+            | "ListBuilder"
+            | "Option"
+            | "Some"
+            | "None"
     )
 }
 
@@ -79,20 +90,23 @@ struct Checker<'a, 'out> {
     scope: usize,
     flow: Flow,
     loans: Vec<Loan>,
+    loops: borrow::Loops,
+    extra: Extra,
 }
 
+#[derive(Default)]
+struct Extra {
+    // Context-free argument types, scoped to this function.
+    inferred: HashMap<Span, Ty>,
+}
+
+#[derive(Clone)]
 struct Local {
     slot: Slot,
     name: Name,
     value: Value,
     rebind: bool,
     owned: bool,
-}
-
-struct Loan {
-    local: usize,
-    write: bool,
-    span: Span,
 }
 
 #[derive(Clone)]
@@ -121,6 +135,8 @@ enum Constant {
     Text(std::rc::Rc<str>),
     // A successful slice has a known size even if its source is dynamic.
     ByteLength(i32),
+    Count(i32),
+    Present(bool),
 }
 
 impl Value {
@@ -160,12 +176,14 @@ impl Checker<'_, '_> {
         {
             return;
         }
-        let code =
-            if matches!(actual, Ty::Null | Ty::Shared(..)) || matches!(expected, Ty::Shared(..)) {
-                "E0401"
-            } else {
-                "E0104"
-            };
+        let code = if matches!(actual, Ty::Option(_)) || matches!(expected, Ty::Option(_)) {
+            "E1101"
+        } else if matches!(actual, Ty::Null | Ty::Shared(..)) || matches!(expected, Ty::Shared(..))
+        {
+            "E0401"
+        } else {
+            "E0104"
+        };
         self.errors.push(mismatch(code, span, expected, actual));
     }
 }

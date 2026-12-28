@@ -24,8 +24,23 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
         };
         if let Some(&(owner, f)) = declarations.get(site) {
             let receiver = if f.mutable { "mut " } else { "" };
-            let prefix =
-                owner.map_or_else(String::new, |t| format!("{}.", display_name(&t.name.text)));
+            let generic = |params: &[Name]| {
+                if params.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "<{}>",
+                        params
+                            .iter()
+                            .map(|p| p.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            };
+            let prefix = owner.map_or_else(String::new, |t| {
+                format!("{}{}.", display_name(&t.name.text), generic(&t.type_params))
+            });
             let args = f
                 .params
                 .iter()
@@ -44,9 +59,10 @@ pub(super) fn attach_signatures(program: &Program, errors: &mut [Diagnostic]) {
                 .as_ref()
                 .map_or_else(String::new, |r| format!(" throws {}", r.ty));
             error.callee_signature = Some(format!(
-                "{receiver}{} {prefix}{}({args}){suffix}",
+                "{receiver}{} {prefix}{}{}({args}){suffix}",
                 f.ret.ty,
-                display_name(&f.name.text)
+                display_name(&f.name.text),
+                generic(&f.type_params)
             ));
         } else {
             error.callee_signature = match error.actual_type.as_deref() {
@@ -83,11 +99,14 @@ impl Checker<'_, '_> {
         if let Some(r) = &self.function.throws {
             d.expected_type = Some(r.ty.to_string());
             d = d.related(r.span, "expected_error");
-            if let Ty::Named(owner) = &r.ty
-                && let Some(en) = self.symbols.enums.get(owner.as_str())
+            if let Some((owner, types)) = generic::parts(&r.ty)
+                && let Some(en) = self.symbols.enums.get(owner)
             {
                 for v in &en.variants {
-                    if v.payload.as_ref().is_some_and(|p| &p.ty == actual) {
+                    if v.payload
+                        .as_ref()
+                        .is_some_and(|p| &p.ty.substitute(&en.type_params, types) == actual)
+                    {
                         d.candidates.push((
                             format!("{}.{}", display_name(owner), v.name.text),
                             v.name.span,
@@ -117,7 +136,7 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn throw(&mut self, span: Span, expr: &Expr) {
-        let v = self.expr(expr);
+        let v = self.expr_expected(expr, self.function.throws.as_ref().map(|t| &t.ty));
         if v.ty != Ty::Error && self.function.throws.as_ref().is_none_or(|r| r.ty != v.ty) {
             let message = match &self.function.throws {
                 Some(r) => format!("throw 需要 {}，实际为 {}", r.ty, v.ty),
@@ -138,13 +157,17 @@ impl Checker<'_, '_> {
         let (value, actual) = self.handled_operand(operand);
         let Some(actual) = actual else {
             if value.ty != Ty::Error {
-                let mut d = Diagnostic::new("E0802", span, "? 只能用于声明了 throws 的调用");
+                let mut d = if matches!(value.ty, Ty::Option(_)) {
+                    Diagnostic::new("E1101", span, "? 只传播调用错误，不能传播可选值的缺失")
+                } else {
+                    Diagnostic::new("E0802", span, "? 只能用于声明了 throws 的调用")
+                };
                 if let Some(at) = self.call_sites.get(&operand.span) {
                     d = d.related(*at, "callee_declaration");
                 }
                 self.errors.push(d);
             }
-            return value;
+            return Value::new(Ty::Error);
         };
         let expected = self.function.throws.as_ref().map(|r| &r.ty);
         let error = if let Some(target) = mapping {
@@ -182,7 +205,7 @@ impl Checker<'_, '_> {
         let path = display_name(&target.text);
         let variant = target.text.rsplit_once('.').and_then(|(owner, name)| {
             let en = self.symbols.enums.get(owner)?;
-            Some((owner, en.variants.iter().find(|v| v.name.text == name)?))
+            Some((owner, en, en.variants.iter().find(|v| v.name.text == name)?))
         });
         let mut d = self.failure(
             "E0803",
@@ -190,15 +213,18 @@ impl Checker<'_, '_> {
             actual,
             format!("不能用 {path} 映射 {actual}，目标必须是当前函数错误枚举的分支"),
         );
-        if let Some((owner, v)) = variant {
+        if let Some((owner, en, v)) = variant {
             d = d.related(v.name.span, "mapping_variant");
-            if matches!(expected,Some(Ty::Named(n)) if n==owner) {
+            if let Some((n, types)) = expected.and_then(generic::parts)
+                && n == owner
+            {
                 if let Some(payload) = &v.payload {
-                    if &payload.ty == actual {
+                    let payload = payload.ty.substitute(&en.type_params, types);
+                    if &payload == actual {
                         return None;
                     }
-                    d.expected_type = Some(payload.ty.to_string());
-                    d.message = format!("{path} 需要载荷 {}，实际错误类型为 {actual}", payload.ty);
+                    d.expected_type = Some(payload.to_string());
+                    d.message = format!("{path} 需要载荷 {payload}，实际错误类型为 {actual}");
                 } else {
                     d.message = format!("{path} 没有载荷，无法保留 {actual}");
                 }

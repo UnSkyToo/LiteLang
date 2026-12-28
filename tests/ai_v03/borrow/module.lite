@@ -1,0 +1,23 @@
+pub enum Failure { Invalid(int) }
+
+pub mutable type Cursor {
+    pub mut int Position;
+    pub constructor;
+}
+
+pub mutable type State {
+    pub mut Cursor Reader;
+    pub mut int Calls;
+    pub List<int> Table;
+    pub constructor;
+    pub mut int Mark() {
+        this.Calls += 1;
+        return this.Reader.Position;
+    }
+}
+
+pub int Next(mut Cursor c, int mark, List<int> table) throws Failure {
+    c.Position += 1;
+    if (mark >= table.Count || table[mark] < 0) { throw Failure.Invalid(mark); }
+    return table[mark];
+}

@@ -1,0 +1,84 @@
+int Length(ListView<List<int>> rows) {
+    return rows.Count;
+}
+
+int Read(List<int> row) {
+    return row[0];
+}
+
+int Sum(ListView<List<int>> rows) {
+    var total = 0;
+    foreach (let row in rows) { total += Read(row); }
+    return total;
+}
+
+List<int> Save(ListView<List<int>> rows) {
+    foreach (let row in rows) { return row; }
+    return rows[0];
+}
+
+void Fill(mut ListBuilder<List<int>> rows, int first) {
+    var i = 0;
+    while (i < 64) {
+        rows.Add([first + i]);
+        i += 1;
+    }
+}
+
+// Each pair of outer Count reads brackets one operation in probe.c.
+// The spare capacity must not be copied. Refill before reading either message.
+List<int> Measure() {
+    var b = ListBuilder<List<int>>();
+    b.Reserve(128);
+    Fill(mut b, 65);
+
+    let before = b.Count;
+    let first = b.ToList();
+    let copied = first.Count;
+
+    b.Clear();
+    Fill(mut b, 67);
+    let reused = b.Count;
+    let second = List<List<int>>.From(move b);
+    let moved = second.Count;
+
+    let a = first.Count;
+    let part = first[1..63];
+    let z = first.Count;
+
+    let c = first.Count;
+    let length = Length(part);
+    let d = first.Count;
+
+    let e = first.Count;
+    let total = Sum(part);
+    let f = first.Count;
+
+    let g = first.Count;
+    let saved = Save(part);
+    let h = first.Count;
+
+    // Empty interval estimates marker overhead at the same timer resolution.
+    let j = first.Count;
+    let k = first.Count;
+
+    if (before + copied + reused + moved != 256) { return []; }
+    if (a + z + c + d + e + f + g + h + j + k != 640) { return []; }
+    if (length != 62 || total != 5983) { return []; }
+    var i = 0;
+    while (i < 64) {
+        if (first[i][0] != 65 + i || second[i][0] != 67 + i) { return []; }
+        i += 1;
+    }
+    return saved;
+}
+
+int Main() {
+    var i = 0;
+    while (i < 1024) {
+        let kept = Measure();
+        if (kept.Count != 1 || kept[0] != 66) { return 1; }
+        i += 1;
+    }
+    return 0;
+}

@@ -1,0 +1,97 @@
+// Build beside selfhost/ast.lite and scanner.lite. Success prints A14 storage.
+import ast;
+import scanner;
+
+ast.Node Leaf(string kind, scanner.Span at, string text) {
+    return ast.Node(kind, at, List<ast.Edge>(), text, "");
+}
+
+bool First(ast.Tree tree, ast.ExprId id) {
+    if (let node = tree.GetExpr(id)) {
+        if (node.Kind != "Name" || node.Data != "x") { return false; }
+        if (node.Location.Start != 0 || node.Location.End != tree.Source.ByteLength) {
+            return false;
+        }
+        if (let at = tree.NameLocation(id)) {
+            return at.Start == tree.Source.ByteLength - 2 && at.End == at.Start + 1;
+        }
+    }
+    return false;
+}
+
+int Check(ast.Tree tree, ast.Tree other, ast.ExprId id) {
+    if (!First(tree, id)) { return 10; }
+    if (let zero = tree.ExprAt(0)) {
+        if (!First(tree, zero)) { return 11; }
+    } else { return 12; }
+    if (let bad = tree.ExprAt(-1)) { return 13; }
+    if (let bad = tree.ExprAt(4097)) { return 14; }
+    if (let bad = other.GetExpr(id)) { return 15; }
+    if (let bad = other.Get(tree.Root)) { return 16; }
+    if (let foreign = other.ExprAt(0)) {
+        if (let bad = tree.GetExpr(foreign)) { return 17; }
+    } else { return 18; }
+    if (let stmt = tree.Root.AsStmt()) {
+        if (let node = tree.GetStmt(stmt)) {
+            if (node.Kind != "Return" || node.Children.Count != 1) { return 19; }
+            if (let child = node.Children[0].Child.AsExpr()) {
+                if (!First(tree, child)) { return 20; }
+            } else { return 21; }
+        } else { return 22; }
+    } else { return 23; }
+    if (let bad = tree.Root.AsExpr()) { return 24; }
+    if (tree.ErrorCount() != 100 || !tree.Truncated) { return 25; }
+    let errors = tree.Diagnostics;
+    if (errors[0].Found != "first" || errors[1].Found != "second" ||
+        errors[2].Found != "longer" || errors[3].Found != "later-code" ||
+        errors[4].Found != "later-start") { return 26; }
+    print("A14 storage");
+    return 0;
+}
+
+ast.Diagnostic Error(string code, int start, int end, string found) {
+    let at = scanner.Span(start, end);
+    return ast.Diagnostic(code, at, "expression", found, "error_node", at);
+}
+
+int Main() {
+    var session = ast.NewSession();
+    var b = ast.Start(mut session);
+    let source = "(// x 中文\r\nx)";
+    let span = scanner.Span(0, source.ByteLength);
+    let first = b.Add(Leaf("Name", span, "x"));
+    if (b.Get(first).Data != "x") { return 1; }
+    var i = 0;
+    while (i < 4096) {
+        b.Add(Leaf("Integer", span, $"{i}"));
+        i += 1;
+    }
+    if (b.Get(first).Data != "x") { return 2; }
+    let root = b.Add(ast.Node("Return", span, [ast.Edge("value", first)], "", ""));
+    b.Report(Error("E0005", 1, 2, "later-start"));
+    b.Report(Error("E0006", 0, 1, "later-code"));
+    b.Report(Error("E0005", 0, 2, "longer"));
+    b.Report(Error("E0005", 0, 1, "first"));
+    b.Report(Error("E0005", 0, 1, "second"));
+    while (b.ErrorCount() < 100) { b.Report(Error("E0005", 2, 3, "more")); }
+    b.Report(Error("E0005", 3, 4, "overflow"));
+    let tree = ast.Finish(move b, source, root, false);
+    if (tree.StoredCount() != 4098) { return 3; }
+
+    // Same local index and same revision, but a different session.
+    var otherSession = ast.NewSession();
+    var separate = ast.Start(mut otherSession);
+    let zero = separate.Add(Leaf("Name", span, "x"));
+    let foreign = ast.Finish(move separate, source, zero, false);
+    if (let original = first.AsExpr()) {
+        if (let wrong = foreign.GetExpr(original)) { return 15; }
+    } else { return 5; }
+    if (let wrong = tree.Get(zero)) { return 16; }
+
+    var next = ast.Start(mut session);
+    let value = next.Add(Leaf("Name", span, "y"));
+    let ret = next.Add(ast.Node("Return", span, [ast.Edge("value", value)], "", ""));
+    let other = ast.Finish(move next, "(// x 中文\r\ny)", ret, false);
+    if (let id = first.AsExpr()) { return Check(tree, other, id); }
+    return 4;
+}

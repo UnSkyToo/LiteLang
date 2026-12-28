@@ -1,0 +1,7 @@
+int Bonus() { return true; }
+
+int Score(int total) {
+    let groups = 4
+    let divisor = ;
+    return module.PerGroup(total, divisor) + Bonus();
+}

@@ -1,18 +1,29 @@
 import std.ascii;
 
 pub type Span {
-    int Start;
-    int End;
+    pub int Start;
+    pub int End;
+    pub constructor;
 }
 
+// Copy the whole cursor for lookahead. Use each copy with the original source.
 pub mutable type Cursor {
     mut int Position;
 }
 
+pub Cursor CreateCursor() {
+    return Cursor(0);
+}
+
+pub int Offset(Cursor cursor) {
+    return cursor.Position;
+}
+
 pub type Diagnostic {
-    string Code;
-    Span Location;
-    string Message;
+    pub string Code;
+    pub Span Location;
+    pub string Message;
+    pub constructor;
 }
 
 pub enum TokenKind {
@@ -21,18 +32,20 @@ pub enum TokenKind {
 }
 
 pub type Token {
-    TokenKind Kind;
-    Span Location;
+    pub TokenKind Kind;
+    pub Span Location;
+    pub constructor;
 }
 
 pub enum LexStep { Found(Token), End(Span) }
 pub enum PartEnd { Quote, Hole }
 
 pub type StringPart {
-    Span Location;
-    string Value;
-    Span Delimiter;
-    PartEnd End;
+    pub Span Location;
+    pub string Value;
+    pub Span Delimiter;
+    pub PartEnd End;
+    pub constructor;
 }
 
 bool At(string source, int pos, byte expected) {
@@ -72,7 +85,7 @@ bool Symbol(byte b) {
            b == b'[' || b == b']' || b == b',' || b == b'.' ||
            b == b';' || b == b'?' || b == b'=' || b == b'!' ||
            b == b'<' || b == b'>' || b == b'+' || b == b'-' ||
-           b == b'*' || b == b'/' || b == b'%';
+           b == b'*' || b == b'/' || b == b'%' || b == b':' || b == b'^';
 }
 
 bool SymbolPair(byte first, byte second) {
@@ -80,7 +93,9 @@ bool SymbolPair(byte first, byte second) {
         return first == b'=' || first == b'!' || first == b'<' ||
                first == b'>' || first == b'+' || first == b'-';
     }
-    return (first == b'=' && second == b'>') ||
+    return (first == b'?' && (second == b'.' || second == b'?')) ||
+           (first == b'.' && second == b'.') ||
+           (first == b'=' && second == b'>') ||
            (first == b'&' && second == b'&') ||
            (first == b'|' && second == b'|');
 }

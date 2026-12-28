@@ -1,0 +1,13 @@
+string Label(module.Expr e) {
+    return match (e) {
+        module.Expr.Number(_) => "Number",
+        module.Expr.Error(_) => "Error"
+    };
+}
+
+module.Span Bounds(module.Expr e) {
+    match (e) {
+        module.Expr.Number(at) => { return at; }
+        module.Expr.Error(at) => { return at; }
+    }
+}

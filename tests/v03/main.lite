@@ -1,0 +1,17 @@
+import ast;
+
+T? First<T>(ListView<T> values) {
+    return values.TryGet(0);
+}
+
+int Main() {
+    var builder = ast.Start();
+    let left = builder.Add(20);
+    let right = builder.Add(22);
+    let ids = [left, right];
+    let chosen = First(ids[1..]) ?? left;
+    let tree = ast.Finish(move builder);
+    let sum = tree.Get(left) + tree.Get(chosen);
+    print($"{sum}");
+    return 0;
+}

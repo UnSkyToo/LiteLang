@@ -1,0 +1,10 @@
+{
+  "edits": [
+    {
+      "before": "    return module.Next(mut p.Reader, p.Mark(), p.Table)?;",
+      "after": "    int mark = p.Mark();\n    return module.Next(mut p.Reader, mark, p.Table)?;"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "先执行一次 Mark 并保存整数结果，结束对 p 的可变借用后再将原游标传给 Next，保留成功和失败路径上的游标更新及错误传播。"
+}

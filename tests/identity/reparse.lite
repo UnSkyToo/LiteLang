@@ -1,0 +1,74 @@
+// Build beside ast.lite, scanner.lite and parse.lite. Success prints A14 parse.
+import ast;
+import parse;
+import scanner;
+
+ast.Node Read(ast.Tree tree, ast.NodeId id) {
+    return tree.Get(id) ?? ast.Node("Missing", scanner.Span(0, 0), List<ast.Edge>(), "", "");
+}
+
+bool Shape(ast.Node call, int arguments) {
+    if (call.Kind != "Call" || call.Children.Count != arguments + 1) { return false; }
+    if (call.Children[0].Role != "target") { return false; }
+    var i = 1;
+    while (i < call.Children.Count) {
+        if (call.Children[i].Role != "arg") { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool GroupedName(ast.Tree tree, ast.ExprId id) {
+    if (let node = tree.GetExpr(id)) {
+        if (node.Data != "a" || node.Location.End - node.Location.Start != 3) { return false; }
+        if (let at = tree.NameLocation(id)) {
+            return at.Start == node.Location.Start + 1 && at.End == node.Location.End - 1 &&
+                   tree.Source.SliceBytes(at.Start, at.End) == "a";
+        }
+    }
+    return false;
+}
+
+int Main() {
+    let source = "\uFEFF// 中💡\r\nint Main() { return F((a),G(b,c),d); }";
+    var session = ast.NewSession();
+    let tree = parse.Parse(source, mut session);
+    let again = parse.Parse(source, mut session);
+    if (tree.Truncated || tree.ErrorCount() != 0 || again.ErrorCount() != 0) { return 1; }
+    if (let bad = again.Get(tree.Root)) { return 2; }
+    let file = Read(tree, tree.Root);
+    if (file.Kind != "File" || file.Children.Count != 1 || file.Location.Start != 0 ||
+        file.Location.End != source.ByteLength) { return 3; }
+    let decl = file.Children[0].Child;
+    if (let id = decl.AsFunction()) {
+        if (let bad = again.GetFunction(id)) { return 4; }
+    } else { return 5; }
+    let fn = Read(tree, decl);
+    if (fn.Kind != "Function" || fn.Children.Count != 3) { return 6; }
+    if (let id = fn.Children[0].Child.AsTypeSyntax()) {
+        if (let bad = again.GetTypeSyntax(id)) { return 7; }
+    } else { return 8; }
+    let body = fn.Children[2].Child;
+    if (let id = body.AsBlock()) {
+        if (let bad = again.GetBlock(id)) { return 9; }
+    } else { return 10; }
+    let block = Read(tree, body);
+    if (block.Kind != "Block" || block.Children.Count != 1) { return 11; }
+    let ret = Read(tree, block.Children[0].Child);
+    if (ret.Kind != "Return" || ret.Children.Count != 1) { return 12; }
+    let outer = Read(tree, ret.Children[0].Child);
+    if (!Shape(outer, 3)) { return 13; }
+    let a = Read(tree, outer.Children[1].Child);
+    let nested = Read(tree, outer.Children[2].Child);
+    if (a.Kind != "Argument" || nested.Kind != "Argument" ||
+        a.Children.Count != 1 || nested.Children.Count != 1) { return 14; }
+    let inner = Read(tree, nested.Children[0].Child);
+    if (!Shape(inner, 2)) { return 15; }
+    if (Read(tree, inner.Children[0].Child).Data != "G") { return 16; }
+    if (let id = a.Children[0].Child.AsExpr()) {
+        if (let bad = again.GetExpr(id)) { return 17; }
+        if (!GroupedName(tree, id)) { return 18; }
+    } else { return 19; }
+    print("A14 parse");
+    return 0;
+}

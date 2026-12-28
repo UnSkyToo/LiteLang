@@ -1,0 +1,3 @@
+pub int PerGroup(int total, int groups) {
+    return total / groups;
+}

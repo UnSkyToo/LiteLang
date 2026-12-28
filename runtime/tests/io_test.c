@@ -22,6 +22,11 @@ static void invalid(const char *data, DWORD size, int32_t start, int32_t end) {
     assert(!lite_io_read(&s, &error) && !s);
     assert(!error.tag && !error.padding && error.value == start && error.end == end);
     assert(CloseHandle(input));
+    input = pipe_input(data, size);
+    LiteInputError full;
+    assert(!lite_io_read_full(&s, &full) && !s);
+    assert(full.base.value == start && full.base.end == end && full.input_length == (int32_t)size);
+    assert(CloseHandle(input));
 }
 
 static void redirected(void) {

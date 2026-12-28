@@ -1,0 +1,51 @@
+import std.io;
+import ast;
+import parse;
+import encode;
+
+int ToolFailure(string message) {
+    return match (io.WriteErrorLine(message)) {
+        Ok => 2,
+        Err(_) => 2
+    };
+}
+
+int OutputFailure(io.OutputError error) {
+    return match (error) {
+        io.OutputError.Stdout(code) => ToolFailure($"stdout {code}"),
+        io.OutputError.Stderr(_) => 2
+    };
+}
+
+int InputFailure(io.InputError error) {
+    return match (error) {
+        io.InputError.InvalidUtf8(at) => match (encode.InvalidUtf8(at.Start, at.End, at.InputLength)) {
+            Ok(status) => status,
+            Err(reason) => OutputFailure(reason)
+        },
+        io.InputError.IoError(code) => {
+            if (code == -1) { yield ToolFailure("stdin -1, redirect a file or pipe to stdin"); }
+            yield ToolFailure($"stdin {code}");
+        },
+        io.InputError.TooLarge(limit) => ToolFailure($"input limit {limit}")
+    };
+}
+
+int Run(string source) {
+    var session = ast.NewSession();
+    let tree = parse.Parse(source, mut session);
+    return match (encode.WriteTree(tree)) {
+        Ok(status) => status,
+        Err(error) => match (error) {
+            encode.Failure.Output(reason) => OutputFailure(reason),
+            encode.Failure.InvalidTree => ToolFailure("invalid parser node ID")
+        }
+    };
+}
+
+int Main() {
+    return match (io.ReadStdinUtf8()) {
+        Ok(source) => Run(source),
+        Err(error) => InputFailure(error)
+    };
+}

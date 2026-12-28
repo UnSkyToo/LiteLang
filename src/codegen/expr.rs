@@ -29,6 +29,23 @@ impl Emitter<'_, '_> {
         self.store(dst, &value);
     }
 
+    // The old binding can still be on a cleanup stack shared by two paths.
+    // Every owned pointer (including pointers inside a tagged payload) has
+    // a null-safe release operation, so the empty slot needs no extra flag.
+    pub(super) fn take(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
+        let src = self.place(expr)?;
+        self.move_to(dst, &src);
+        self.store(
+            &src,
+            if matches!(src.ty, Ty::Named(_)) {
+                "zeroinitializer"
+            } else {
+                "null"
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn transfer(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
         // Arm results, yields and constructor fields all have a fresh
         // destination. Share it across branches instead of allocating a
@@ -57,12 +74,8 @@ impl Emitter<'_, '_> {
     pub(super) fn place(&mut self, expr: &Expr) -> IrResult<Slot> {
         match &expr.kind {
             ExprKind::Name(name) => self
-                .frame
-                .locals
-                .iter()
-                .rev()
-                .find(|(n, _)| n == &name.text)
-                .map(|(_, v)| v.clone())
+                .local(name)
+                .map(|local| local.slot.clone())
                 .ok_or_else(|| format!("unknown local {}", name.text)),
             ExprKind::String(text) => {
                 // Literals have static storage. Borrowing one, including for
@@ -79,7 +92,7 @@ impl Emitter<'_, '_> {
                 let object = if let Ty::Shared(name, _) = self.ty(base)? {
                     let handle = self.temp(base)?;
                     Slot {
-                        ty: Ty::Named(name),
+                        ty: Ty::Named(name.name),
                         addr: self.load(&handle),
                     }
                 } else {
@@ -101,6 +114,18 @@ impl Emitter<'_, '_> {
     fn write_expr(&mut self, expr: &Expr, dst: &Slot) -> IrResult<()> {
         use ExprKind::*;
         let value = match &expr.kind {
+            Error | Generic(..) | FromEnd(_) | SharedGeneric(..) => {
+                return Err(format!("unexpected expression at byte {}", expr.span.start));
+            }
+            Move(src) => return self.take(dst, src),
+            List(items) => return self.list_literal(dst, items, expr.span),
+            Index(base, index) => return self.list_index(dst, base, index, expr.span),
+            Slice(base, start, end) => {
+                return self.list_slice(dst, base, start.as_deref(), end.as_deref(), expr.span);
+            }
+            OptionalMember(base, name) => {
+                return self.optional_member(dst, base, name, None, expr.span);
+            }
             Byte(n) => n.to_string(),
             Char(ch) => (*ch as u32).to_string(),
             Block(body) => return self.block_value(body, dst),
@@ -119,6 +144,9 @@ impl Emitter<'_, '_> {
             Interpolate(parts) => self.interpolate(parts)?,
             Member(base, variant) if self.enum_name(base) => {
                 return self.construct(dst, &variant.text, None);
+            }
+            Member(base, name) if is_collection(&self.ty(base)?) => {
+                return self.list_property(dst, base, &name.text);
             }
             Member(base, _) if self.ty(base)? == Ty::View => {
                 let v = self.place(base)?;
@@ -150,6 +178,7 @@ impl Emitter<'_, '_> {
                     UnOp::Not => self.result(format!("xor i1 {arg}, true")),
                 }
             }
+            Binary(BinOp::Coalesce, left, right) => return self.coalesce(dst, left, right),
             Binary(op @ (BinOp::And | BinOp::Or), left, right) => {
                 let lhs = self.init(left)?;
                 let cond = self.load(&lhs);
@@ -206,7 +235,7 @@ impl Emitter<'_, '_> {
             let dst = self.field(&object, i);
             self.move_to(&dst, src);
         }
-        // Strings now belong to the shared object. Only remove the temporary
+        // Fields now belong to the shared object. Only remove the temporary
         // roots, preserving stack order with respect to outer roots.
         while self.frame.cleanups.len() > mark {
             if let Some(Cleanup::Pop(root)) = self.frame.cleanups.pop() {
@@ -248,9 +277,13 @@ impl Emitter<'_, '_> {
 
     fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> IrResult<String> {
         use BinOp::*;
-        let a = self.temp(left)?;
+        let a = if self.borrows_element(left) || matches!(&left.kind, ExprKind::String(_)) {
+            self.place(left)?
+        } else {
+            self.temp(left)?
+        };
         let x = self.load_as(&a, &Ty::Int);
-        let b = self.temp(right)?;
+        let b = self.place(right)?;
         let y = self.load_as(&b, &Ty::Int);
         if a.ty == Ty::String {
             if op == Add {

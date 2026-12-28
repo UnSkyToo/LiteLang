@@ -1,0 +1,64 @@
+enum Entry { Text(string), Empty }
+
+string Text(Entry e) {
+    return match (e) { Entry.Text(s) => s, Entry.Empty => "empty" };
+}
+
+List<Entry> Snapshot() {
+    var b = ListBuilder<Entry>();
+    b.Reserve(8);
+    if (b.Count != 0 || b.Capacity < 8) { return []; }
+    b.Add(Entry.Text("A" + "B"));
+    b.Add(Entry.Empty);
+    let snap = b.ToList();
+    b[0] = Entry.Text("C" + "D");
+    b.Set(1, Entry.Text("E" + "F"));
+    let last = b.RemoveLast();
+    let copy = b.Get(0);
+    var i = 0;
+    while (i < 513) {
+        b.Add(Entry.Text($"step{i}"));
+        i += 1;
+    }
+    let capacity = b.Capacity;
+    let tail = b[^1];
+    b.Clear();
+    b.Reserve(1);
+    if (b.Count != 0 || b.Capacity != capacity) { return []; }
+    b.Add(Entry.Text("re" + "used"));
+    print($"{Text(copy)} {Text(last)} {Text(tail)} {Text(b[0])}");
+    return snap;
+}
+
+int Count(List<int> values) { return values.Count; }
+
+int Trace(int value) {
+    print($"{value}");
+    return value;
+}
+
+int Main() {
+    let snapshot = Snapshot();
+    let nested = [snapshot, [Entry.Text("G" + "H")]];
+    let inner = nested.Slice(0, 1);
+    print($"{Text(inner[0][0])} {Text(snapshot[^1])} {Text(nested[1][0])}");
+    let a = [10, b'A', 30];
+    let v = a.View(1, 3);
+    let sub = v[..1];
+    let missing = sub.TryGet(-1) ?? 99;
+    let edge = a.TryGet(3) ?? 88;
+    let empty = List<int>();
+    print($"{sub.Get(0)} {missing} {edge} {Count([])} {empty.Count}");
+    print($"{a[..].Count} {a[3..3].Count} {a[^0..].Count} {v.View(1, 2)[0]}");
+    print($"{a.IsValidIndex(3)} {a.IsValidRange(3, 3)} {v.IsValidRange(2, 1)}");
+    var b = ListBuilder<int>();
+    b.Reserve(4);
+    if (b.IsValidIndex(0) || !b.IsValidRange(0, 0)) { return 1; }
+    b.Add(7);
+    let one = b.TryGet(0) ?? 0;
+    let two = b.TryGet(1) ?? 0;
+    print($"{one} {two} {b.IsValidRange(0, 2)}");
+    b[Trace(0)] = Trace(42);
+    if (b[0] != 42) { return 2; }
+    return 0;
+}

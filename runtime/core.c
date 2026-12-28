@@ -9,6 +9,12 @@ static void fail(const char *message) {
     exit(EXIT_FAILURE);
 }
 
+int32_t lite_next_identity(void) {
+    static int32_t last;
+    if (last == INT32_MAX) fail("identity space exhausted");
+    return ++last;
+}
+
 void lite_panic(int32_t line, int32_t column, int32_t kind) {
     fprintf(stderr, "lite: %d:%d: %s\n", line, column,
             kind == 2 ? "division by zero" : "integer overflow");
@@ -19,17 +25,34 @@ void lite_panic(int32_t line, int32_t column, int32_t kind) {
 static uint64_t calls;
 static uint64_t live;
 static uint64_t copied;
+static uint64_t list_copies;
+static uint64_t list_retains;
+static uint64_t list_releases;
 
 uint64_t lite_test_allocations(void) { return calls; }
 uint64_t lite_test_copied_bytes(void) { return copied; }
 void lite_test_note_copy(uint64_t len) { copied += len; }
 
-void lite_report(void) {
-    /* Opt in only for the scan benchmark. Keep existing probe output stable. */
+/* Keep the report linkable even when the program does not use list.obj. */
+uint64_t lite_test_list_copies(void) { return list_copies; }
+uint64_t lite_test_list_retains(void) { return list_retains; }
+uint64_t lite_test_list_releases(void) { return list_releases; }
+void lite_test_note_list_copy(uint64_t count) { list_copies += count; }
+void lite_test_note_list_retain(void) { ++list_retains; }
+void lite_test_note_list_release(void) { ++list_releases; }
+
+static int report_enabled(const char *name) {
     size_t size;
     char flag[2];
-    if (!getenv_s(&size, flag, sizeof(flag), "LITE_TEST_COPIES") && size == 2 && flag[0] == '1')
+    return !getenv_s(&size, flag, sizeof(flag), name) && size == 2 && flag[0] == '1';
+}
+
+void lite_report(void) {
+    if (report_enabled("LITE_TEST_COPIES"))
         fprintf(stderr, "lite:copy bytes=%llu\n", copied);
+    if (report_enabled("LITE_TEST_LIST"))
+        fprintf(stderr, "lite:list copies=%llu retains=%llu releases=%llu\n",
+                list_copies, list_retains, list_releases);
     fprintf(stderr, "lite:alloc calls=%llu live=%llu\n", calls, live);
 }
 #endif

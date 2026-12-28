@@ -1,3 +1,4 @@
+mod fix;
 mod native;
 
 use lite::{ProjectError, report};
@@ -7,7 +8,9 @@ use std::{env, path::Path, process::ExitCode};
 const USAGE: &str = "lite check FILE.lite [--no-gc] [--json]
 lite api   FILE.lite|std.io|std.ascii [--no-gc] [--json]
 lite build FILE.lite [--no-gc] [--json] [--test-runtime]
+lite fix   FILE.lite [--no-gc] [--json] [--apply]
 
+--apply         仅用于 fix，复查后写入可靠的自动修复。默认只预览
 --no-gc         拒绝从 Main 或库的公开入口可达的追踪式 GC 依赖
 --json          写出版本 1 的 JSON 结果，api 默认启用
 --test-runtime  仅用于验收，强制回收并向 stderr 报告分配与存活计数";
@@ -64,27 +67,33 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
             println!("lite {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
-        "check" | "api" | "build" => (),
+        "check" | "api" | "build" | "fix" => (),
         _ => return Err(USAGE.into()),
     }
     let mut file = None;
     let mut no_gc = false;
     let mut instrumented = false;
+    let mut apply = false;
     for arg in rest {
         match arg.as_str() {
             "--json" => (),
             "--no-gc" => no_gc = true,
             "--test-runtime" if command == "build" => instrumented = true,
+            "--apply" if command == "fix" => apply = true,
             name if !name.starts_with('-') && file.is_none() => file = Some(name),
             _ => return Err(format!("无效参数 {arg}\n{USAGE}")),
         }
     }
     let file = file.ok_or(USAGE)?;
+    if command == "fix" {
+        return fix::run(file, no_gc, apply, json);
+    }
     let api = command == "api";
     let checked = match lite::check_project(file, api, no_gc) {
         Ok(checked) => checked,
         Err(ProjectError::Tool(message)) => return Err(message),
         Err(ProjectError::Source(sources, mut diagnostics)) => {
+            fix::classify(&mut diagnostics);
             if json {
                 println!("{}", report::project_errors(&sources, &mut diagnostics));
             } else {
@@ -101,21 +110,34 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
     let gc = deps.requires_gc("Main");
     let output = if command == "build" {
         let io = !deps.io("Main").is_empty();
+        let program = &checked.native;
         let ir = lite::codegen::emit_project(
-            &checked.program,
-            &checked.facts,
-            &deps.reachable,
+            &program.program,
+            &program.facts,
+            &program.reachable,
             &checked.sources,
             instrumented,
             io,
         )?;
-        Some(native::build(Path::new(file), &ir, gc, instrumented, io)?)
+        let lists = ir.contains("@lite_list_");
+        let path = Path::new(file);
+        let exe = native::build(path, &ir, gc, instrumented, io, lists)?;
+        let metadata = path
+            .parent()
+            .unwrap()
+            .join(".lite")
+            .join(path.file_stem().unwrap())
+            .join("instances.json");
+        std::fs::write(&metadata, program.manifest(&checked.sources).to_string())
+            .map_err(|e| format!("无法保存实例清单 {}，{e}", metadata.display()))?;
+        Some(exe)
     } else {
         None
     };
     if json {
         let mut result = report::project_status(&checked);
         if let Some(exe) = output {
+            result["instances"] = checked.native.manifest(&checked.sources);
             result["output"] = json!(exe);
         }
         println!("{result}");

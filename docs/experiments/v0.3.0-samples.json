@@ -1,0 +1,5188 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "python": "3.11.9",
+  "llvm": "20.1.8 (llvmlite 0.46.0)",
+  "msvc": "19.52.37029",
+  "sdk": "10.0.26100.0",
+  "compiler_bytes": 2392064,
+  "programs": {
+    "add": {
+      "build": {
+        "median_ms": 259.827,
+        "samples_ms": [
+          266.617,
+          329.12,
+          259.827,
+          255.493,
+          252.157
+        ]
+      },
+      "run": {
+        "median_ms": 7.129,
+        "samples_ms": [
+          6.825,
+          6.877,
+          6.746,
+          6.647,
+          7.517,
+          7.612,
+          8.428,
+          8.439,
+          7.328,
+          7.74,
+          8.089,
+          8.738,
+          7.013,
+          7.031,
+          7.235,
+          7.129,
+          7.321,
+          6.974,
+          7.12,
+          6.982,
+          7.123
+        ]
+      },
+      "exe_bytes": 140800,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 0,
+      "probes": [
+        "lite:alloc calls=0 live=0"
+      ],
+      "exit": 42,
+      "objects": [
+        "core.obj",
+        "program.obj"
+      ],
+      "instances": 2
+    },
+    "player": {
+      "build": {
+        "median_ms": 374.26,
+        "samples_ms": [
+          374.26,
+          379.414,
+          377.475,
+          374.225,
+          363.892
+        ]
+      },
+      "run": {
+        "median_ms": 6.942,
+        "samples_ms": [
+          6.833,
+          6.905,
+          6.887,
+          6.805,
+          7.349,
+          6.92,
+          7.698,
+          7.16,
+          7.551,
+          7.435,
+          7.307,
+          6.942,
+          7.052,
+          6.798,
+          6.786,
+          6.969,
+          6.873,
+          6.815,
+          6.947,
+          6.912,
+          7.39
+        ]
+      },
+      "exe_bytes": 148480,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 4,
+      "probes": [
+        "lite:alloc calls=4 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ],
+      "instances": 4
+    },
+    "builder": {
+      "build": {
+        "median_ms": 370.072,
+        "samples_ms": [
+          364.909,
+          361.917,
+          381.011,
+          375.135,
+          370.072
+        ]
+      },
+      "run": {
+        "median_ms": 7.16,
+        "samples_ms": [
+          8.003,
+          7.988,
+          7.629,
+          7.056,
+          7.242,
+          7.754,
+          7.373,
+          7.146,
+          7.144,
+          7.152,
+          7.115,
+          7.326,
+          7.112,
+          7.101,
+          7.16,
+          7.333,
+          7.126,
+          7.929,
+          20.15,
+          6.726,
+          6.765
+        ]
+      },
+      "exe_bytes": 144384,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:alloc calls=2 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ],
+      "instances": 2
+    },
+    "cycle": {
+      "build": {
+        "median_ms": 285.663,
+        "samples_ms": [
+          284.325,
+          284.159,
+          289.324,
+          288.465,
+          285.663
+        ]
+      },
+      "run": {
+        "median_ms": 7.012,
+        "samples_ms": [
+          6.848,
+          7.081,
+          8.08,
+          7.33,
+          6.937,
+          7.265,
+          7.154,
+          6.963,
+          6.917,
+          7.297,
+          6.796,
+          7.09,
+          6.731,
+          6.641,
+          7.492,
+          6.65,
+          7.012,
+          6.724,
+          7.035,
+          6.848,
+          7.934
+        ]
+      },
+      "exe_bytes": 143872,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 2,
+      "probes": [
+        "lite:gc live=2",
+        "lite:gc live=0",
+        "lite:alloc calls=2 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "gc.obj",
+        "program.obj"
+      ],
+      "instances": 2
+    },
+    "lexer": {
+      "build": {
+        "median_ms": 489.158,
+        "samples_ms": [
+          506.091,
+          483.815,
+          492.53,
+          489.158,
+          484.897
+        ]
+      },
+      "run": {
+        "median_ms": 7.61,
+        "samples_ms": [
+          7.816,
+          7.936,
+          7.983,
+          8.233,
+          7.989,
+          8.463,
+          8.075,
+          8.393,
+          7.515,
+          7.58,
+          7.335,
+          7.308,
+          7.207,
+          7.412,
+          7.222,
+          7.559,
+          7.463,
+          7.61,
+          8.457,
+          9.741,
+          7.511
+        ]
+      },
+      "exe_bytes": 172544,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 6,
+      "probes": [
+        "lite:alloc calls=6 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "program.obj"
+      ],
+      "instances": 50
+    },
+    "parser": {
+      "build": {
+        "median_ms": 833.57,
+        "samples_ms": [
+          839.558,
+          833.57,
+          824.702,
+          848.335,
+          824.61
+        ]
+      },
+      "run": {
+        "median_ms": 6.915,
+        "samples_ms": [
+          6.704,
+          7.339,
+          6.537,
+          6.897,
+          6.751,
+          6.85,
+          6.915,
+          6.822,
+          6.811,
+          6.85,
+          6.95,
+          6.915,
+          7.184,
+          7.393,
+          6.849,
+          7.005,
+          6.9,
+          7.449,
+          8.004,
+          7.762,
+          7.3
+        ]
+      },
+      "exe_bytes": 255488,
+      "imports": [
+        "KERNEL32.dll"
+      ],
+      "extra_deployment_bytes": 0,
+      "alloc_calls": 20,
+      "probes": [
+        "lite:alloc calls=20 live=0"
+      ],
+      "exit": 0,
+      "objects": [
+        "core.obj",
+        "io.obj",
+        "list.obj",
+        "program.obj"
+      ],
+      "instances": 148
+    }
+  },
+  "strict_path": "--no-gc 禁止这条路径依赖追踪式 GC。Main → Via → MakeCycle → shared Node",
+  "identity": {
+    "mixed": "E0104",
+    "forged": "E0604",
+    "identity": "lite:alloc calls=16437 live=0",
+    "reparse": "lite:alloc calls=111 live=0"
+  },
+  "conformance": {
+    "total": 845,
+    "failed": 0,
+    "first_failure": null,
+    "generated": 720,
+    "independent_oracles": 83,
+    "events_per_lexer": 11560,
+    "pairs": 814,
+    "cases": {
+      "assignment": {
+        "exit": 0,
+        "events": 4
+      },
+      "interpolation": {
+        "exit": 0,
+        "events": 8
+      },
+      "uncommitted-text": {
+        "exit": 1,
+        "events": 3
+      },
+      "baseline-bom-crlf": {
+        "exit": 0,
+        "events": 10
+      },
+      "baseline-bom-crlf-file": {
+        "exit": 0,
+        "events": 10
+      },
+      "baseline-nested": {
+        "exit": 0,
+        "events": 26
+      },
+      "baseline-unknown": {
+        "exit": 1,
+        "events": 7
+      },
+      "baseline-unclosed": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-unmatched-brace": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-bad-escape": {
+        "exit": 1,
+        "events": 9
+      },
+      "baseline-invalid-utf8": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty": {
+        "exit": 0,
+        "events": 1
+      },
+      "empty-file": {
+        "exit": 0,
+        "events": 1
+      },
+      "bom-only": {
+        "exit": 0,
+        "events": 1
+      },
+      "io-raw-offsets": {
+        "exit": 0,
+        "events": 4
+      },
+      "raw-controls": {
+        "exit": 0,
+        "events": 5
+      },
+      "raw-controls-file": {
+        "exit": 0,
+        "events": 5
+      },
+      "tail-comment": {
+        "exit": 0,
+        "events": 1
+      },
+      "not-syntax": {
+        "exit": 0,
+        "events": 11
+      },
+      "byte-prefix": {
+        "exit": 0,
+        "events": 6
+      },
+      "empty-parts": {
+        "exit": 0,
+        "events": 13
+      },
+      "hole-code-braces": {
+        "exit": 0,
+        "events": 13
+      },
+      "hole-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "nested-quote-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "interpolated-eof": {
+        "exit": 1,
+        "events": 5
+      },
+      "utf8-before-lexical": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-before-lexical-file": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-invalid-third": {
+        "exit": 1,
+        "events": 1
+      },
+      "utf8-surrogate": {
+        "exit": 1,
+        "events": 1
+      },
+      "misplaced-bom": {
+        "exit": 1,
+        "events": 1
+      },
+      "invalid-byte-before-length": {
+        "exit": 1,
+        "events": 1
+      },
+      "invalid-escape-before-length": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-escape-before-missing-quote": {
+        "exit": 1,
+        "events": 1
+      },
+      "vertical-tab": {
+        "exit": 1,
+        "events": 1
+      },
+      "optional-range": {
+        "exit": 0,
+        "events": 12
+      },
+      "separated-symbols": {
+        "exit": 0,
+        "events": 9
+      },
+      "adjacent-symbols": {
+        "exit": 0,
+        "events": 6
+      },
+      "destructure-bindings": {
+        "exit": 0,
+        "events": 12
+      },
+      "generic-close-and-comparison": {
+        "exit": 0,
+        "events": 13
+      },
+      "symbols-in-text-and-hole": {
+        "exit": 0,
+        "events": 12
+      },
+      "error-after-new-symbols": {
+        "exit": 1,
+        "events": 3
+      },
+      "operators": {
+        "exit": 0,
+        "events": 27
+      },
+      "v03-words": {
+        "exit": 0,
+        "events": 13
+      },
+      "all-bytes": {
+        "exit": 0,
+        "events": 257
+      },
+      "simple-escapes": {
+        "exit": 0,
+        "events": 13
+      },
+      "scalars": {
+        "exit": 0,
+        "events": 11
+      },
+      "string-escapes": {
+        "exit": 0,
+        "events": 4
+      },
+      "depth-64-StringStart": {
+        "exit": 0,
+        "events": 255
+      },
+      "depth-65-StringStart": {
+        "exit": 1,
+        "events": 129
+      },
+      "depth-64-InterpolatedStart": {
+        "exit": 0,
+        "events": 255
+      },
+      "depth-65-InterpolatedStart": {
+        "exit": 1,
+        "events": 129
+      },
+      "unknown": {
+        "exit": 1,
+        "events": 1
+      },
+      "nul": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty-char": {
+        "exit": 1,
+        "events": 1
+      },
+      "empty-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "multi-char": {
+        "exit": 1,
+        "events": 1
+      },
+      "multi-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "grapheme": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-newline": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-crlf": {
+        "exit": 1,
+        "events": 1
+      },
+      "non-ascii-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "wide-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "control-byte": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-short": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-bad": {
+        "exit": 1,
+        "events": 1
+      },
+      "hex-eof": {
+        "exit": 1,
+        "events": 1
+      },
+      "byte-unicode": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-hex": {
+        "exit": 1,
+        "events": 1
+      },
+      "surrogate": {
+        "exit": 1,
+        "events": 1
+      },
+      "scalar-overflow": {
+        "exit": 1,
+        "events": 1
+      },
+      "char-bad-escape": {
+        "exit": 1,
+        "events": 1
+      },
+      "escape-eof": {
+        "exit": 1,
+        "events": 2
+      },
+      "string-hex": {
+        "exit": 1,
+        "events": 2
+      },
+      "string-surrogate": {
+        "exit": 1,
+        "events": 2
+      },
+      "unicode-eof": {
+        "exit": 1,
+        "events": 2
+      },
+      "truncated-2": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-3": {
+        "exit": 1,
+        "events": 1
+      },
+      "truncated-4": {
+        "exit": 1,
+        "events": 1
+      },
+      "overlong": {
+        "exit": 1,
+        "events": 1
+      },
+      "too-high": {
+        "exit": 1,
+        "events": 1
+      },
+      "selfhost/lexer.lite": {
+        "exit": 0,
+        "events": 1571
+      },
+      "v0.2.0/selfhost/lexer.lite": {
+        "exit": 0,
+        "events": 1572
+      },
+      "selfhost/scanner.lite": {
+        "exit": 0,
+        "events": 2547
+      },
+      "v0.2.0/selfhost/scanner.lite": {
+        "exit": 0,
+        "events": 2463
+      },
+      "std/ascii.lite": {
+        "exit": 0,
+        "events": 114
+      },
+      "std/io.lite": {
+        "exit": 0,
+        "events": 171
+      },
+      "v0.2.0/std/io.lite": {
+        "exit": 0,
+        "events": 165
+      },
+      "examples/add.lite": {
+        "exit": 0,
+        "events": 31
+      },
+      "examples/builder.lite": {
+        "exit": 0,
+        "events": 67
+      },
+      "examples/cycle.lite": {
+        "exit": 0,
+        "events": 70
+      },
+      "examples/player.lite": {
+        "exit": 0,
+        "events": 131
+      },
+      "at-limit": {
+        "exit": 0,
+        "events": 2
+      }
+    }
+  },
+  "ai": [
+    {
+      "task": "arrow",
+      "check_before": {
+        "diagnostics": [
+          {
+            "code": "E0701",
+            "fixes": [
+              {
+                "applicability": "requires_context",
+                "edits": [],
+                "effects": [
+                  "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+                ],
+                "title": "为遗漏分支指定行为"
+              }
+            ],
+            "id": 1,
+            "message": "match 缺少分支 Arrow",
+            "missing_variants": [
+              "Arrow"
+            ],
+            "phase": "type",
+            "primary": {
+              "end": 1052,
+              "file": "lexer.lite",
+              "start": 512
+            },
+            "related": [
+              {
+                "end": 508,
+                "file": "scanner.lite",
+                "reason": "missing_variant",
+                "start": 503
+              }
+            ],
+            "severity": "error",
+            "suggestions": []
+          },
+          {
+            "code": "E0701",
+            "fixes": [
+              {
+                "applicability": "requires_context",
+                "edits": [],
+                "effects": [
+                  "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+                ],
+                "title": "为遗漏分支指定行为"
+              }
+            ],
+            "id": 2,
+            "message": "match 缺少分支 Arrow",
+            "missing_variants": [
+              "Arrow"
+            ],
+            "phase": "type",
+            "primary": {
+              "end": 1531,
+              "file": "lexer.lite",
+              "start": 1105
+            },
+            "related": [
+              {
+                "end": 508,
+                "file": "scanner.lite",
+                "reason": "missing_variant",
+                "start": 503
+              }
+            ],
+            "severity": "error",
+            "suggestions": []
+          }
+        ],
+        "ok": false,
+        "truncated": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 2,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": null
+    },
+    {
+      "task": "propagate",
+      "check_before": {
+        "diagnostics": [
+          {
+            "actual_type": "scanner.Diagnostic",
+            "callee_signature": "scanner.LexStep scanner.Next(string source, mut scanner.Cursor cursor) throws scanner.Diagnostic",
+            "candidates": [
+              {
+                "name": "RunError.Lexical",
+                "site": {
+                  "end": 85,
+                  "file": "lexer.lite",
+                  "start": 78
+                }
+              }
+            ],
+            "code": "E0801",
+            "expected_type": "RunError",
+            "fixes": [
+              {
+                "applicability": "requires_context",
+                "edits": [],
+                "effects": [
+                  "match 可就地处理失败，传播会提前退出并清理资源，映射会改变调用方收到的错误"
+                ],
+                "title": "核对错误来源、传播目标和映射"
+              }
+            ],
+            "id": 1,
+            "message": "调用可能产生 scanner.Diagnostic，必须用 match 就地处理或显式传播",
+            "phase": "type",
+            "primary": {
+              "end": 4496,
+              "file": "lexer.lite",
+              "start": 4464
+            },
+            "related": [
+              {
+                "end": 4407,
+                "file": "lexer.lite",
+                "reason": "expected_error",
+                "start": 4399
+              },
+              {
+                "end": 4017,
+                "file": "scanner.lite",
+                "reason": "callee_declaration",
+                "start": 4013
+              }
+            ],
+            "severity": "error",
+            "suggestions": [
+              {
+                "action": "match_result",
+                "effect": "分别处理 Ok 和 Err，保留原始错误"
+              }
+            ]
+          }
+        ],
+        "ok": false,
+        "truncated": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 1,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": null
+    },
+    {
+      "task": "debug",
+      "check_before": {
+        "diagnostics": [],
+        "gc_path": [],
+        "io": [
+          "stdin",
+          "stdout",
+          "stderr"
+        ],
+        "ok": true,
+        "requires_gc": false,
+        "version": 1
+      },
+      "repairs": 1,
+      "extra_reads": [],
+      "lines_changed_or_added": 1,
+      "hidden_inputs": 8,
+      "closed_stdout": 2,
+      "closed_stderr": 2
+    }
+  ],
+  "parser-conformance": {
+    "total": 135,
+    "passed": 135,
+    "first_failure": null,
+    "seed": 50331667,
+    "cases": {
+      "protocol/main": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 24,
+        "nodes": 7,
+        "errors": 0,
+        "truncated": false
+      },
+      "protocol/missing-right": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 27,
+        "nodes": 9,
+        "errors": 1,
+        "truncated": false
+      },
+      "empty": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 0,
+        "nodes": 1,
+        "errors": 0,
+        "truncated": false
+      },
+      "comment-only": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 29,
+        "nodes": 1,
+        "errors": 0,
+        "truncated": false
+      },
+      "bom-crlf": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 38,
+        "nodes": 7,
+        "errors": 0,
+        "truncated": false
+      },
+      "precedence": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 32,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "grouped": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 34,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "associativity": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 32,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "coalesce": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 34,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "generic-or-comparison": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 36,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "rollback": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 37,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "nested-args": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 36,
+        "nodes": 19,
+        "errors": 0,
+        "truncated": false
+      },
+      "generic-call": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 30,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "nested-generic": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 49,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "propagate": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 37,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "optional": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 45,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "min-int": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 34,
+        "nodes": 8,
+        "errors": 0,
+        "truncated": false
+      },
+      "decimal-spelling": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 28,
+        "nodes": 7,
+        "errors": 0,
+        "truncated": false
+      },
+      "height/64": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 276,
+        "nodes": 133,
+        "errors": 0,
+        "truncated": false
+      },
+      "literals": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 105,
+        "nodes": 15,
+        "errors": 0,
+        "truncated": false
+      },
+      "interpolation": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 48,
+        "nodes": 12,
+        "errors": 0,
+        "truncated": false
+      },
+      "collection": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 38,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "optional-type": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 27,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "members": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 249,
+        "nodes": 42,
+        "errors": 0,
+        "truncated": false
+      },
+      "ownership": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 205,
+        "nodes": 47,
+        "errors": 0,
+        "truncated": false
+      },
+      "flow": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 274,
+        "nodes": 40,
+        "errors": 0,
+        "truncated": false
+      },
+      "value-match": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 163,
+        "nodes": 31,
+        "errors": 0,
+        "truncated": false
+      },
+      "updates": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 136,
+        "nodes": 34,
+        "errors": 0,
+        "truncated": false
+      },
+      "interpolation-block": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 187,
+        "nodes": 41,
+        "errors": 0,
+        "truncated": false
+      },
+      "optional-chain": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 146,
+        "nodes": 29,
+        "errors": 0,
+        "truncated": false
+      },
+      "operators": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 69,
+        "nodes": 26,
+        "errors": 0,
+        "truncated": false
+      },
+      "semantic-only": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 69,
+        "nodes": 15,
+        "errors": 0,
+        "truncated": false
+      },
+      "missing-semicolons": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 87,
+        "nodes": 21,
+        "errors": 2,
+        "truncated": false
+      },
+      "missing-helper": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 47,
+        "nodes": 15,
+        "errors": 1,
+        "truncated": false
+      },
+      "insertion-before-trivia": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 61,
+        "nodes": 10,
+        "errors": 1,
+        "truncated": false
+      },
+      "missing-divisor": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 28,
+        "nodes": 9,
+        "errors": 1,
+        "truncated": false
+      },
+      "independent": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 82,
+        "nodes": 24,
+        "errors": 2,
+        "truncated": false
+      },
+      "missing-rparen": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 55,
+        "nodes": 20,
+        "errors": 1,
+        "truncated": false
+      },
+      "missing-rbracket": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 62,
+        "nodes": 18,
+        "errors": 1,
+        "truncated": false
+      },
+      "missing-comma": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 62,
+        "nodes": 18,
+        "errors": 1,
+        "truncated": false
+      },
+      "hole-paren": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 57,
+        "nodes": 19,
+        "errors": 1,
+        "truncated": false
+      },
+      "missing-at-eof": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 19,
+        "nodes": 7,
+        "errors": 1,
+        "truncated": false
+      },
+      "ambiguous-closure": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 25,
+        "nodes": 13,
+        "errors": 1,
+        "truncated": false
+      },
+      "missing-unary": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 22,
+        "nodes": 8,
+        "errors": 1,
+        "truncated": false
+      },
+      "repeated-comma": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 53,
+        "nodes": 20,
+        "errors": 1,
+        "truncated": false
+      },
+      "broken-declaration": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 53,
+        "nodes": 10,
+        "errors": 1,
+        "truncated": false
+      },
+      "half-call": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 21,
+        "nodes": 12,
+        "errors": 4,
+        "truncated": false
+      },
+      "broken-statement": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 65,
+        "nodes": 14,
+        "errors": 1,
+        "truncated": false
+      },
+      "stray-delimiters": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 34,
+        "nodes": 11,
+        "errors": 4,
+        "truncated": false
+      },
+      "bad-import": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 55,
+        "nodes": 9,
+        "errors": 1,
+        "truncated": false
+      },
+      "parameter": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 60,
+        "nodes": 20,
+        "errors": 1,
+        "truncated": false
+      },
+      "invalid-type": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 56,
+        "nodes": 13,
+        "errors": 1,
+        "truncated": false
+      },
+      "diagnostic-cap/100": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 1037,
+        "nodes": 311,
+        "errors": 100,
+        "truncated": false
+      },
+      "diagnostic-cap/101": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 1047,
+        "nodes": 1,
+        "errors": 100,
+        "truncated": true
+      },
+      "utf8/valid-suffix": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 19,
+        "nodes": 0,
+        "errors": 1,
+        "truncated": false
+      },
+      "utf8/ff": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 15,
+        "nodes": 0,
+        "errors": 1,
+        "truncated": false
+      },
+      "utf8/f09f92": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 17,
+        "nodes": 0,
+        "errors": 1,
+        "truncated": false
+      },
+      "utf8/c080": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 16,
+        "nodes": 0,
+        "errors": 1,
+        "truncated": false
+      },
+      "unknown": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 53,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "escape": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 56,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "string-eof": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 51,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "unpaired": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 54,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "empty-char": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 51,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "wide-byte": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 55,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/left": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 178,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/right": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 431,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/parens": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 210,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/strings": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 400,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/trial": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 8238,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "deep/types": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 517,
+        "nodes": 6,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/0": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 42,
+        "nodes": 16,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/0/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 45,
+        "nodes": 18,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/1": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 68,
+        "nodes": 30,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/1/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 71,
+        "nodes": 32,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/2": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 44,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/2/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 47,
+        "nodes": 15,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/3": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 62,
+        "nodes": 36,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/3/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 65,
+        "nodes": 38,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/4": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 66,
+        "nodes": 33,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/4/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 69,
+        "nodes": 35,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/5": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 45,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/5/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 48,
+        "nodes": 15,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/6": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 67,
+        "nodes": 27,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/6/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 70,
+        "nodes": 29,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/7": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 111,
+        "nodes": 61,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/7/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 114,
+        "nodes": 63,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/8": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 124,
+        "nodes": 43,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/8/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 127,
+        "nodes": 45,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/9": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 65,
+        "nodes": 27,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/9/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 68,
+        "nodes": 29,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/10": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 64,
+        "nodes": 33,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/10/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 67,
+        "nodes": 35,
+        "errors": 1,
+        "truncated": false
+      },
+      "seed/11": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 46,
+        "nodes": 13,
+        "errors": 0,
+        "truncated": false
+      },
+      "seed/11/hole": {
+        "event": "Summary",
+        "version": 1,
+        "status": "error",
+        "bytes": 49,
+        "nodes": 15,
+        "errors": 1,
+        "truncated": false
+      },
+      "examples/add.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 74,
+        "nodes": 26,
+        "errors": 0,
+        "truncated": false
+      },
+      "examples/builder.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 247,
+        "nodes": 50,
+        "errors": 0,
+        "truncated": false
+      },
+      "examples/cycle.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 231,
+        "nodes": 50,
+        "errors": 0,
+        "truncated": false
+      },
+      "examples/player.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 482,
+        "nodes": 99,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/ast.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 21663,
+        "nodes": 3114,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/encode.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 6637,
+        "nodes": 1172,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/lexer.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 7292,
+        "nodes": 1059,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/parse.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 45664,
+        "nodes": 9858,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/parser.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1451,
+        "nodes": 199,
+        "errors": 0,
+        "truncated": false
+      },
+      "selfhost/scanner.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 11329,
+        "nodes": 2030,
+        "errors": 0,
+        "truncated": false
+      },
+      "std/ascii.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 387,
+        "nodes": 94,
+        "errors": 0,
+        "truncated": false
+      },
+      "std/identity.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 213,
+        "nodes": 11,
+        "errors": 0,
+        "truncated": false
+      },
+      "std/io.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 882,
+        "nodes": 119,
+        "errors": 0,
+        "truncated": false
+      },
+      "std/option.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 45,
+        "nodes": 9,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/base.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 167,
+        "nodes": 43,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/generic.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 88,
+        "nodes": 17,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/hand.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 86,
+        "nodes": 17,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/left.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 338,
+        "nodes": 97,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/lists.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1948,
+        "nodes": 371,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/cost/right.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 365,
+        "nodes": 102,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/identity/forged.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 187,
+        "nodes": 23,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/identity/identity.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 3956,
+        "nodes": 866,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/identity/mixed.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 199,
+        "nodes": 26,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/identity/reparse.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 3114,
+        "nodes": 665,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/ast.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 559,
+        "nodes": 97,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/generics.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1049,
+        "nodes": 256,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/lists.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1912,
+        "nodes": 553,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/loops.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1545,
+        "nodes": 282,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/main.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 386,
+        "nodes": 91,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/options.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1716,
+        "nodes": 405,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/resources.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 1878,
+        "nodes": 372,
+        "errors": 0,
+        "truncated": false
+      },
+      "tests/v03/sum.lite": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 519,
+        "nodes": 129,
+        "errors": 0,
+        "truncated": false
+      },
+      "closed/flush": 2,
+      "closed/diagnostic": 2,
+      "closed/both": 2,
+      "pipe/large": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 65561,
+        "nodes": 7,
+        "errors": 0,
+        "truncated": false
+      },
+      "closed/write": 2,
+      "closed/after-prefix": 2,
+      "limit/exact": {
+        "event": "Summary",
+        "version": 1,
+        "status": "ok",
+        "bytes": 67108864,
+        "nodes": 1,
+        "errors": 0,
+        "truncated": false
+      },
+      "limit/over": 2,
+      "limit/before-utf8": 2
+    }
+  },
+  "ai-v03": [
+    {
+      "task": "nodes",
+      "initial": [
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 1,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 157,
+            "file": "main.lite",
+            "start": 57
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 2,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 316,
+            "file": "main.lite",
+            "start": 202
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "after_tool": [
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 1,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 157,
+            "file": "main.lite",
+            "start": 57
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 2,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 316,
+            "file": "main.lite",
+            "start": 202
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "automatic": 0,
+      "stale_preview_rejected": null,
+      "context_bytes": 5215,
+      "extra_reads": [],
+      "edit_bytes": 169,
+      "edit_lines": 3,
+      "rounds": 1,
+      "failed_checks": [],
+      "native_exit": 0,
+      "stdout": "OptionalMember 5 14\nError 17 17\nNumber 20 23\n",
+      "probes": [
+        "lite:list copies=0 retains=0 releases=0",
+        "lite:alloc calls=12 live=0"
+      ]
+    },
+    {
+      "task": "delivery",
+      "initial": [
+        {
+          "code": "E1202",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理"
+              ],
+              "title": "核对字段及其用途"
+            }
+          ],
+          "id": 1,
+          "message": "解构 module.Builder 缺少字段 Diagnostics",
+          "missing_fields": [
+            "Diagnostics"
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 82,
+            "file": "main.lite",
+            "start": 68
+          },
+          "related": [
+            {
+              "end": 113,
+              "file": "module.lite",
+              "reason": "missing_field",
+              "start": 102
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "after_tool": [
+        {
+          "code": "E1202",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理"
+              ],
+              "title": "核对字段及其用途"
+            }
+          ],
+          "id": 1,
+          "message": "解构 module.Builder 缺少字段 Diagnostics",
+          "missing_fields": [
+            "Diagnostics"
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 82,
+            "file": "main.lite",
+            "start": 68
+          },
+          "related": [
+            {
+              "end": 113,
+              "file": "module.lite",
+              "reason": "missing_field",
+              "start": 102
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "automatic": 0,
+      "stale_preview_rejected": null,
+      "context_bytes": 3369,
+      "extra_reads": [],
+      "edit_bytes": 61,
+      "edit_lines": 2,
+      "rounds": 1,
+      "failed_checks": [],
+      "native_exit": 0,
+      "stdout": "0\n9\nE0005\n缺少右操作数\n",
+      "probes": [
+        "lite:list copies=0 retains=0 releases=4",
+        "lite:alloc calls=13 live=0"
+      ]
+    },
+    {
+      "task": "borrow",
+      "initial": [
+        {
+          "code": "E0204",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "缩短借用可能改变读写顺序，复制可能增加分配并使写入只影响副本"
+              ],
+              "title": "检查借用区间和求值顺序"
+            }
+          ],
+          "id": 1,
+          "message": "p 与仍在借用的路径 p.Reader 重叠，不能同时访问",
+          "paths": [
+            {
+              "mode": "write",
+              "path": "p.Reader",
+              "site": {
+                "end": 107,
+                "file": "main.lite",
+                "start": 99
+              }
+            },
+            {
+              "mode": "write",
+              "path": "p",
+              "site": {
+                "end": 110,
+                "file": "main.lite",
+                "start": 109
+              }
+            }
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 110,
+            "file": "main.lite",
+            "start": 109
+          },
+          "related": [
+            {
+              "end": 107,
+              "file": "main.lite",
+              "reason": "previous_borrow",
+              "start": 99
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "after_tool": [
+        {
+          "code": "E0204",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "缩短借用可能改变读写顺序，复制可能增加分配并使写入只影响副本"
+              ],
+              "title": "检查借用区间和求值顺序"
+            }
+          ],
+          "id": 1,
+          "message": "p 与仍在借用的路径 p.Reader 重叠，不能同时访问",
+          "paths": [
+            {
+              "mode": "write",
+              "path": "p.Reader",
+              "site": {
+                "end": 107,
+                "file": "main.lite",
+                "start": 99
+              }
+            },
+            {
+              "mode": "write",
+              "path": "p",
+              "site": {
+                "end": 110,
+                "file": "main.lite",
+                "start": 109
+              }
+            }
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 110,
+            "file": "main.lite",
+            "start": 109
+          },
+          "related": [
+            {
+              "end": 107,
+              "file": "main.lite",
+              "reason": "previous_borrow",
+              "start": 99
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "automatic": 0,
+      "stale_preview_rejected": null,
+      "context_bytes": 9554,
+      "extra_reads": [],
+      "edit_bytes": 30,
+      "edit_lines": 2,
+      "rounds": 2,
+      "failed_checks": [
+        [
+          {
+            "code": "E0107",
+            "fixes": [],
+            "id": 1,
+            "message": "Advance 存在未返回 int 的路径",
+            "phase": "type",
+            "primary": {
+              "end": 27,
+              "file": "main.lite",
+              "start": 20
+            },
+            "related": [],
+            "severity": "error",
+            "suggestions": []
+          },
+          {
+            "code": "E0005",
+            "expected": [
+              "}"
+            ],
+            "fixes": [],
+            "found": "int",
+            "id": 2,
+            "inserted": {
+              "end": 71,
+              "file": "main.lite",
+              "start": 71,
+              "text": "}"
+            },
+            "message": "此处需要 }，实际为 int",
+            "phase": "parser",
+            "primary": {
+              "end": 79,
+              "file": "main.lite",
+              "start": 76
+            },
+            "recovery": "insert_missing_token",
+            "related": [
+              {
+                "end": 71,
+                "file": "main.lite",
+                "reason": "insertion",
+                "start": 71
+              }
+            ],
+            "severity": "error",
+            "suggestions": []
+          },
+          {
+            "code": "E0005",
+            "expected": [
+              "("
+            ],
+            "fixes": [],
+            "found": "=",
+            "id": 3,
+            "message": "此处需要 (，实际为 =",
+            "phase": "parser",
+            "primary": {
+              "end": 86,
+              "file": "main.lite",
+              "start": 85
+            },
+            "recovery": "synchronize",
+            "related": [],
+            "severity": "error",
+            "skipped": {
+              "end": 96,
+              "file": "main.lite",
+              "start": 76
+            },
+            "suggestions": []
+          },
+          {
+            "code": "E0005",
+            "expected": [
+              "declaration"
+            ],
+            "fixes": [],
+            "found": "return",
+            "id": 4,
+            "message": "此处需要 顶层声明，实际为 return",
+            "phase": "parser",
+            "primary": {
+              "end": 107,
+              "file": "main.lite",
+              "start": 101
+            },
+            "recovery": "synchronize",
+            "related": [],
+            "severity": "error",
+            "skipped": {
+              "end": 150,
+              "file": "main.lite",
+              "start": 101
+            },
+            "suggestions": []
+          },
+          {
+            "code": "E0005",
+            "expected": [
+              "declaration"
+            ],
+            "fixes": [],
+            "found": "}",
+            "id": 5,
+            "message": "此处需要 顶层声明，实际为 }",
+            "phase": "parser",
+            "primary": {
+              "end": 152,
+              "file": "main.lite",
+              "start": 151
+            },
+            "recovery": "synchronize",
+            "related": [],
+            "severity": "error",
+            "skipped": {
+              "end": 152,
+              "file": "main.lite",
+              "start": 151
+            },
+            "suggestions": []
+          }
+        ]
+      ],
+      "native_exit": 0,
+      "stdout": "ok 42\n1 1\nbad 1\n2 2\nok 7\n3 3\nbad 3\n4 4\n",
+      "probes": [
+        "lite:list copies=0 retains=0 releases=1",
+        "lite:alloc calls=30 live=0"
+      ]
+    },
+    {
+      "task": "multiple",
+      "initial": [
+        {
+          "actual_type": "bool",
+          "code": "E0104",
+          "expected_type": "int",
+          "fixes": [],
+          "id": 1,
+          "message": "需要 int，实际为 bool",
+          "phase": "type",
+          "primary": {
+            "end": 41,
+            "file": "main.lite",
+            "start": 37
+          },
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            ";"
+          ],
+          "fixes": [
+            {
+              "applicability": "automatic",
+              "edits": [
+                {
+                  "end": 87,
+                  "file": "main.lite",
+                  "replacement": ";",
+                  "start": 87
+                }
+              ],
+              "effects": [
+                "insert_delimiter"
+              ],
+              "title": "插入 ';'"
+            }
+          ],
+          "found": "let",
+          "id": 2,
+          "inserted": {
+            "end": 87,
+            "file": "main.lite",
+            "start": 87,
+            "text": ";"
+          },
+          "message": "此处需要 ;，实际为 let",
+          "phase": "parser",
+          "primary": {
+            "end": 95,
+            "file": "main.lite",
+            "start": 92
+          },
+          "recovery": "insert_missing_token",
+          "related": [
+            {
+              "end": 87,
+              "file": "main.lite",
+              "reason": "insertion",
+              "start": 87
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "expression"
+          ],
+          "fixes": [],
+          "found": ";",
+          "id": 3,
+          "message": "此处需要 表达式，实际为 ;",
+          "phase": "parser",
+          "primary": {
+            "end": 107,
+            "file": "main.lite",
+            "start": 106
+          },
+          "recovery": "error_node",
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "after_tool": [
+        {
+          "actual_type": "bool",
+          "code": "E0104",
+          "expected_type": "int",
+          "fixes": [],
+          "id": 1,
+          "message": "需要 int，实际为 bool",
+          "phase": "type",
+          "primary": {
+            "end": 41,
+            "file": "main.lite",
+            "start": 37
+          },
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "expression"
+          ],
+          "fixes": [],
+          "found": ";",
+          "id": 2,
+          "message": "此处需要 表达式，实际为 ;",
+          "phase": "parser",
+          "primary": {
+            "end": 108,
+            "file": "main.lite",
+            "start": 107
+          },
+          "recovery": "error_node",
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "automatic": 1,
+      "stale_preview_rejected": true,
+      "context_bytes": 2058,
+      "extra_reads": [],
+      "edit_bytes": 10,
+      "edit_lines": 2,
+      "rounds": 1,
+      "failed_checks": [],
+      "native_exit": 0,
+      "stdout": "12 3 1\n",
+      "probes": [
+        "lite:list copies=0 retains=0 releases=0",
+        "lite:alloc calls=5 live=0"
+      ]
+    },
+    {
+      "task": "migrate",
+      "initial": [
+        {
+          "actual_type": "module.Failure",
+          "callee_signature": "module.Item module.Load(mut module.Counter counter, int size) throws module.Failure",
+          "code": "E1102",
+          "expected_type": "module.Failure",
+          "fixes": [
+            {
+              "applicability": "automatic",
+              "edits": [
+                {
+                  "end": 99,
+                  "file": "main.lite",
+                  "replacement": "(",
+                  "start": 99
+                },
+                {
+                  "end": 124,
+                  "file": "main.lite",
+                  "replacement": ")",
+                  "start": 124
+                }
+              ],
+              "effects": [
+                "preserve_propagation"
+              ],
+              "title": "给原有错误传播加括号，成功后再读取成员"
+            }
+          ],
+          "id": 1,
+          "message": "?. 表示可选访问，传播调用错误后访问成员需要给传播表达式加括号",
+          "phase": "type",
+          "primary": {
+            "end": 129,
+            "file": "main.lite",
+            "start": 99
+          },
+          "related": [
+            {
+              "end": 309,
+              "file": "module.lite",
+              "reason": "callee_declaration",
+              "start": 305
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "candidates": [
+            {
+              "name": "module.CheckedId",
+              "site": {
+                "end": 232,
+                "file": "module.lite",
+                "start": 223
+              }
+            }
+          ],
+          "code": "E0604",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "扩大可见性会暴露实现，公开构造可能绕过验证"
+              ],
+              "title": "核对公开接口或使用已有工厂"
+            }
+          ],
+          "id": 2,
+          "message": "module.Id 未公开顺序构造，不能在模块外直接构造或用 with 修改",
+          "phase": "name",
+          "primary": {
+            "end": 151,
+            "file": "main.lite",
+            "start": 149
+          },
+          "related": [
+            {
+              "end": 11,
+              "file": "module.lite",
+              "reason": "type_declaration",
+              "start": 9
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "after_tool": [
+        {
+          "actual_type": "module.Failure",
+          "callee_signature": "module.Item module.Load(mut module.Counter counter, int size) throws module.Failure",
+          "code": "E1102",
+          "expected_type": "module.Failure",
+          "fixes": [
+            {
+              "applicability": "automatic",
+              "edits": [
+                {
+                  "end": 99,
+                  "file": "main.lite",
+                  "replacement": "(",
+                  "start": 99
+                },
+                {
+                  "end": 124,
+                  "file": "main.lite",
+                  "replacement": ")",
+                  "start": 124
+                }
+              ],
+              "effects": [
+                "preserve_propagation"
+              ],
+              "title": "给原有错误传播加括号，成功后再读取成员"
+            }
+          ],
+          "id": 1,
+          "message": "?. 表示可选访问，传播调用错误后访问成员需要给传播表达式加括号",
+          "phase": "type",
+          "primary": {
+            "end": 129,
+            "file": "main.lite",
+            "start": 99
+          },
+          "related": [
+            {
+              "end": 309,
+              "file": "module.lite",
+              "reason": "callee_declaration",
+              "start": 305
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "candidates": [
+            {
+              "name": "module.CheckedId",
+              "site": {
+                "end": 232,
+                "file": "module.lite",
+                "start": 223
+              }
+            }
+          ],
+          "code": "E0604",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "扩大可见性会暴露实现，公开构造可能绕过验证"
+              ],
+              "title": "核对公开接口或使用已有工厂"
+            }
+          ],
+          "id": 2,
+          "message": "module.Id 未公开顺序构造，不能在模块外直接构造或用 with 修改",
+          "phase": "name",
+          "primary": {
+            "end": 151,
+            "file": "main.lite",
+            "start": 149
+          },
+          "related": [
+            {
+              "end": 11,
+              "file": "module.lite",
+              "reason": "type_declaration",
+              "start": 9
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "automatic": 0,
+      "stale_preview_rejected": null,
+      "context_bytes": 6659,
+      "extra_reads": [],
+      "edit_bytes": 9,
+      "edit_lines": 2,
+      "rounds": 1,
+      "failed_checks": [],
+      "native_exit": 3,
+      "stdout": "id 42\nmiss 2\nid 0\n",
+      "probes": [
+        "lite:list copies=0 retains=0 releases=0",
+        "lite:alloc calls=9 live=0"
+      ]
+    }
+  ],
+  "ast-replay": [
+    {
+      "task": "group",
+      "context_bytes": 6590,
+      "errors": [
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 1,
+          "message": "match 缺少分支 GroupNode",
+          "missing_variants": [
+            "GroupNode"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 7274,
+            "file": "ast.lite",
+            "start": 4716
+          },
+          "related": [
+            {
+              "end": 4582,
+              "file": "ast.lite",
+              "reason": "missing_variant",
+              "start": 4573
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 2,
+          "message": "match 缺少分支 GroupNode",
+          "missing_variants": [
+            "GroupNode"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 9778,
+            "file": "ast.lite",
+            "start": 7327
+          },
+          "related": [
+            {
+              "end": 4582,
+              "file": "ast.lite",
+              "reason": "missing_variant",
+              "start": 4573
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "observations": [
+        {
+          "text": "int F(){return (1+2);}",
+          "exit": 0,
+          "result": {
+            "event": "Summary",
+            "version": 1,
+            "status": "ok",
+            "bytes": 22,
+            "nodes": 10,
+            "errors": 0,
+            "truncated": false
+          }
+        },
+        {
+          "text": "int F(){return (1+);}",
+          "exit": 1,
+          "result": {
+            "event": "Summary",
+            "version": 1,
+            "status": "error",
+            "bytes": 21,
+            "nodes": 10,
+            "errors": 1,
+            "truncated": false
+          }
+        }
+      ],
+      "extra_reads": [],
+      "edits": [
+        {
+          "before": "        NodeKind.MatchExprNode => Table.Expr,\n        NodeKind.ErrorExprNode => Table.Expr,",
+          "after": "        NodeKind.MatchExprNode => Table.Expr,\n        NodeKind.GroupNode => Table.Expr,\n        NodeKind.ErrorExprNode => Table.Expr,"
+        },
+        {
+          "before": "        NodeKind.MatchExprNode => \"MatchExpr\",\n        NodeKind.ErrorExprNode => \"ErrorExpr\",",
+          "after": "        NodeKind.MatchExprNode => \"MatchExpr\",\n        NodeKind.GroupNode => \"Group\",\n        NodeKind.ErrorExprNode => \"ErrorExpr\","
+        }
+      ]
+    },
+    {
+      "task": "links",
+      "context_bytes": 1502,
+      "errors": [
+        {
+          "code": "E1202",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理"
+              ],
+              "title": "核对字段及其用途"
+            }
+          ],
+          "id": 1,
+          "message": "解构 Builder 缺少字段 Links",
+          "missing_fields": [
+            "Links"
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 21038,
+            "file": "ast.lite",
+            "start": 21031
+          },
+          "related": [
+            {
+              "end": 14500,
+              "file": "ast.lite",
+              "reason": "missing_field",
+              "start": 14495
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "observations": [
+        {
+          "text": "type T { pub constructor; pub constructor; }",
+          "exit": 1,
+          "result": {
+            "event": "Summary",
+            "version": 1,
+            "status": "error",
+            "bytes": 44,
+            "nodes": 4,
+            "errors": 1,
+            "truncated": false
+          }
+        },
+        {
+          "text": "int F() throws E, G {} int Next(){return 4;}",
+          "exit": 1,
+          "result": {
+            "event": "Summary",
+            "version": 1,
+            "status": "error",
+            "bytes": 44,
+            "nodes": 8,
+            "errors": 1,
+            "truncated": false
+          }
+        }
+      ],
+      "extra_reads": [],
+      "edits": [
+        {
+          "before": "        Errors: errors, Overflow: overflow\n    } = move builder;",
+          "after": "        Errors: errors, Overflow: overflow, Links: links\n    } = move builder;"
+        },
+        {
+          "before": "                List<Syntax>.From(move functions), List<Syntax>.From(move others), []);",
+          "after": "                List<Syntax>.From(move functions), List<Syntax>.From(move others),\n                List<Link>.From(move links));"
+        }
+      ]
+    }
+  ],
+  "cost": {
+    "compiler": "lite 0.3.0",
+    "compiler_sha256": "a96c19dc629e60b7f0a929c1706ac0e387d26e328510e7cf90adea04283f6df7",
+    "python": "3.11.9",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "warmups": 1,
+    "builds": 5,
+    "runs": 21,
+    "hand": {
+      "exit": 42,
+      "process_probe": {
+        "alloc_calls": 8,
+        "text_copied_bytes": 0,
+        "copied_elements": 0,
+        "retains": 6,
+        "releases": 10,
+        "live": 0
+      },
+      "instances": [
+        {
+          "declaration": "Main",
+          "site": {
+            "end": 36,
+            "file": "hand.lite",
+            "start": 32
+          },
+          "symbol": "Main",
+          "type_arguments": []
+        },
+        {
+          "declaration": "left.Manual",
+          "site": {
+            "end": 65,
+            "file": "hand.lite",
+            "start": 52
+          },
+          "symbol": "left$Manual",
+          "type_arguments": []
+        },
+        {
+          "declaration": "right.Manual",
+          "site": {
+            "end": 82,
+            "file": "hand.lite",
+            "start": 68
+          },
+          "symbol": "right$Manual",
+          "type_arguments": []
+        },
+        {
+          "declaration": "base.Rows",
+          "site": {
+            "end": 150,
+            "file": "left.lite",
+            "start": 130
+          },
+          "symbol": "base$Rows",
+          "type_arguments": []
+        },
+        {
+          "declaration": "base.Number",
+          "site": {
+            "end": 212,
+            "file": "left.lite",
+            "start": 163
+          },
+          "symbol": "base$Number",
+          "type_arguments": []
+        },
+        {
+          "declaration": "left.ChooseNumber",
+          "site": {
+            "end": 211,
+            "file": "left.lite",
+            "start": 175
+          },
+          "symbol": "left$ChooseNumber",
+          "type_arguments": []
+        },
+        {
+          "declaration": "right.ChooseNumber",
+          "site": {
+            "end": 211,
+            "file": "right.lite",
+            "start": 175
+          },
+          "symbol": "right$ChooseNumber",
+          "type_arguments": []
+        }
+      ],
+      "reachable_instances": 7,
+      "objects": [
+        "core.obj",
+        "list.obj",
+        "program.obj"
+      ],
+      "ir_sha256": "1631606705c54906c66426cb3b5f0a15081113be7f4a302953e7f2e5406c23e3",
+      "generic_instances": 0,
+      "shared_callers": {
+        "base$Rows": [
+          "left.Manual",
+          "right.Manual"
+        ],
+        "base$Number": [
+          "left.Manual",
+          "right.Manual"
+        ]
+      },
+      "cross_module_reuses": 2,
+      "exe_bytes": 143872,
+      "text_bytes": 87696,
+      "text_raw_bytes": 88064,
+      "build": {
+        "median_ms": 304.7911,
+        "samples_ms": [
+          304.7911,
+          315.2933,
+          293.7152,
+          306.6626,
+          293.1375
+        ]
+      },
+      "run": {
+        "median_ms": 7.0606,
+        "samples_ms": [
+          6.9465,
+          6.8533,
+          7.452,
+          6.9271,
+          7.4515,
+          7.3352,
+          7.1681,
+          7.0859,
+          7.1887,
+          7.2144,
+          7.0606,
+          7.1194,
+          7.0037,
+          6.9114,
+          7.2895,
+          6.9158,
+          7.1037,
+          7.0482,
+          6.7952,
+          6.9146,
+          6.6556
+        ]
+      }
+    },
+    "generic": {
+      "exit": 42,
+      "process_probe": {
+        "alloc_calls": 8,
+        "text_copied_bytes": 0,
+        "copied_elements": 0,
+        "retains": 6,
+        "releases": 10,
+        "live": 0
+      },
+      "instances": [
+        {
+          "declaration": "Main",
+          "site": {
+            "end": 36,
+            "file": "generic.lite",
+            "start": 32
+          },
+          "symbol": "Main",
+          "type_arguments": []
+        },
+        {
+          "declaration": "left.Generic",
+          "site": {
+            "end": 66,
+            "file": "generic.lite",
+            "start": 52
+          },
+          "symbol": "left$Generic",
+          "type_arguments": []
+        },
+        {
+          "declaration": "right.Generic",
+          "site": {
+            "end": 84,
+            "file": "generic.lite",
+            "start": 69
+          },
+          "symbol": "right$Generic",
+          "type_arguments": []
+        },
+        {
+          "declaration": "base.Identity",
+          "site": {
+            "end": 276,
+            "file": "left.lite",
+            "start": 252
+          },
+          "symbol": "base$Identity$F3",
+          "type_arguments": [
+            "List<List<int>>"
+          ]
+        },
+        {
+          "declaration": "base.Identity",
+          "site": {
+            "end": 334,
+            "file": "left.lite",
+            "start": 289
+          },
+          "symbol": "base$Identity$F4",
+          "type_arguments": [
+            "int"
+          ]
+        },
+        {
+          "declaration": "left.Choose",
+          "site": {
+            "end": 333,
+            "file": "left.lite",
+            "start": 303
+          },
+          "symbol": "left$Choose$F5",
+          "type_arguments": [
+            "int"
+          ]
+        },
+        {
+          "declaration": "right.Choose",
+          "site": {
+            "end": 360,
+            "file": "right.lite",
+            "start": 325
+          },
+          "symbol": "right$Choose$F6",
+          "type_arguments": [
+            "int"
+          ]
+        }
+      ],
+      "reachable_instances": 7,
+      "objects": [
+        "core.obj",
+        "list.obj",
+        "program.obj"
+      ],
+      "ir_sha256": "61fb17100bad4ec8233b5af67ce9413f6fae512be02aca7a50eba96fef51ed41",
+      "generic_instances": 4,
+      "shared_callers": {
+        "base$Identity$F3": [
+          "left.Generic",
+          "right.Generic"
+        ],
+        "base$Identity$F4": [
+          "left.Generic",
+          "right.Generic"
+        ]
+      },
+      "cross_module_reuses": 2,
+      "exe_bytes": 143872,
+      "text_bytes": 87696,
+      "text_raw_bytes": 88064,
+      "build": {
+        "median_ms": 295.5463,
+        "samples_ms": [
+          297.6327,
+          294.6633,
+          292.6829,
+          296.287,
+          295.5463
+        ]
+      },
+      "run": {
+        "median_ms": 6.9909,
+        "samples_ms": [
+          6.9933,
+          6.9909,
+          7.3401,
+          6.8934,
+          6.9133,
+          6.9939,
+          6.8135,
+          6.8178,
+          7.1788,
+          6.9183,
+          7.0666,
+          6.8968,
+          6.9959,
+          6.8261,
+          7.0125,
+          7.04,
+          6.6455,
+          7.027,
+          6.8309,
+          7.0722,
+          6.7542
+        ]
+      }
+    },
+    "lists": {
+      "exit": 0,
+      "process_probe": {
+        "alloc_calls": 266240,
+        "text_copied_bytes": 0,
+        "copied_elements": 65536,
+        "retains": 198656,
+        "releases": 331776,
+        "live": 0
+      },
+      "per_operation": {
+        "to_list": {
+          "alloc_calls": 2,
+          "text_copied_bytes": 0,
+          "copied_elements": 64,
+          "retains": 64,
+          "releases": 0,
+          "snapshot_bytes": 512
+        },
+        "from_move": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 0,
+          "releases": 0,
+          "snapshot_bytes": 0
+        },
+        "view": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 0,
+          "releases": 0,
+          "snapshot_bytes": 0
+        },
+        "pass": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 0,
+          "releases": 0,
+          "snapshot_bytes": 0
+        },
+        "foreach": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 0,
+          "releases": 0,
+          "snapshot_bytes": 0
+        },
+        "save_one": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 1,
+          "releases": 0,
+          "snapshot_bytes": 0
+        },
+        "empty": {
+          "alloc_calls": 0,
+          "text_copied_bytes": 0,
+          "copied_elements": 0,
+          "retains": 0,
+          "releases": 0,
+          "snapshot_bytes": 0
+        }
+      },
+      "input": {
+        "element": "List<int>",
+        "count": 64,
+        "reserve": 128,
+        "view_start": 1,
+        "view_end_exclusive": 63
+      },
+      "identity_checks": {
+        "snapshot_distinct": true,
+        "clear_refill_same": true,
+        "move_same": true,
+        "rounds": 1024
+      },
+      "instances": [
+        {
+          "declaration": "Main",
+          "site": {
+            "end": 1777,
+            "file": "lists.lite",
+            "start": 1773
+          },
+          "symbol": "Main",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Measure",
+          "site": {
+            "end": 1848,
+            "file": "lists.lite",
+            "start": 1839
+          },
+          "symbol": "Measure",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Fill",
+          "site": {
+            "end": 751,
+            "file": "lists.lite",
+            "start": 736
+          },
+          "symbol": "Fill",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Length",
+          "site": {
+            "end": 1113,
+            "file": "lists.lite",
+            "start": 1101
+          },
+          "symbol": "Length",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Sum",
+          "site": {
+            "end": 1191,
+            "file": "lists.lite",
+            "start": 1182
+          },
+          "symbol": "Sum",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Save",
+          "site": {
+            "end": 1270,
+            "file": "lists.lite",
+            "start": 1260
+          },
+          "symbol": "Save",
+          "type_arguments": []
+        },
+        {
+          "declaration": "Read",
+          "site": {
+            "end": 218,
+            "file": "lists.lite",
+            "start": 209
+          },
+          "symbol": "Read",
+          "type_arguments": []
+        }
+      ],
+      "reachable_instances": 7,
+      "objects": [
+        "core.obj",
+        "list.obj",
+        "program.obj"
+      ],
+      "ir_sha256": "4d4c5ac7b38290112a47daf0c2c43d7b8bff6a6f7490978716d89cb7baa9e935",
+      "interval_calls": {
+        "to_list": [
+          "lite_list_copy",
+          "lite_list_view"
+        ],
+        "from_move": [],
+        "view": [
+          "lite_list_range",
+          "lite_list_view"
+        ],
+        "pass": [
+          "F.Length"
+        ],
+        "foreach": [
+          "F.Read",
+          "F.Sum",
+          "lite_list_at",
+          "lite_list_view",
+          "lite_panic",
+          "llvm.sadd.with.overflow.i32"
+        ],
+        "save_one": [
+          "F.Save",
+          "lite_list_at",
+          "lite_list_retain"
+        ],
+        "empty": []
+      },
+      "element_stride_bytes": 8,
+      "exe_bytes": 146432,
+      "text_bytes": 89744,
+      "text_raw_bytes": 90112,
+      "build": {
+        "median_ms": 311.4554,
+        "samples_ms": [
+          298.699,
+          336.6937,
+          308.6379,
+          311.4554,
+          315.4805
+        ]
+      },
+      "run": {
+        "median_ms": 21.3545,
+        "samples_ms": [
+          18.7028,
+          18.7999,
+          22.6473,
+          20.1916,
+          19.3229,
+          19.5339,
+          25.6354,
+          24.0086,
+          22.1457,
+          21.125,
+          19.8366,
+          19.6292,
+          21.8874,
+          20.1848,
+          21.5137,
+          21.3545,
+          21.245,
+          22.5422,
+          23.4823,
+          22.3977,
+          23.0376
+        ]
+      },
+      "timing": {
+        "clock_hz": 10000000,
+        "operations_per_sample": 1024,
+        "intervals": {
+          "to_list": {
+            "samples_ticks": [
+              2505,
+              2576,
+              2800,
+              2590,
+              2629,
+              2590,
+              2643,
+              2613,
+              2319,
+              2569,
+              2456,
+              2406,
+              2326,
+              2185,
+              2208,
+              2217,
+              2160,
+              2053,
+              2031,
+              2184,
+              2350
+            ],
+            "median_ns_per_op": 234.9609375
+          },
+          "from_move": {
+            "samples_ticks": [
+              160,
+              172,
+              177,
+              190,
+              183,
+              171,
+              162,
+              164,
+              152,
+              158,
+              141,
+              160,
+              165,
+              160,
+              126,
+              157,
+              125,
+              126,
+              137,
+              142,
+              148
+            ],
+            "median_ns_per_op": 15.625
+          },
+          "view": {
+            "samples_ticks": [
+              177,
+              182,
+              194,
+              207,
+              195,
+              210,
+              202,
+              162,
+              180,
+              175,
+              179,
+              183,
+              157,
+              152,
+              141,
+              158,
+              165,
+              155,
+              161,
+              170,
+              181
+            ],
+            "median_ns_per_op": 17.28515625
+          },
+          "pass": {
+            "samples_ticks": [
+              214,
+              224,
+              216,
+              223,
+              221,
+              212,
+              217,
+              207,
+              204,
+              213,
+              195,
+              202,
+              215,
+              189,
+              167,
+              181,
+              191,
+              166,
+              170,
+              165,
+              175
+            ],
+            "median_ns_per_op": 19.921875
+          },
+          "foreach": {
+            "samples_ticks": [
+              1827,
+              1803,
+              1984,
+              1810,
+              1885,
+              1873,
+              1831,
+              1682,
+              1630,
+              1828,
+              1690,
+              1691,
+              1586,
+              1544,
+              1516,
+              1502,
+              1527,
+              1458,
+              1483,
+              1524,
+              1535
+            ],
+            "median_ns_per_op": 164.2578125
+          },
+          "save_one": {
+            "samples_ticks": [
+              211,
+              223,
+              229,
+              196,
+              199,
+              204,
+              212,
+              203,
+              164,
+              254,
+              215,
+              203,
+              189,
+              172,
+              161,
+              183,
+              183,
+              147,
+              164,
+              185,
+              184
+            ],
+            "median_ns_per_op": 19.140625
+          },
+          "empty": {
+            "samples_ticks": [
+              164,
+              143,
+              181,
+              197,
+              154,
+              154,
+              166,
+              157,
+              166,
+              145,
+              146,
+              158,
+              150,
+              132,
+              142,
+              136,
+              143,
+              163,
+              153,
+              140,
+              134
+            ],
+            "median_ns_per_op": 14.94140625
+          }
+        },
+        "includes_marker_overhead": true
+      }
+    }
+  },
+  "parse": {
+    "compiler": "lite 0.3.0",
+    "timing": "Launch through exit, redirected files, one warm-up per driver, alternating order, no probes",
+    "parseonly_exit": "stored_nodes + 16777216 * errors",
+    "programs": {
+      "parser": {
+        "exe_bytes": 255488,
+        "imports": [
+          "KERNEL32.dll"
+        ]
+      },
+      "parseonly": {
+        "exe_bytes": 237568,
+        "imports": [
+          "KERNEL32.dll"
+        ]
+      }
+    },
+    "cases": {
+      "small": {
+        "input_bytes": 24,
+        "input_sha256": "2b63996bee1a1932f46003f98f042c0089a057b99cc48da0f73a060da5c7b019",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 687,
+          "output_sha256": "4f357ebb9e48df050edd47363d454e78a1b413e39dda390705c213f6247ba35f",
+          "copied_bytes": 799,
+          "alloc_calls": 38,
+          "live": 0,
+          "samples_ms": [
+            3.908,
+            3.874,
+            3.85,
+            3.888,
+            3.895,
+            3.831,
+            3.798,
+            4.486,
+            4.066,
+            4.016,
+            4.347,
+            4.189,
+            3.978,
+            4.17,
+            4.159,
+            3.906,
+            3.8,
+            3.887,
+            17.936,
+            4.269,
+            3.766
+          ],
+          "peak_working_set_samples_bytes": [
+            4698112,
+            4698112,
+            4702208,
+            4698112,
+            4702208,
+            4702208,
+            4698112,
+            4694016,
+            4702208,
+            4698112,
+            4698112,
+            4694016,
+            4698112,
+            4698112,
+            4698112,
+            4702208,
+            4702208,
+            4702208,
+            4702208,
+            4698112,
+            4698112
+          ],
+          "nodes": 7,
+          "errors": 0,
+          "median_ms": 3.908,
+          "peak_working_set_bytes": 4702208
+        },
+        "parseonly": {
+          "exit": 7,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 8,
+          "alloc_calls": 30,
+          "live": 0,
+          "samples_ms": [
+            3.817,
+            4.043,
+            3.856,
+            3.816,
+            3.724,
+            3.834,
+            3.767,
+            4.275,
+            3.93,
+            4.07,
+            4.035,
+            4.127,
+            3.807,
+            4.248,
+            3.848,
+            4.148,
+            3.686,
+            3.64,
+            3.752,
+            3.904,
+            3.815
+          ],
+          "peak_working_set_samples_bytes": [
+            4689920,
+            4689920,
+            4689920,
+            4689920,
+            4685824,
+            4689920,
+            4685824,
+            4685824,
+            4689920,
+            4685824,
+            4689920,
+            4681728,
+            4685824,
+            4689920,
+            4689920,
+            4685824,
+            4689920,
+            4681728,
+            4685824,
+            4685824,
+            4685824
+          ],
+          "stored_nodes": 7,
+          "errors": 0,
+          "median_ms": 3.848,
+          "peak_working_set_bytes": 4689920
+        }
+      },
+      "missing-right": {
+        "input_bytes": 27,
+        "input_sha256": "6d24f8cea71adea77244f360ad120decbe502bd01c54eb6bda6bb01451d39870",
+        "parser": {
+          "exit": 1,
+          "output_bytes": 998,
+          "output_sha256": "b653f7c7eeed3d975ae6c6c22e9d74109f030a4e6f21a569b4bc2559afa60e09",
+          "copied_bytes": 1199,
+          "alloc_calls": 50,
+          "live": 0,
+          "samples_ms": [
+            5.617,
+            5.852,
+            5.014,
+            5.26,
+            6.036,
+            5.201,
+            5.2,
+            4.808,
+            5.098,
+            5.07,
+            4.73,
+            4.515,
+            3.852,
+            4.071,
+            4.251,
+            4.169,
+            5.573,
+            5.265,
+            4.409,
+            4.235,
+            4.538
+          ],
+          "peak_working_set_samples_bytes": [
+            4702208,
+            4702208,
+            4698112,
+            4698112,
+            4698112,
+            4702208,
+            4694016,
+            4698112,
+            4702208,
+            4698112,
+            4702208,
+            4702208,
+            4702208,
+            4702208,
+            4698112,
+            4698112,
+            4702208,
+            4702208,
+            4702208,
+            4698112,
+            4702208
+          ],
+          "nodes": 9,
+          "errors": 1,
+          "median_ms": 5.014,
+          "peak_working_set_bytes": 4702208
+        },
+        "parseonly": {
+          "exit": 16777225,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 10,
+          "alloc_calls": 36,
+          "live": 0,
+          "samples_ms": [
+            4.604,
+            5.0,
+            5.179,
+            5.625,
+            5.928,
+            5.368,
+            4.904,
+            5.19,
+            5.527,
+            4.466,
+            5.211,
+            4.207,
+            4.163,
+            4.125,
+            4.49,
+            4.145,
+            4.716,
+            4.87,
+            4.985,
+            4.335,
+            4.418
+          ],
+          "peak_working_set_samples_bytes": [
+            4689920,
+            4689920,
+            4689920,
+            4689920,
+            4681728,
+            4681728,
+            4685824,
+            4677632,
+            4681728,
+            4685824,
+            4685824,
+            4685824,
+            4689920,
+            4685824,
+            4689920,
+            4685824,
+            4681728,
+            4689920,
+            4685824,
+            4689920,
+            4689920
+          ],
+          "stored_nodes": 9,
+          "errors": 1,
+          "median_ms": 4.87,
+          "peak_working_set_bytes": 4689920
+        }
+      },
+      "selfhost/ast.lite": {
+        "input_bytes": 21663,
+        "input_sha256": "a3ed890859f37ad7f0c6e7e7adf7d39e3c5699e73b00202638b7cd9867f624f4",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 297619,
+          "output_sha256": "1b25799483f12873b5c8ec22b594b8e00591472696385b63364fb4fbabd89637",
+          "copied_bytes": 312082,
+          "alloc_calls": 7145,
+          "live": 0,
+          "samples_ms": [
+            7.713,
+            7.54,
+            7.701,
+            7.678,
+            7.116,
+            7.098,
+            7.035,
+            7.039,
+            6.952,
+            6.954,
+            7.997,
+            6.984,
+            7.109,
+            7.63,
+            7.24,
+            8.174,
+            7.762,
+            7.767,
+            7.26,
+            7.28,
+            7.747
+          ],
+          "peak_working_set_samples_bytes": [
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4968448,
+            4964352,
+            4968448
+          ],
+          "nodes": 3114,
+          "errors": 0,
+          "median_ms": 7.28,
+          "peak_working_set_bytes": 4968448
+        },
+        "parseonly": {
+          "exit": 3114,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 14063,
+          "alloc_calls": 7047,
+          "live": 0,
+          "samples_ms": [
+            5.908,
+            6.762,
+            6.399,
+            6.341,
+            6.668,
+            5.81,
+            5.741,
+            5.692,
+            5.888,
+            6.328,
+            6.204,
+            6.222,
+            5.82,
+            6.139,
+            6.242,
+            5.968,
+            6.304,
+            6.002,
+            6.001,
+            6.038,
+            5.796
+          ],
+          "peak_working_set_samples_bytes": [
+            4939776,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872,
+            4943872
+          ],
+          "stored_nodes": 3114,
+          "errors": 0,
+          "median_ms": 6.038,
+          "peak_working_set_bytes": 4943872
+        }
+      },
+      "selfhost/encode.lite": {
+        "input_bytes": 6637,
+        "input_sha256": "15fe4216254c5d6d4eb2336fb3d1cd4c38b977ff2abd0bc35f933a6d85ee6fb4",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 109611,
+          "output_sha256": "c0632c43a0ba6531064ca78c75e7110827799fe5e5094dc6ef05b50d0bc05bbb",
+          "copied_bytes": 112611,
+          "alloc_calls": 2720,
+          "live": 0,
+          "samples_ms": [
+            5.544,
+            4.992,
+            5.026,
+            5.225,
+            5.522,
+            5.258,
+            6.967,
+            5.311,
+            5.22,
+            6.054,
+            5.581,
+            5.091,
+            5.103,
+            5.334,
+            5.174,
+            5.563,
+            5.338,
+            5.118,
+            5.333,
+            5.75,
+            6.231
+          ],
+          "peak_working_set_samples_bytes": [
+            4874240,
+            4874240,
+            4878336,
+            4870144,
+            4870144,
+            4874240,
+            4870144,
+            4874240,
+            4874240,
+            4874240,
+            4874240,
+            4874240,
+            4870144,
+            4874240,
+            4874240,
+            4870144,
+            4874240,
+            4878336,
+            4874240,
+            4874240,
+            4878336
+          ],
+          "nodes": 1172,
+          "errors": 0,
+          "median_ms": 5.333,
+          "peak_working_set_bytes": 4878336
+        },
+        "parseonly": {
+          "exit": 1172,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 2877,
+          "alloc_calls": 2628,
+          "live": 0,
+          "samples_ms": [
+            4.904,
+            4.667,
+            4.558,
+            5.132,
+            4.567,
+            4.572,
+            5.072,
+            4.612,
+            4.545,
+            4.671,
+            4.625,
+            4.808,
+            4.521,
+            4.717,
+            4.482,
+            4.86,
+            4.924,
+            4.671,
+            4.68,
+            5.673,
+            5.437
+          ],
+          "peak_working_set_samples_bytes": [
+            4857856,
+            4857856,
+            4849664,
+            4853760,
+            4849664,
+            4853760,
+            4853760,
+            4853760,
+            4853760,
+            4857856,
+            4853760,
+            4849664,
+            4853760,
+            4849664,
+            4853760,
+            4853760,
+            4853760,
+            4853760,
+            4853760,
+            4849664,
+            4849664
+          ],
+          "stored_nodes": 1172,
+          "errors": 0,
+          "median_ms": 4.671,
+          "peak_working_set_bytes": 4857856
+        }
+      },
+      "selfhost/lexer.lite": {
+        "input_bytes": 7292,
+        "input_sha256": "309c37e08a56d29d1f904d9691dd3f09c0f4d027141d2fb34ab70356910d896d",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 100366,
+          "output_sha256": "a20242b2f9a1419c5f9aa95876c68cf460dfb0b5ebe98b5269dad2aaf7561012",
+          "copied_bytes": 105100,
+          "alloc_calls": 2481,
+          "live": 0,
+          "samples_ms": [
+            5.884,
+            6.198,
+            5.639,
+            5.317,
+            5.237,
+            5.325,
+            5.085,
+            5.137,
+            5.209,
+            5.105,
+            4.991,
+            5.157,
+            5.255,
+            5.467,
+            5.75,
+            5.508,
+            5.247,
+            5.328,
+            5.239,
+            5.05,
+            5.191
+          ],
+          "peak_working_set_samples_bytes": [
+            4849664,
+            4845568,
+            4849664,
+            4849664,
+            4845568,
+            4849664,
+            4849664,
+            4849664,
+            4849664,
+            4849664,
+            4845568,
+            4849664,
+            4845568,
+            4849664,
+            4845568,
+            4849664,
+            4849664,
+            4845568,
+            4849664,
+            4849664,
+            4849664
+          ],
+          "nodes": 1059,
+          "errors": 0,
+          "median_ms": 5.247,
+          "peak_working_set_bytes": 4849664
+        },
+        "parseonly": {
+          "exit": 1059,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 4620,
+          "alloc_calls": 2443,
+          "live": 0,
+          "samples_ms": [
+            5.263,
+            5.044,
+            5.373,
+            4.833,
+            5.364,
+            4.822,
+            4.621,
+            4.86,
+            4.615,
+            4.891,
+            4.902,
+            5.14,
+            4.487,
+            5.329,
+            4.904,
+            5.167,
+            4.803,
+            4.671,
+            4.696,
+            4.74,
+            4.574
+          ],
+          "peak_working_set_samples_bytes": [
+            4825088,
+            4829184,
+            4825088,
+            4829184,
+            4829184,
+            4825088,
+            4829184,
+            4829184,
+            4829184,
+            4829184,
+            4829184,
+            4829184,
+            4829184,
+            4829184,
+            4825088,
+            4829184,
+            4829184,
+            4825088,
+            4825088,
+            4829184,
+            4829184
+          ],
+          "stored_nodes": 1059,
+          "errors": 0,
+          "median_ms": 4.86,
+          "peak_working_set_bytes": 4829184
+        }
+      },
+      "selfhost/parse.lite": {
+        "input_bytes": 45664,
+        "input_sha256": "aed8d7fc3885f3f09ad29e4e77c8444a86169b921298a7af3d32e5075b71d169",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 939177,
+          "output_sha256": "3fe3c9297826062511ea92117f1408e2a59143569bb4bd45ba4b85e693b03e84",
+          "copied_bytes": 961604,
+          "alloc_calls": 20994,
+          "live": 0,
+          "samples_ms": [
+            15.511,
+            15.03,
+            16.291,
+            14.935,
+            15.402,
+            15.52,
+            16.116,
+            15.676,
+            15.989,
+            15.298,
+            15.023,
+            14.864,
+            14.79,
+            15.139,
+            16.581,
+            14.86,
+            15.363,
+            16.669,
+            16.145,
+            15.908,
+            15.324
+          ],
+          "peak_working_set_samples_bytes": [
+            6504448,
+            6504448,
+            6504448,
+            6500352,
+            6504448,
+            6500352,
+            6504448,
+            6504448,
+            6504448,
+            6504448,
+            6500352,
+            6504448,
+            6504448,
+            6500352,
+            6504448,
+            6504448,
+            6504448,
+            6508544,
+            6504448,
+            6504448,
+            6508544
+          ],
+          "nodes": 9858,
+          "errors": 0,
+          "median_ms": 15.402,
+          "peak_working_set_bytes": 6508544
+        },
+        "parseonly": {
+          "exit": 9870,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 22223,
+          "alloc_calls": 20959,
+          "live": 0,
+          "samples_ms": [
+            12.398,
+            11.07,
+            11.134,
+            11.492,
+            11.647,
+            11.51,
+            11.363,
+            11.286,
+            11.488,
+            10.909,
+            10.864,
+            10.637,
+            10.852,
+            10.729,
+            11.716,
+            10.599,
+            10.607,
+            11.521,
+            11.506,
+            11.311,
+            11.268
+          ],
+          "peak_working_set_samples_bytes": [
+            6479872,
+            6479872,
+            6479872,
+            6475776,
+            6483968,
+            6479872,
+            6483968,
+            6475776,
+            6479872,
+            6475776,
+            6479872,
+            6479872,
+            6475776,
+            6479872,
+            6475776,
+            6475776,
+            6483968,
+            6479872,
+            6483968,
+            6475776,
+            6475776
+          ],
+          "stored_nodes": 9870,
+          "errors": 0,
+          "median_ms": 11.286,
+          "peak_working_set_bytes": 6483968
+        }
+      },
+      "selfhost/parser.lite": {
+        "input_bytes": 1451,
+        "input_sha256": "07d136e46ee7f887c61d5dd46e62816e0c7fb68475b4cb6106fef40f50dbac75",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 18712,
+          "output_sha256": "e7a275d96efa14b5d5baf284f3bd85fece1715ff322e6e83de4e1d9f31c38edf",
+          "copied_bytes": 19782,
+          "alloc_calls": 480,
+          "live": 0,
+          "samples_ms": [
+            4.401,
+            4.806,
+            4.501,
+            4.406,
+            5.077,
+            4.342,
+            4.963,
+            4.744,
+            4.863,
+            4.89,
+            4.846,
+            4.733,
+            4.515,
+            4.365,
+            4.416,
+            4.168,
+            4.339,
+            4.564,
+            5.134,
+            4.873,
+            5.071
+          ],
+          "peak_working_set_samples_bytes": [
+            4767744,
+            4767744,
+            4767744,
+            4767744,
+            4771840,
+            4763648,
+            4767744,
+            4763648,
+            4767744,
+            4767744,
+            4767744,
+            4767744,
+            4771840,
+            4767744,
+            4767744,
+            4763648,
+            4767744,
+            4763648,
+            4763648,
+            4767744,
+            4767744
+          ],
+          "nodes": 199,
+          "errors": 0,
+          "median_ms": 4.733,
+          "peak_working_set_bytes": 4771840
+        },
+        "parseonly": {
+          "exit": 199,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 958,
+          "alloc_calls": 472,
+          "live": 0,
+          "samples_ms": [
+            4.328,
+            4.228,
+            4.203,
+            4.137,
+            4.215,
+            4.298,
+            4.383,
+            4.648,
+            4.981,
+            4.791,
+            4.192,
+            4.29,
+            18.863,
+            4.237,
+            4.28,
+            4.21,
+            4.435,
+            5.244,
+            5.013,
+            4.383,
+            5.126
+          ],
+          "peak_working_set_samples_bytes": [
+            4743168,
+            4743168,
+            4739072,
+            4734976,
+            4743168,
+            4739072,
+            4739072,
+            4739072,
+            4739072,
+            4739072,
+            4739072,
+            4734976,
+            4734976,
+            4734976,
+            4739072,
+            4739072,
+            4739072,
+            4734976,
+            4739072,
+            4734976,
+            4734976
+          ],
+          "stored_nodes": 199,
+          "errors": 0,
+          "median_ms": 4.328,
+          "peak_working_set_bytes": 4743168
+        }
+      },
+      "selfhost/scanner.lite": {
+        "input_bytes": 11329,
+        "input_sha256": "7afe7768f94f1e67fbdeb8320bbe8cb8bc714e22c526bf79980db3f404e64058",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 191921,
+          "output_sha256": "e119bf0a31fe90bf11a5264dff2242dd95bfdbb52b6dc5e3bbfa0b7fb7e05c01",
+          "copied_bytes": 198088,
+          "alloc_calls": 4613,
+          "live": 0,
+          "samples_ms": [
+            7.977,
+            7.201,
+            6.839,
+            6.653,
+            6.95,
+            7.133,
+            7.048,
+            6.845,
+            7.146,
+            6.774,
+            6.86,
+            6.541,
+            6.403,
+            6.725,
+            7.092,
+            6.444,
+            6.74,
+            6.457,
+            6.447,
+            6.569,
+            8.089
+          ],
+          "peak_working_set_samples_bytes": [
+            4890624,
+            4894720,
+            4890624,
+            4898816,
+            4890624,
+            4890624,
+            4894720,
+            4894720,
+            4890624,
+            4890624,
+            4890624,
+            4890624,
+            4890624,
+            4890624,
+            4894720,
+            4894720,
+            4894720,
+            4894720,
+            4898816,
+            4894720,
+            4894720
+          ],
+          "nodes": 2030,
+          "errors": 0,
+          "median_ms": 6.839,
+          "peak_working_set_bytes": 4898816
+        },
+        "parseonly": {
+          "exit": 2040,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 5960,
+          "alloc_calls": 4576,
+          "live": 0,
+          "samples_ms": [
+            7.367,
+            6.287,
+            6.013,
+            5.747,
+            5.542,
+            5.835,
+            6.006,
+            5.952,
+            6.001,
+            6.075,
+            5.582,
+            5.475,
+            5.775,
+            5.724,
+            5.924,
+            5.784,
+            6.282,
+            5.462,
+            5.71,
+            5.543,
+            6.082
+          ],
+          "peak_working_set_samples_bytes": [
+            4878336,
+            4870144,
+            4874240,
+            4870144,
+            4878336,
+            4874240,
+            4870144,
+            4874240,
+            4874240,
+            4870144,
+            4874240,
+            4870144,
+            4878336,
+            4874240,
+            4878336,
+            4874240,
+            4874240,
+            4870144,
+            4870144,
+            4870144,
+            4870144
+          ],
+          "stored_nodes": 2040,
+          "errors": 0,
+          "median_ms": 5.835,
+          "peak_working_set_bytes": 4878336
+        }
+      },
+      "65536": {
+        "input_bytes": 65536,
+        "input_sha256": "84f152d8157e877adb4b941214e7ac0e960f06b257e68fb92793c1b88eebda38",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 261071,
+          "output_sha256": "1f6e39f53d5f1b7023909db0bd64521396982a254e6d66283e51a217a18ac003",
+          "copied_bytes": 311452,
+          "alloc_calls": 5882,
+          "live": 0,
+          "samples_ms": [
+            8.38,
+            8.258,
+            8.479,
+            8.422,
+            8.045,
+            7.885,
+            7.632,
+            7.515,
+            7.703,
+            7.713,
+            7.899,
+            7.714,
+            7.954,
+            7.892,
+            7.599,
+            8.093,
+            7.733,
+            7.951,
+            7.731,
+            8.104,
+            8.163
+          ],
+          "peak_working_set_samples_bytes": [
+            5066752,
+            5058560,
+            5066752,
+            5066752,
+            5066752,
+            5062656,
+            5062656,
+            5058560,
+            5066752,
+            5062656,
+            5066752,
+            5066752,
+            5062656,
+            5066752,
+            5058560,
+            5062656,
+            5062656,
+            5066752,
+            5062656,
+            5062656,
+            5062656
+          ],
+          "nodes": 2201,
+          "errors": 0,
+          "median_ms": 7.899,
+          "peak_working_set_bytes": 5066752
+        },
+        "parseonly": {
+          "exit": 2201,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 49753,
+          "alloc_calls": 5362,
+          "live": 0,
+          "samples_ms": [
+            7.817,
+            7.04,
+            6.627,
+            6.924,
+            6.918,
+            6.537,
+            6.316,
+            6.433,
+            6.257,
+            6.666,
+            6.753,
+            6.627,
+            6.391,
+            6.554,
+            6.51,
+            6.313,
+            7.068,
+            6.463,
+            6.407,
+            6.462,
+            6.72
+          ],
+          "peak_working_set_samples_bytes": [
+            5025792,
+            5025792,
+            5025792,
+            5025792,
+            5025792,
+            5029888,
+            5029888,
+            5029888,
+            5021696,
+            5025792,
+            5029888,
+            5029888,
+            5029888,
+            5029888,
+            5025792,
+            5029888,
+            5021696,
+            5029888,
+            5029888,
+            5029888,
+            5029888
+          ],
+          "stored_nodes": 2201,
+          "errors": 0,
+          "median_ms": 6.554,
+          "peak_working_set_bytes": 5029888
+        }
+      },
+      "1048576": {
+        "input_bytes": 1048576,
+        "input_sha256": "0c25d586f738c7df9bbe103168c14cc148d5db151fa6147c445ad3141207d0cc",
+        "parser": {
+          "exit": 0,
+          "output_bytes": 4325677,
+          "output_sha256": "aec466d300e1aa2226d41c664a01b8fa160251ed21dc71c26fd25ed43f7e8ba9",
+          "copied_bytes": 5150006,
+          "alloc_calls": 94654,
+          "live": 0,
+          "samples_ms": [
+            65.984,
+            66.033,
+            69.565,
+            67.744,
+            62.317,
+            60.684,
+            59.779,
+            60.733,
+            60.543,
+            59.559,
+            62.751,
+            64.048,
+            60.053,
+            59.584,
+            59.529,
+            60.257,
+            66.489,
+            62.734,
+            63.278,
+            62.923,
+            60.878
+          ],
+          "peak_working_set_samples_bytes": [
+            13619200,
+            13639680,
+            13639680,
+            13643776,
+            13664256,
+            13651968,
+            13668352,
+            13574144,
+            13611008,
+            13574144,
+            13656064,
+            13651968,
+            13619200,
+            13656064,
+            13643776,
+            13660160,
+            13647872,
+            13602816,
+            13615104,
+            13647872,
+            13611008
+          ],
+          "nodes": 35725,
+          "errors": 0,
+          "median_ms": 62.317,
+          "peak_working_set_bytes": 13668352
+        },
+        "parseonly": {
+          "exit": 35725,
+          "output_bytes": 0,
+          "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "copied_bytes": 815807,
+          "alloc_calls": 86246,
+          "live": 0,
+          "samples_ms": [
+            44.344,
+            42.818,
+            43.877,
+            42.357,
+            41.704,
+            40.332,
+            39.29,
+            41.3,
+            39.885,
+            40.141,
+            41.106,
+            40.508,
+            41.083,
+            40.95,
+            40.027,
+            41.331,
+            41.829,
+            40.758,
+            41.281,
+            41.315,
+            40.735
+          ],
+          "peak_working_set_samples_bytes": [
+            13570048,
+            13574144,
+            13631488,
+            13631488,
+            13623296,
+            13582336,
+            13594624,
+            13594624,
+            13598720,
+            13615104,
+            13594624,
+            13602816,
+            13611008,
+            13578240,
+            13578240,
+            13623296,
+            13627392,
+            13602816,
+            13615104,
+            13541376,
+            13590528
+          ],
+          "stored_nodes": 35725,
+          "errors": 0,
+          "median_ms": 41.106,
+          "peak_working_set_bytes": 13631488
+        }
+      }
+    }
+  },
+  "scan": {
+    "65536": {
+      "lexer": {
+        "exit": 0,
+        "output_bytes": 1092115,
+        "events": 23999,
+        "copied_bytes": 2381003,
+        "alloc_calls": 124617,
+        "live": 0,
+        "median_ms": 16.076,
+        "samples_ms": [
+          15.601,
+          15.341,
+          15.472,
+          15.318,
+          15.928,
+          16.45,
+          16.59,
+          16.453,
+          16.387,
+          16.295,
+          16.175,
+          16.076,
+          16.242,
+          15.982,
+          15.987,
+          15.939,
+          16.338,
+          15.878,
+          15.662,
+          16.119,
+          16.289
+        ],
+        "peak_working_set_bytes": 5357568
+      },
+      "scanonly": {
+        "exit": 23999,
+        "output_bytes": 0,
+        "events": 23999,
+        "copied_bytes": 0,
+        "alloc_calls": 3699,
+        "live": 0,
+        "median_ms": 8.989,
+        "samples_ms": [
+          8.127,
+          8.109,
+          8.953,
+          9.172,
+          9.002,
+          9.119,
+          8.989,
+          9.075,
+          9.575,
+          9.408,
+          9.461,
+          8.962,
+          9.248,
+          9.415,
+          9.094,
+          8.873,
+          8.299,
+          8.641,
+          8.204,
+          8.351,
+          8.277
+        ],
+        "peak_working_set_bytes": 5328896
+      }
+    },
+    "1048576": {
+      "lexer": {
+        "exit": 0,
+        "output_bytes": 18325593,
+        "events": 383969,
+        "copied_bytes": 40651787,
+        "alloc_calls": 1993696,
+        "live": 0,
+        "median_ms": 165.896,
+        "samples_ms": [
+          164.152,
+          168.219,
+          163.8,
+          162.401,
+          163.482,
+          163.504,
+          166.78,
+          165.722,
+          169.23,
+          165.896,
+          169.252,
+          172.906,
+          168.223,
+          164.434,
+          174.474,
+          166.637,
+          164.123,
+          166.213,
+          164.376,
+          164.225,
+          167.929
+        ],
+        "peak_working_set_bytes": 8040448
+      },
+      "scanonly": {
+        "exit": 383969,
+        "output_bytes": 0,
+        "events": 383969,
+        "copied_bytes": 0,
+        "alloc_calls": 59083,
+        "live": 0,
+        "median_ms": 27.872,
+        "samples_ms": [
+          27.123,
+          27.201,
+          27.85,
+          27.962,
+          27.578,
+          41.005,
+          28.115,
+          28.588,
+          27.348,
+          26.817,
+          27.53,
+          27.766,
+          27.972,
+          27.872,
+          28.366,
+          34.487,
+          27.997,
+          27.54,
+          28.42,
+          27.979,
+          27.694
+        ],
+        "peak_working_set_bytes": 8028160
+      }
+    }
+  },
+  "clean_cargo_build_seconds": 9.317,
+  "command": "tools/verify.ps1 -Release"
+}

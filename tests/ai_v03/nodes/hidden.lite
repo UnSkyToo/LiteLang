@@ -1,0 +1,11 @@
+void Show(module.Expr e) {
+    let range = Bounds(e);
+    print($"{Label(e)} {range.Start} {range.End}");
+}
+
+int Main() {
+    Show(module.Expr.OptionalMember(module.Access(module.Span(5, 8), module.Span(10, 14))));
+    Show(module.Expr.Error(module.Span(17, 17)));
+    Show(module.Expr.Number(module.Span(20, 23)));
+    return 0;
+}

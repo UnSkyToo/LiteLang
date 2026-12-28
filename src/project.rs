@@ -12,6 +12,9 @@ mod tests;
 #[derive(Debug, Default)]
 pub struct Sources {
     pub files: Vec<Source>,
+    /// Recoverable failures belong to the same snapshot as the partial tree.
+    pub diagnostics: Vec<Diagnostic>,
+    pub truncated: bool,
 }
 
 #[derive(Debug)]
@@ -23,12 +26,21 @@ pub struct Source {
 }
 
 impl Sources {
-    fn fail(self, mut errors: Vec<Diagnostic>) -> ProjectError {
-        self.sort(&mut errors);
-        ProjectError::Source(self, errors)
-    }
-
     pub(crate) fn sort(&self, errors: &mut [Diagnostic]) {
+        // The type checker has the end of the receiver, but the AST does
+        // not store the opening bracket. Resolve that token in the original
+        // snapshot before ordering or assigning diagnostic IDs. A comment
+        // between the receiver and the subscript may itself contain '['.
+        for error in errors.iter_mut().filter(|d| d.code == "E0008") {
+            let at = &mut error.primary;
+            if let Some(tail) = self.files.get(at.file).and_then(|f| f.text.get(at.start..))
+                && let Ok(next) = parser::lexer::Lexer::new(tail, at.file).next_token()
+                && next.text == "["
+            {
+                at.end = at.start + next.span.end;
+                at.start += next.span.start;
+            }
+        }
         let path = |span: Span| self.files.get(span.file).map_or("", |f| f.path.as_str());
         errors.sort_by(|a, b| {
             (path(a.primary), a.primary.start, a.code, a.primary.end).cmp(&(
@@ -67,6 +79,7 @@ pub fn standard(name: &str) -> Option<&'static str> {
     match name {
         "std.ascii" => Some(include_str!("../std/ascii.lite")),
         "std.io" => Some(include_str!("../std/io.lite")),
+        "std.identity" => Some(include_str!("../std/identity.lite")),
         _ => None,
     }
 }
@@ -111,23 +124,49 @@ impl Loader {
     fn parse(&mut self, module: &str, path: &str, bytes: &[u8]) -> FileId {
         let file = self.units.len();
         self.ids.insert(module.to_owned(), file);
-        let (text, parsed) = match std::str::from_utf8(bytes) {
-            Ok(text) => (text.to_owned(), parser::parse_file(text, file)),
+        let (text, mut parsed) = match std::str::from_utf8(bytes) {
+            Ok(text) => (text.to_owned(), parser::recover(text, file)),
             Err(error) => {
                 let start = error.valid_up_to();
                 let end = error.error_len().map_or(bytes.len(), |n| start + n);
-                let d = Diagnostic::new(
+                let mut d = Diagnostic::new(
                     "E0000",
                     Span::at(file, start, end),
                     "源码包含无效的 UTF-8 字节",
                 );
-                (String::from_utf8_lossy(bytes).into_owned(), Err(vec![d]))
+                d.recovery = Some("stop");
+                // The replacement character is for display only. Never parse
+                // lossy bytes or propose an edit at the artificial EOF.
+                let text = String::from_utf8_lossy(bytes).into_owned();
+                let mut parsed = parser::recover(&text[..start], file);
+                parsed.diagnostics.retain_mut(|error| {
+                    error.fixes.clear();
+                    if error.primary.start < start {
+                        return true;
+                    }
+                    // A path or declaration closed only because of the bad
+                    // byte is not a confirmed import or a usable definition.
+                    if let Some((at, token)) = &error.inserted {
+                        let tree = &mut parsed.program;
+                        match token.as_str() {
+                            ";" => tree.imports.retain(|i| i.span.end != at.start),
+                            "}" => {
+                                tree.types.retain(|t| t.span.end != at.start);
+                                tree.enums.retain(|e| e.span.end != at.start);
+                                tree.functions.retain(|f| f.span.end != at.start);
+                            }
+                            _ => {}
+                        }
+                    }
+                    false
+                });
+                parsed.diagnostics.push(d);
+                (text, parsed)
             }
         };
-        let tree = parsed.unwrap_or_else(|mut errors| {
-            self.errors.append(&mut errors);
-            Program::default()
-        });
+        self.errors.append(&mut parsed.diagnostics);
+        self.sources.truncated |= parsed.truncated;
+        let tree = parsed.program;
         self.sources.files.push(Source {
             module: module.into(),
             path: path.into(),
@@ -141,7 +180,7 @@ impl Loader {
         file
     }
 
-    fn visit_imports(&mut self, provider: &dyn Provider) {
+    fn visit_imports(&mut self, provider: &dyn Provider) -> Result<(), ProjectError> {
         // Explicit DFS stack keeps deep import chains off the native stack.
         let mut active = BTreeMap::from([(0, 0)]);
         let mut stack = vec![(0, 0, Span::default())];
@@ -178,13 +217,18 @@ impl Loader {
             } else {
                 match provider.sibling(name) {
                     Ok(bytes) => self.parse(name, &format!("{name}.lite"), &bytes),
-                    Err(error) => {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         self.errors.push(Diagnostic::new(
                             "E0601",
                             site,
                             format!("无法加载同目录模块 {name}.lite，请核对文件名大小写。{error}"),
                         ));
                         continue;
+                    }
+                    Err(error) => {
+                        return Err(ProjectError::Tool(format!(
+                            "无法读取同目录模块 {name}.lite，{error}"
+                        )));
                     }
                 }
             };
@@ -206,6 +250,7 @@ impl Loader {
                 stack.push((id, 0, site));
             }
         }
+        Ok(())
     }
 }
 
@@ -232,14 +277,10 @@ pub(crate) fn load_sources(
         entry,
         bytes,
     );
-    loader.visit_imports(provider);
-    if !loader.errors.is_empty() {
-        return Err(loader.sources.fail(loader.errors));
-    }
+    loader.visit_imports(provider)?;
     let mut program = resolve::merge(&loader.sources, loader.units, &mut loader.errors);
-    if !loader.errors.is_empty() {
-        return Err(loader.sources.fail(loader.errors));
-    }
+    loader.sources.sort(&mut loader.errors);
+    loader.sources.diagnostics = loader.errors;
     program.allow_library = api && !program.functions.iter().any(|f| f.name.text == "Main");
     add_builtins(&mut program);
     Ok((loader.sources, program))
@@ -249,6 +290,9 @@ pub fn add_builtins(program: &mut Program) {
     let span = Span::at(FileId::MAX, 0, 0);
     for ty in ["ByteError", "ScalarError"] {
         program.types.push(TypeDecl {
+            type_params: vec![],
+            unique: false,
+            constructor: Some(span),
             name: Name {
                 text: ty.into(),
                 span,
@@ -257,6 +301,8 @@ pub fn add_builtins(program: &mut Program) {
             mutable: false,
             span,
             fields: vec![Field {
+                public: true,
+                span,
                 name: Name {
                     text: "Value".into(),
                     span,

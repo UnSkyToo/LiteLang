@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "\"Error\"\n    };",
+      "after": "\"Error\",\n        module.Expr.OptionalMember(_) => \"OptionalMember\"\n    };"
+    },
+    {
+      "before": "return at; }\n    }\n}",
+      "after": "return at; }\n        module.Expr.OptionalMember(access) => { return module.Span(access.Receiver.Start, access.Name.End); }\n    }\n}"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "补齐两个 match 的 OptionalMember 分支，使用接收者起点和成员名终点构造完整字节范围，保留原有分支及错误路径。"
+}

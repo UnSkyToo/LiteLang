@@ -1,0 +1,67 @@
+type Pair { string A; string B; }
+enum Token { Text(string), Stop }
+enum Fault { Message(string) }
+unique mutable type Pack {
+    mut ListBuilder<Token> Values;
+    mut StringBuilder Scratch;
+}
+
+Pack Start(int mode) {
+    var p = Pack(ListBuilder<Token>(), StringBuilder());
+    p.Values.Add(Token.Text($"v{mode}"));
+    p.Scratch.Append($"scratch{mode}");
+    return move p;
+}
+
+Token Step(int mode, int at) throws Fault {
+    let s = $"step{at}";
+    print(s);
+    if (mode == at) { throw Fault.Message("error " + s); }
+    return Token.Text(s);
+}
+
+List<Token> Take(move Pack pack, Token extra, int mode) throws Fault {
+    let Pack { Scratch: _, Values: data } = move pack;
+    var b = move data;
+    b.Add(extra);
+    if (mode == 2) { throw Fault.Message("callee" + "!"); }
+    return List<Token>.From(move b);
+}
+
+string Work(int mode) throws Fault {
+    var pack = Start(8);
+    let replacement = Start(mode);
+    pack = move replacement;
+    let prefix = Take(move pack, Step(mode, 1)?, mode)?;
+    let items = [prefix[0], Token.Text("loc" + "al"), Step(mode, 3)?, Token.Stop];
+    foreach (let t in items) {
+        let scratch = Start(7);
+        match (t) {
+            Token.Text(s) => {
+                if (mode == 5) { return s; }
+                let part = Step(mode, 4)?;
+                continue;
+            }
+            Token.Stop => { break; }
+        }
+    }
+    return match (prefix[1]) {
+        Token.Text(s) => s,
+        Token.Stop => "bad"
+    };
+}
+
+int Main() {
+    let pair = Pair("A" + "B", "C" + "D");
+    let Pair { B: y, A: x } = pair;
+    print($"{x} {y} {pair.A}");
+    foreach (let mode in [0, 1, 2, 3, 4, 5]) {
+        match (Work(mode)) {
+            Ok(text) => { print("ok " + text); }
+            Err(fault) => {
+                match (fault) { Fault.Message(message) => { print(message); } }
+            }
+        }
+    }
+    return 0;
+}

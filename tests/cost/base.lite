@@ -1,0 +1,5 @@
+pub int Number(int x) { return x; }
+pub List<List<int>> Rows(List<List<int>> x) { return x; }
+
+pub T Identity<T>(T x) { return x; }
+pub T Unused<T>(T x) { return x; }

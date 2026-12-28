@@ -1,0 +1,21 @@
+// Measure parsing and freezing the same tree as parser.lite. Avoid a second
+// tree walk, formatting, and stdout. Windows preserves the full exit code.
+import std.io;
+import ast;
+import parse;
+
+int Run(string source) {
+    var session = ast.NewSession();
+    let tree = parse.Parse(source, mut session);
+    let count = tree.StoredCount();
+    if (tree.Truncated || count < 1 || count >= 16777216) { return -1; }
+    // Low 24 bits count stored nodes. The parser caps diagnostics at 100.
+    return count + 16777216 * tree.ErrorCount();
+}
+
+int Main() {
+    return match (io.ReadStdinUtf8()) {
+        Ok(source) => Run(source),
+        Err(_) => -1
+    };
+}

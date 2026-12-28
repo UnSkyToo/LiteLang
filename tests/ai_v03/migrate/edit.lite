@@ -1,0 +1,4 @@
+module.Id Find(mut module.Counter c, int size) throws module.Failure {
+    let n = module.Load(mut c, size)?.Size;
+    return module.Id(n);
+}

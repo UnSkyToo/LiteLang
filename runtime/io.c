@@ -7,8 +7,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-_Static_assert(sizeof(LiteIoError) == 16 && offsetof(LiteIoError, value) == 8,
-               "std.io errors must match LLVM { i32, [1 x i64] }");
+_Static_assert(sizeof(LiteIoError) == 16 && offsetof(LiteIoError, value) == 8 &&
+               sizeof(LiteInputError) == 24 && offsetof(LiteInputError, input_length) == 16,
+               "std.io errors must match the active LLVM payload");
 
 enum { INVALID_UTF8, INPUT_IO, TOO_LARGE };
 enum { OUTPUT_STDOUT, OUTPUT_STDERR };
@@ -48,7 +49,7 @@ static int32_t validate(const unsigned char *data, int32_t len, LiteIoError *err
     return 1;
 }
 
-int32_t lite_io_read(LiteString **out, LiteIoError *error) {
+static int32_t read_all(LiteString **out, LiteIoError *error, int32_t *input_length) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD mode;
     if (GetConsoleMode(input, &mode)) return failure(error, INPUT_IO, -1, 0);
@@ -81,6 +82,7 @@ int32_t lite_io_read(LiteString **out, LiteIoError *error) {
         }
         used += count;
     }
+    *input_length = (int32_t)used;
     if (!validate(s->data, (int32_t)used, error)) {
         lite_free(s);
         return 0;
@@ -90,6 +92,18 @@ int32_t lite_io_read(LiteString **out, LiteIoError *error) {
     s->len = used;
     *out = s;
     return 1;
+}
+
+int32_t lite_io_read(LiteString **out, LiteIoError *error) {
+    int32_t length;
+    return read_all(out, error, &length);
+}
+
+int32_t lite_io_read_full(LiteString **out, LiteInputError *error) {
+    LiteInputError result = {0};
+    if (read_all(out, &result.base, &result.input_length)) return 1;
+    *error = result;
+    return 0;
 }
 
 /* Synchronous Win32 handles bypass CRT text mode and preserve the OS error.

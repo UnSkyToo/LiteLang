@@ -1,0 +1,16 @@
+void Visit(mut module.Counter c, int n) {
+    match (Find(mut c, n)) {
+        Ok(id) => { print($"id {id.Value()}"); }
+        Err(why) => {
+            match (why) { module.Failure.Missing(at) => { print($"miss {at}"); } }
+        }
+    }
+}
+
+int Main() {
+    var c = module.Counter(0);
+    Visit(mut c, 42);
+    Visit(mut c, 0);
+    Visit(mut c, -1);
+    return c.Calls;
+}

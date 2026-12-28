@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "return true;",
+      "after": "return 3;"
+    },
+    {
+      "before": "let divisor = ;",
+      "after": "let divisor = groups;"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "让 Bonus 返回整数 3，并将 groups 作为除数传给 module.PerGroup，保留原有调用和计分逻辑。"
+}

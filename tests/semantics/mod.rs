@@ -172,13 +172,14 @@ fn call_modes_exclusive_loans_and_reborrowing() {
             mut int X;
             mut void Copy(P other) {{ this.X = other.X; }}
         }}
-        mutable type Box {{ mut P Value; }}
+        mutable type Box {{ mut P Value; mut P Other; }}
         void Pair(mut P a, mut P b) {{ a.X += b.X; }}
         void Set(mut P a, P b) {{ a.Copy(b); }}
         void ReadThenWrite(P a, mut P b) {{ b.X = a.X; }}
+        void Inspect(Box a, mut P b) {{ b.X = a.Value.X; }}
         void Forward(mut P a, mut P b) {{ Pair(mut a, mut b); }}
         int Main() {{
-            var p = P(1); var q = P(2); var box = Box(P(3));
+            var p = P(1); var q = P(2); var box = Box(P(3), P(4));
             {stmt}
             return p.X;
         }}
@@ -186,16 +187,44 @@ fn call_modes_exclusive_loans_and_reborrowing() {
         )
     };
     accepted(&program("Forward(mut p, mut q); Set(mut q, p); p.Copy(q);"));
+    // v0.2 rejected field arguments with E0206 even for disjoint paths.
+    accepted(&program("Set(mut box.Value, p);"));
+    accepted(&program("ReadThenWrite(box.Value, mut box.Other);"));
+    accepted(&program("Pair(mut box.Value, mut box.Other);"));
+    rejected(&program("Set(mut box.Value, p);").replace("mut P Value;", "P Value;"));
+    rejected(&program("Set(mut box.Value, p);").replace("var box", "let box"));
+    let conflict = |stmt: &str| {
+        let source = program(stmt);
+        let d = rejected(&source);
+        assert_eq!(d["code"], "E0204", "{stmt}\n{d}");
+        assert_eq!(d["related"][0]["reason"], "previous_borrow", "{stmt}\n{d}");
+        (source, d)
+    };
     for stmt in [
         "Pair(mut p, mut p);",
         "Set(mut p, p);",
         "ReadThenWrite(p, mut p);",
         "p.Copy(p);",
-        "Set(p, q);",
-        "Set(mut p, mut q);",
-        "Set(mut box.Value, p);",
-        "Set(mut P(1), p);",
+        "Pair(mut box.Value, mut box.Value);",
+        "Set(mut box.Value, box.Value);",
+        "ReadThenWrite(box.Value, mut box.Value);",
     ] {
+        conflict(stmt);
+    }
+    let (source, d) = conflict("Inspect(box, mut box.Value);");
+    assert_eq!(span_text(&source, &d["related"][0]), "box");
+    assert_eq!(span_text(&source, &d["primary"]), "box.Value");
+    let paths = d["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 2);
+    for (path, mode, name) in [
+        (&paths[0], "read", "box"),
+        (&paths[1], "write", "box.Value"),
+    ] {
+        assert_eq!(path["mode"], mode);
+        assert_eq!(path["path"], name);
+        assert_eq!(span_text(&source, &path["site"]), name);
+    }
+    for stmt in ["Set(p, q);", "Set(mut p, mut q);", "Set(mut P(1), p);"] {
         rejected(&program(stmt));
     }
     rejected(&program("").replace("a.X += b.X;", "a = P(1);"));
@@ -258,9 +287,15 @@ fn builder_moves_distinguish_live_paths_and_report_the_transfer_site() {
 fn string_operations_expose_utf8_units() {
     let program = |expr: &str| format!(r#"int Main() {{ let s = "A中👩‍💻"; return {expr}; }}"#);
     accepted(&program("s.ByteLength + s.RuneCount()"));
-    for expr in ["s.Length", "s[0]"] {
-        let result = Case::new("units", &program(expr)).json("check", &[], 1);
+    for expr in ["s.Length", "s[0]", "s[0..1]"] {
+        let source = program(expr);
+        let result = Case::new("units", &source).json("check", &[], 1);
         let d = &result["diagnostics"][0];
+        if expr.contains('[') {
+            assert_eq!(d["code"], "E0008", "{result}");
+            assert_eq!(span_text(&source, &d["primary"]), "[");
+            assert_eq!(d["primary"]["start"], source.find('[').unwrap());
+        }
         let help = format!("{} {}", d["message"], d["suggestions"]);
         assert!(
             help.contains("ByteLength") && help.contains("RuneCount"),

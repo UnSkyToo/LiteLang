@@ -1,0 +1,25 @@
+int Sum(ListView<int> values) {
+    var result = 0;
+    foreach (let value in values) {
+        if (value < 0) { continue; }
+        if (value == 0) { break; }
+        result += value;
+    }
+    return result;
+}
+
+int Main() {
+    var b = ListBuilder<int>();
+    b.Reserve(6);
+    b.Add(9);
+    b.Add(12);
+    b.Add(-1);
+    b.Add(30);
+    b.Add(0);
+    b.Add(7);
+    let list = List<int>.From(move b);
+    let part = list[1..^1];
+    let saved = part.ToOwned();
+    print($"{Sum(part)} {saved.Count}");
+    return 0;
+}

@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "Nodes: nodes } = move b;",
+      "after": "Nodes: nodes, Diagnostics: diagnostics } = move b;"
+    },
+    {
+      "before": ", []);",
+      "after": ", List<string>.From(move diagnostics));"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "完整解构 Builder，并分别通过 From(move ...) 按原顺序移交节点和诊断的已有存储。"
+}

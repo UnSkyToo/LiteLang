@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "        NodeKind.MatchExprNode => Table.Expr,\n        NodeKind.ErrorExprNode => Table.Expr,",
+      "after": "        NodeKind.MatchExprNode => Table.Expr,\n        NodeKind.GroupNode => Table.Expr,\n        NodeKind.ErrorExprNode => Table.Expr,"
+    },
+    {
+      "before": "        NodeKind.MatchExprNode => \"MatchExpr\",\n        NodeKind.ErrorExprNode => \"ErrorExpr\",",
+      "after": "        NodeKind.MatchExprNode => \"MatchExpr\",\n        NodeKind.GroupNode => \"Group\",\n        NodeKind.ErrorExprNode => \"ErrorExpr\","
+    }
+  ],
+  "extra_reads": [],
+  "reason": "为两处穷尽匹配补充 GroupNode 分支，分别返回 Table.Expr 和协议名称 Group，保留原有分支顺序及错误路径。"
+}

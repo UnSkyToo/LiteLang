@@ -101,9 +101,10 @@ if __name__ == "__main__":
         parser.add_argument(flag, type=Path, required=True)
     args = parser.parse_args()
     edits = json.loads((ROOT / "tests/ai/repairs.json").read_text(encoding="utf8"))
-    with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="ai-replay-") as tmp:
+    assert set(edits) == {"arrow", "propagate", "debug"}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.out.resolve().parent, prefix="ai-replay-") as tmp:
         results = [replay(args.lite.resolve(), args.reference.resolve(), Path(tmp) / task, task, repair)
                    for task, repair in edits.items()]
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print(f"AI repair replays: {len(results)} passed")

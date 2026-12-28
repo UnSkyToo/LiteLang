@@ -1,0 +1,362 @@
+use super::*;
+
+impl Parser<'_> {
+    pub(super) fn program(&mut self, program: &mut Program) -> Result<()> {
+        let mut imports = true;
+        while self.current.kind != TokenKind::Eof {
+            let start = self.current.span.start;
+            let result = if imports && self.current.text == "import" {
+                self.import().map(|path| program.imports.push(path))
+            } else {
+                imports = false;
+                self.declaration(program, start)
+            };
+            if let Err(error) = result {
+                let span = self.synchronize(error, start, Boundary::Declaration, 0)?;
+                program.error_decls.push(span);
+            }
+        }
+        self.check_lookahead()
+    }
+
+    fn import(&mut self) -> Result<Name> {
+        self.advance()?;
+        let path = self.path()?;
+        if self.starts_declaration() || self.current.kind == TokenKind::Eof {
+            self.need(";", false)?;
+        } else {
+            self.expect(";")?;
+        }
+        Ok(path)
+    }
+
+    fn declaration(&mut self, program: &mut Program, start: usize) -> Result<()> {
+        let public = self.eat("pub")?;
+        match self.current.text {
+            "unique" | "mutable" | "type" => program.types.push(self.type_decl(start, public)?),
+            "enum" => program.enums.push(self.enum_decl(start, public)?),
+            _ if is_identifier(self.current) => {
+                let ret = self.type_ref(1)?;
+                let name = self.name()?;
+                program
+                    .functions
+                    .push(self.function(start, public, None, ret, name)?);
+            }
+            _ => {
+                let mut d = self.expected("declaration");
+                if self.current.text == "import" {
+                    d.message = "import 必须在所有声明之前，且不能用 pub 修饰".into();
+                }
+                return Err(d);
+            }
+        }
+        Ok(())
+    }
+
+    fn enum_decl(&mut self, start: usize, public: bool) -> Result<EnumDecl> {
+        self.advance()?;
+        let name = self.name()?;
+        let type_params = self.type_params()?;
+        let variants = self.braced_items(|p| {
+            let name = p.name()?;
+            let payload = if p.eat("(")? {
+                let ty = p.type_slot(1)?;
+                p.need(")", false)?;
+                Some(ty)
+            } else {
+                None
+            };
+            Ok(Variant { name, payload })
+        })?;
+        Ok(EnumDecl {
+            type_params,
+            public,
+            name,
+            variants,
+            span: self.since(start),
+        })
+    }
+
+    fn type_params(&mut self) -> Result<Vec<Name>> {
+        let mut params = vec![];
+        if self.eat("<")? {
+            loop {
+                params.push(self.name()?);
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect(">")?;
+        }
+        Ok(params)
+    }
+
+    pub(super) fn type_args(&mut self, depth: usize) -> Result<Vec<TypeRef>> {
+        let mut args = vec![];
+        if self.eat("<")? {
+            loop {
+                args.push(self.type_slot(depth + 1)?);
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect(">")?;
+        }
+        Ok(args)
+    }
+
+    fn type_slot(&mut self, depth: usize) -> Result<TypeRef> {
+        if matches!(self.current.text, ">" | "," | ")" | "{" | ";" | "") {
+            return Ok(TypeRef {
+                ty: Ty::Error,
+                span: self.gap("type")?,
+            });
+        }
+        let start = self.current.span.start;
+        match self.type_ref(depth) {
+            Ok(ty) => Ok(ty),
+            Err(error) => Ok(TypeRef {
+                ty: Ty::Error,
+                span: self.synchronize(error, start, Boundary::Type, depth)?,
+            }),
+        }
+    }
+
+    pub(super) fn type_ref(&mut self, depth: usize) -> Result<TypeRef> {
+        Self::check_depth(depth, self.current.span)?;
+        if !is_identifier(self.current) {
+            return Err(self.expected("type"));
+        }
+        let name = self.path()?;
+        let args = self.type_args(depth)?;
+        let optional = self.eat("?")?;
+        let ty = if name.text == "Shared"
+            && let [
+                TypeRef {
+                    ty: Ty::Named(inner),
+                    ..
+                },
+            ] = args.as_slice()
+        {
+            Ty::Shared(inner.as_str().into(), optional)
+        } else if name.text == "Shared"
+            && let [
+                TypeRef {
+                    ty: Ty::Generic(inner, types),
+                    ..
+                },
+            ] = args.as_slice()
+        {
+            Ty::Shared(
+                SharedTarget {
+                    name: inner.clone(),
+                    args: types.clone(),
+                },
+                optional,
+            )
+        } else {
+            let base = applied_type(name.text, args);
+            if optional {
+                Ty::Option(Box::new(base))
+            } else {
+                base
+            }
+        };
+        Ok(TypeRef {
+            ty,
+            span: self.since(name.span.start),
+        })
+    }
+
+    fn type_decl(&mut self, start: usize, public: bool) -> Result<TypeDecl> {
+        let unique = self.eat("unique")?;
+        let mutable = self.eat("mutable")?;
+        self.expect("type")?;
+        let name = self.name()?;
+        let type_params = self.type_params()?;
+        self.expect("{")?;
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        let mut constructor = None;
+        while !self.eat("}")? {
+            if self.current.kind == TokenKind::Eof {
+                self.need("}", false)?;
+                break;
+            }
+            let member_start = self.current.span.start;
+            let public = self.eat("pub")?;
+            if public
+                && self.current.text == "constructor"
+                && self.lexer.clone().next_token().is_ok_and(|t| t.text == ";")
+            {
+                self.advance()?;
+                self.expect(";")?;
+                let at = self.since(member_start);
+                if let Some(first) = constructor {
+                    let mut error = Diagnostic::new("E1201", at, "不能重复公开顺序构造")
+                        .related(first, "first_constructor");
+                    error.recovery = Some("synchronize");
+                    error.skipped = Some(at);
+                    self.report(Box::new(error))?;
+                } else {
+                    constructor = Some(at);
+                }
+                continue;
+            }
+            let mutable = self.eat("mut")?;
+            let ty = self.type_ref(1)?;
+            let name = self.name()?;
+            if matches!(self.current.text, "(" | "<") {
+                methods.push(self.function(member_start, public, Some(mutable), ty, name)?);
+            } else {
+                self.need(";", false)?;
+                fields.push(Field {
+                    public,
+                    name,
+                    mutable,
+                    ty,
+                    span: self.since(member_start),
+                });
+            }
+        }
+        Ok(TypeDecl {
+            public,
+            unique,
+            name,
+            mutable,
+            type_params,
+            constructor,
+            fields,
+            methods,
+            span: self.since(start),
+        })
+    }
+
+    fn parameters(&mut self) -> Result<(Vec<Param>, Vec<Span>)> {
+        self.expect("(")?;
+        let mut params = vec![];
+        let mut rejected = vec![];
+        while !matches!(
+            self.current.text,
+            "" | ")" | "}" | "]" | "{" | ";" | "throws"
+        ) {
+            let start = self.current.span.start;
+            match self.parameter() {
+                Ok(param) => params.push(param),
+                Err(error) => {
+                    rejected.push(self.synchronize(error, start, Boundary::Parameter, 1)?);
+                }
+            }
+            if self.eat(",")? {
+                if self.current.text == ")" {
+                    let at = self.current.span.start;
+                    rejected.push(self.synchronize(
+                        self.expected("type"),
+                        at,
+                        Boundary::Parameter,
+                        1,
+                    )?);
+                }
+                continue;
+            }
+            if is_identifier(self.current) || matches!(self.current.text, "move" | "mut") {
+                self.need(",", false)?;
+                continue;
+            }
+            break;
+        }
+        self.need(")", false)?;
+        Ok((params, rejected))
+    }
+
+    fn parameter(&mut self) -> Result<Param> {
+        Ok(Param {
+            mode: self.mode()?,
+            ty: self.type_ref(1)?,
+            name: self.name()?,
+        })
+    }
+
+    fn function(
+        &mut self,
+        start: usize,
+        public: bool,
+        receiver_mut: Option<bool>,
+        ret: TypeRef,
+        name: Name,
+    ) -> Result<Function> {
+        // Resolution diagnoses method-local type parameters at their name (E1001).
+        let type_params = self.type_params()?;
+        let (params, error_params) = self.parameters()?;
+        let throws = if self.eat("throws")? {
+            let ty = self.type_slot(1)?;
+            if self.eat(",")? || self.eat("throws")? {
+                let second = self.type_ref(1)?;
+                return Err(
+                    Diagnostic::new("E0802", second.span, "函数只能声明一种错误类型")
+                        .related(ty.span, "first_error_type")
+                        .suggest("combine_errors", "用具名枚举组合不同来源的错误")
+                        .into(),
+                );
+            }
+            Some(ty)
+        } else {
+            None
+        };
+        let external = receiver_mut.is_none() && self.eat(";")?;
+        let body = if external { Vec::new() } else { self.block(0)? };
+        Ok(Function {
+            error_params,
+            public,
+            type_params,
+            external,
+            throws,
+            name,
+            mutable: receiver_mut.unwrap_or(false),
+            params,
+            ret,
+            body,
+            span: self.since(start),
+        })
+    }
+
+    pub(super) fn braced_items<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        self.expect("{")?;
+        let mut items = Vec::new();
+        loop {
+            items.push(item(self)?);
+            if !self.eat(",")? {
+                if is_identifier(self.current) {
+                    self.need(",", false)?;
+                    continue;
+                }
+                break;
+            }
+            if self.current.text == "}" {
+                break;
+            }
+        }
+        self.need("}", false)?;
+        Ok(items)
+    }
+}
+
+pub(super) fn applied_type(name: String, args: Vec<TypeRef>) -> Ty {
+    if !args.is_empty() {
+        return Ty::applied(&name, args.into_iter().map(|t| t.ty).collect());
+    }
+    match name.as_str() {
+        "void" => Ty::Void,
+        "int" => Ty::Int,
+        "byte" => Ty::Byte,
+        "char" => Ty::Char,
+        "bool" => Ty::Bool,
+        "string" => Ty::String,
+        "StringBuilder" => Ty::Builder,
+        "StringView" => Ty::View,
+        _ => Ty::Named(name),
+    }
+}

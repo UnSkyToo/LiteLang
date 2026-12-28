@@ -1,0 +1,6 @@
+import left;
+import right;
+
+int Main() {
+    return left.Manual() + right.Manual();
+}

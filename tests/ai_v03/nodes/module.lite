@@ -1,0 +1,17 @@
+pub type Span {
+    pub int Start;
+    pub int End;
+    pub constructor;
+}
+
+pub type Access {
+    pub Span Receiver;
+    pub Span Name;
+    pub constructor;
+}
+
+pub enum Expr {
+    Number(Span),
+    Error(Span),
+    OptionalMember(Access)
+}

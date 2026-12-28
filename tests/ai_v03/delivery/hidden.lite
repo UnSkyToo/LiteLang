@@ -1,0 +1,17 @@
+int Main() {
+    var b = module.Builder(ListBuilder<int>(), ListBuilder<string>());
+    b.Nodes.Add(0);
+    b.Nodes.Add(9);
+    b.Diagnostics.Add("E" + "0005");
+    b.Diagnostics.Add("缺少右操作数");
+    let tree = Finish(move b);
+    foreach (let id in tree.Nodes) { print($"{id}"); }
+    foreach (let d in tree.Diagnostics) { print(d); }
+    let empty = FinishEmpty();
+    return empty.Nodes.Count + empty.Diagnostics.Count;
+}
+
+module.Tree FinishEmpty() {
+    let b = module.Builder(ListBuilder<int>(), ListBuilder<string>());
+    return Finish(move b);
+}

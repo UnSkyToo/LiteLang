@@ -146,7 +146,7 @@ void ScanCode(string source, mut scanner.Cursor cursor, int depth, scanner.Span 
 }
 
 void ScanAndEmit(string source) throws RunError {
-    var cursor = scanner.Cursor(0);
+    var cursor = scanner.CreateCursor();
     ScanCode(source, mut cursor, 0, scanner.Span(0, 0))?;
 }
 

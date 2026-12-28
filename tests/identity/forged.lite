@@ -1,0 +1,8 @@
+// Negative check. Even a valid ExprId does not grant access to its address.
+import ast;
+
+ast.ExprId Forge(ast.ExprId id) {
+    return id with { At = id.At };
+}
+
+int Main() { return 0; }

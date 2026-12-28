@@ -1,12 +1,13 @@
 use super::*;
 
 // Windows x64 allocation sizes, including tail padding. LLVM computes the
-// actual GEP offsets. Only the payload array's word count needs a Rust size.
+// actual GEP offsets. Enum payload arrays and list strides need a Rust size.
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
     size: usize,
     align: usize,
-    pub(super) strings: bool,
+    pub(super) needs_drop: bool,
+    // A fixed vector of string offsets cannot describe this GC finalizer.
     pub(super) dynamic: bool,
 }
 
@@ -15,7 +16,7 @@ impl Shape {
         Self {
             size,
             align: size,
-            strings: false,
+            needs_drop: false,
             dynamic: false,
         }
     }
@@ -29,6 +30,17 @@ impl Shape {
     }
 }
 
+pub(super) fn pointer_op(ty: &Ty, op: &str) -> &'static str {
+    match (ty, op) {
+        (Ty::String, "retain") => "lite_retain",
+        (Ty::String, "release") => "lite_release",
+        (Ty::List(_), "retain") => "lite_list_retain",
+        (Ty::List(_) | Ty::ListBuilder(_), "release") => "lite_list_release",
+        (Ty::Builder, "release") => "lite_drop",
+        _ => unreachable!("invalid {op} of {ty}"),
+    }
+}
+
 impl Module<'_> {
     fn shape(&self, ty: &Ty) -> Option<Shape> {
         Some(match ty {
@@ -37,7 +49,12 @@ impl Module<'_> {
             Ty::Int | Ty::Char => Shape::plain(4),
             Ty::Shared(..) => Shape::plain(8),
             Ty::String => Shape {
-                strings: true,
+                needs_drop: true,
+                ..Shape::plain(8)
+            },
+            Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder => Shape {
+                needs_drop: true,
+                dynamic: true,
                 ..Shape::plain(8)
             },
             _ => unreachable!("invalid field type {ty}"),
@@ -65,7 +82,7 @@ impl Module<'_> {
                             continue 'decl;
                         };
                         words = Some(field.size.div_ceil(8).max(words.unwrap_or(0)));
-                        shape.strings |= field.strings;
+                        shape.needs_drop |= field.needs_drop;
                     }
                     if let Some(words) = words {
                         shape.align = 8;
@@ -73,7 +90,7 @@ impl Module<'_> {
                             .checked_mul(8)
                             .and_then(|n| n.checked_add(8))
                             .ok_or("enum layout overflow")?;
-                        shape.dynamic = shape.strings;
+                        shape.dynamic = shape.needs_drop;
                         writeln!(self.globals, "%T.{name} = type {{ i32, [{words} x i64] }}")
                             .unwrap();
                     } else {
@@ -96,7 +113,7 @@ impl Module<'_> {
                             .checked_add(field.size)
                             .ok_or("value layout overflow")?;
                         shape.align = shape.align.max(field.align);
-                        shape.strings |= field.strings;
+                        shape.needs_drop |= field.needs_drop;
                         shape.dynamic |= field.dynamic;
                     }
                     shape.pad(shape.align)?;
@@ -117,18 +134,44 @@ impl Module<'_> {
             let path = format!("{prefix}, i32 {i}");
             match &f.ty.ty {
                 Ty::String => paths.push(path),
-                Ty::Named(n) if self.shapes[n].strings => self.string_paths(n, &path, paths),
+                Ty::Named(n) if self.shapes[n].needs_drop => self.string_paths(n, &path, paths),
                 _ => {}
             }
         }
     }
 
+    pub(super) fn stride(&self, element: &Ty) -> u64 {
+        self.shape(element).expect("concrete element").size.max(1) as u64
+    }
+
+    pub(super) fn list_ops(&mut self, element: &Ty) -> (u64, u64, String, String) {
+        let shape = self.shape(element).expect("concrete element");
+        let mut callback = |op: &'static str| {
+            if !shape.needs_drop {
+                return "null".into();
+            }
+            if let Ty::Named(name) = element {
+                self.helpers.insert((name.clone(), op));
+                format!("@{op}.{name}")
+            } else {
+                // C passes an element address, even when T is itself a pointer.
+                let callee = pointer_op(element, op);
+                self.element_ops.insert(callee);
+                format!("@element.{callee}")
+            }
+        };
+        let retain = callback("retain");
+        let release = callback("release");
+        (self.stride(element), shape.align as u64, retain, release)
+    }
+
     fn adjust_field(&mut self, ty: &Ty, op: &'static str, id: usize) {
         match ty {
-            Ty::String => {
+            Ty::String | Ty::Builder | Ty::List(_) | Ty::ListBuilder(_) => {
+                let callee = pointer_op(ty, op);
                 writeln!(
                     self.globals,
-                    "  %s{id} = load ptr, ptr %p{id}\n  call void @lite_{op}(ptr %s{id})"
+                    "  %s{id} = load ptr, ptr %p{id}\n  call void @{callee}(ptr %s{id})"
                 )
                 .unwrap();
             }
@@ -143,6 +186,9 @@ impl Module<'_> {
     // Generate each required helper just once. Nested types call their own
     // helper, so aggregate copies and multiple exits do not expand a tree.
     pub(super) fn emit_helpers(&mut self) {
+        for callee in &self.element_ops {
+            writeln!(self.globals, "\ndefine internal void @element.{callee}(ptr %slot) {{\nentry:\n  %p = load ptr, ptr %slot\n  call void @{callee}(ptr %p)\n  ret void\n}}").unwrap();
+        }
         let mut emitted = BTreeSet::new();
         while let Some((name, op)) = self.helpers.pop_first() {
             if !emitted.insert((name.clone(), op)) {
@@ -160,7 +206,7 @@ impl Module<'_> {
                     .enumerate()
                     .filter_map(|(i, v)| {
                         let ty = &v.payload.as_ref()?.ty;
-                        self.shape(ty)?.strings.then_some((i, ty))
+                        self.shape(ty)?.needs_drop.then_some((i, ty))
                     })
                     .collect();
                 self.globals
@@ -181,8 +227,8 @@ impl Module<'_> {
                 self.globals.push_str("done:\n");
             } else {
                 let t = self.types[name.as_str()];
-                for (i, f) in t.fields.iter().enumerate() {
-                    if self.shape(&f.ty.ty).is_some_and(|s| s.strings) {
+                for (i, f) in t.fields.iter().enumerate().rev() {
+                    if self.shape(&f.ty.ty).is_some_and(|s| s.needs_drop) {
                         writeln!(
                             self.globals,
                             "  %p{i} = getelementptr %T.{name}, ptr %obj, i32 0, i32 {i}"

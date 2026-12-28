@@ -203,6 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn longest_symbols_stop_at_trivia_and_between_generic_closers() {
+        let source = b"?. ?? .. ^ : >> ? . . .";
+        let result = events(source, 0);
+        let symbols: Vec<_> = result
+            .iter()
+            .filter(|e| e["kind"] == "Symbol")
+            .map(|e| {
+                let start = e["start"].as_u64().unwrap() as usize;
+                let end = e["end"].as_u64().unwrap() as usize;
+                str::from_utf8(&source[start..end]).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            symbols,
+            ["?.", "??", "..", "^", ":", ">", ">", "?", ".", ".", "."]
+        );
+        assert_eq!(result.len(), symbols.len() + 1);
+    }
+
+    #[test]
     fn only_code_braces_affect_hole_depth() {
         let result = events("$\"a{{{ { '}' \"}\" //}\r\n} }\\0\\n}}\"".as_bytes(), 0);
         let kinds: Vec<_> = result.iter().map(|e| e["kind"].as_str().unwrap()).collect();

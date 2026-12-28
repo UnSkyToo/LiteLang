@@ -13,7 +13,31 @@ typedef struct {
 } LiteString;
 typedef struct LiteBuilder LiteBuilder;
 
+/* v0.3 lists. A builder owns the same buffer as its frozen list. Elements
+ * are moved in and out, copied only by snapshots and explicit value reads.
+ * Empty record elements use stride 1. Maximum x64 element alignment is 8. */
+typedef struct LiteList LiteList;
+typedef void (*LiteElementOp)(void *slot);
+typedef struct { const void *data; uint64_t count; } LiteListView;
+typedef struct { const char *file; int32_t line; int32_t column; } LiteSite;
+LiteList *lite_list_new(uint64_t stride, uint64_t align, LiteElementOp retain, LiteElementOp release);
+void lite_list_retain(LiteList *list);
+void lite_list_release(LiteList *list); /* NULL after move */
+int32_t lite_list_count(const LiteList *list);
+int32_t lite_list_capacity(const LiteList *list);
+void lite_list_view(LiteListView *out, const LiteList *list);
+int32_t lite_list_offset(int32_t length, int32_t from_end, const LiteSite *site);
+void *lite_list_at(const LiteListView *view, uint64_t stride, int32_t i, const LiteSite *site);
+void lite_list_range(LiteListView *out, const LiteListView *view, uint64_t stride, int32_t start, int32_t end, const LiteSite *site);
+LiteList *lite_list_copy(const LiteListView *v, uint64_t stride, uint64_t align, LiteElementOp retain, LiteElementOp release);
+void lite_list_reserve(LiteList *list, int32_t total, const LiteSite *site);
+void lite_list_add(LiteList *list, void *owned_value);
+void lite_list_set(LiteList *list, int32_t i, void *owned_value, const LiteSite *site);
+void lite_list_remove(LiteList *list, void *out, const LiteSite *site);
+void lite_list_clear(LiteList *list);
+
 void lite_retain(LiteString *s);
+int32_t lite_next_identity(void);
 void lite_release(LiteString *s);
 LiteString *lite_concat(LiteString *a, LiteString *b);
 LiteString *lite_int(int32_t i);
@@ -47,14 +71,20 @@ void lite_append_char(LiteBuilder *b, int32_t scalar);
 
 /* Private std.io bindings return i32 success=1, failure=0. An enum is an i32
  * zero-based tag, padding and an 8-byte aligned payload. Both I/O enums have
- * one payload word. InvalidUtf8 stores start,end. Other variants store code. */
+ * a common prefix. InvalidUtf8 also carries the full input byte count. */
 typedef struct {
     int32_t tag;
     int32_t padding;
     int32_t value;
     int32_t end;
 } LiteIoError;
+typedef struct {
+    LiteIoError base;
+    int32_t input_length;
+    int32_t padding;
+} LiteInputError;
 int32_t lite_io_read(LiteString **out, LiteIoError *error);
+int32_t lite_io_read_full(LiteString **out, LiteInputError *error);
 int32_t lite_io_write(LiteIoError *error, LiteString *const *text);
 int32_t lite_io_flush(LiteIoError *error);
 int32_t lite_io_error_line(LiteIoError *error, LiteString *const *text);
@@ -97,5 +127,8 @@ void lite_report(void);   /* stderr "lite:alloc calls=N live=M" */
 uint64_t lite_test_allocations(void);
 uint64_t lite_test_copied_bytes(void); /* UTF-8 bytes copied by the runtime */
 void lite_test_note_copy(uint64_t len);
+uint64_t lite_test_list_copies(void);
+uint64_t lite_test_list_retains(void);
+uint64_t lite_test_list_releases(void);
 #endif
 #endif

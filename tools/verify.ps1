@@ -27,14 +27,20 @@ try {
     }
     & "$root\runtime\tests\run.ps1"
     $python = if ($env:LITE_PYTHON) { $env:LITE_PYTHON } else { "python" }
+    Invoke-LiteCheck $python @("-I", "$root\tests\v03_protocol\test_conformance.py")
     if ($Release) {
         Invoke-LiteCheck cargo @("build", "--locked", "--release", "--bins")
         Invoke-LiteCheck "$root\target\release\lite.exe" @("build", "selfhost/lexer.lite", "--no-gc")
+        Invoke-LiteCheck "$root\target\release\lite.exe" @("build", "selfhost/parser.lite", "--no-gc")
         Invoke-LiteCheck $python @("-I", "$root\tools\release.py")
     } else {
         Invoke-LiteCheck cargo @("build", "--locked", "--bins")
         $lite = "$root\target\debug\lite.exe"
         Invoke-LiteCheck $lite @("build", "selfhost/lexer.lite", "--no-gc")
+        Invoke-LiteCheck $lite @("build", "selfhost/parser.lite", "--no-gc")
+        Invoke-LiteCheck $python @("-I", "$root\tools\parser_conformance.py",
+            "--parser", "$root\selfhost\parser.exe", "--reference", "$root\target\debug\parser-reference.exe",
+            "--out", "$root\target\parser-conformance.json")
         Invoke-LiteCheck $python @("-I", "$root\tools\conformance.py", "--lite", $lite,
             "--lexer", "$root\selfhost\lexer.exe", "--reference", "$root\target\debug\lexer-reference.exe",
             "--out", "$root\target\conformance.json")

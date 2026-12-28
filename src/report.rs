@@ -9,10 +9,25 @@ enum Files<'a> {
     Project(&'a Sources),
 }
 
+fn phase(d: &Diagnostic) -> &'static str {
+    match d.code {
+        "E0000" | "E0001" | "E0002" | "E0003" | "E0004" | "E0009" => "lexer",
+        "E0005" | "E0006" => "parser",
+        _ if d.recovery.is_some() => "parser",
+        "E0101" | "E0103" | "E0601" | "E0602" | "E0603" | "E0604" | "E1201" => "name",
+        "E0404" | "E0405" | "E0901" | "E0902" | "E1202" => "ownership",
+        code if code.starts_with("E02") => "ownership",
+        "E0501" => "codegen",
+        "E9001" | "E9002" => "toolchain",
+        _ => "type",
+    }
+}
+
 impl Files<'_> {
     fn source(&self, id: FileId) -> (&str, &[u8]) {
         match self {
             Self::Single(file, bytes) => (file, bytes),
+            Self::Project(_) if id == FileId::MAX => ("<builtin>", &[]),
             Self::Project(sources) => {
                 let file = &sources.files[id];
                 (&file.path, file.text.as_bytes())
@@ -28,7 +43,7 @@ impl Files<'_> {
         json!({"name": display_name(name), "site": self.location(span)})
     }
 
-    fn diagnostic(&self, d: &Diagnostic) -> Value {
+    fn diagnostic(&self, d: &Diagnostic, id: usize) -> Value {
         let related = d
             .related
             .iter()
@@ -76,15 +91,57 @@ impl Files<'_> {
                     .collect(),
             );
         }
+        if matches!(self, Self::Project(_)) {
+            result["id"] = json!(id);
+            result["phase"] = json!(phase(d));
+            if !d.expected.is_empty() {
+                result["expected"] = json!(d.expected);
+            }
+            if let Some(found) = &d.found {
+                result["found"] = json!(found);
+            }
+            if let Some(recovery) = d.recovery {
+                result["recovery"] = json!(recovery);
+            }
+            if let Some((span, token)) = &d.inserted {
+                let mut insertion = self.location(*span);
+                insertion["text"] = json!(token);
+                result["inserted"] = insertion;
+            }
+            if let Some(span) = d.skipped {
+                result["skipped"] = self.location(span);
+            }
+            if !d.missing_fields.is_empty() {
+                result["missing_fields"] = json!(d.missing_fields);
+            }
+            if !d.paths.is_empty() {
+                result["paths"] = Value::Array(d.paths.iter().map(|(path, mode, site)| {
+                    json!({"path": display_name(path), "mode": mode, "site": self.location(*site)})
+                }).collect());
+            }
+            result["fixes"] = Value::Array(d.fixes.iter().map(|fix| {
+                let edits = fix.edits.iter().map(|(span, replacement)| {
+                    let mut edit = self.location(*span);
+                    edit["replacement"] = json!(replacement);
+                    edit
+                }).collect::<Vec<_>>();
+                json!({"title":fix.title, "applicability":fix.applicability, "effects":fix.effects, "edits":edits})
+            }).collect());
+        }
         result
     }
 
     fn errors(&self, diagnostics: &[Diagnostic]) -> Value {
         let items = diagnostics
             .iter()
-            .map(|d| self.diagnostic(d))
+            .enumerate()
+            .map(|(i, d)| self.diagnostic(d, i + 1))
             .collect::<Vec<_>>();
-        json!({"version": 1, "ok": false, "diagnostics": items})
+        let mut result = json!({"version": 1, "ok": false, "diagnostics": items});
+        if let Self::Project(sources) = self {
+            result["truncated"] = json!(sources.truncated);
+        }
+        result
     }
 
     fn text(&self, diagnostics: &[Diagnostic]) -> String {
@@ -145,6 +202,28 @@ impl Files<'_> {
             for (action, effect) in &d.suggestions {
                 writeln!(out, "  {action} — {effect}").unwrap();
             }
+            if !d.missing_fields.is_empty() {
+                writeln!(out, "  遗漏字段 {}", d.missing_fields.join(", ")).unwrap();
+            }
+            for (path, mode, span) in &d.paths {
+                writeln!(out, "  {} {mode} {}", position(*span), display_name(path)).unwrap();
+            }
+            for fix in &d.fixes {
+                writeln!(out, "  [{}] {}", fix.applicability, fix.title).unwrap();
+                for (span, replacement) in &fix.edits {
+                    writeln!(
+                        out,
+                        "  {} [{}..{}] → {replacement:?}",
+                        position(*span),
+                        span.start,
+                        span.end
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        if matches!(self, Self::Project(sources) if sources.truncated) {
+            writeln!(out, "已达到诊断上限，未列出全部错误。").unwrap();
         }
         out
     }
@@ -194,6 +273,15 @@ fn short(name: &Name) -> &str {
     name.text.rsplit('$').next().unwrap()
 }
 
+fn type_parameters(params: &[Name]) -> Value {
+    Value::Array(
+        params
+            .iter()
+            .map(|p| json!({"name": p.text, "constraint": "value"}))
+            .collect(),
+    )
+}
+
 struct Api<'a> {
     files: Files<'a>,
     module: &'a str,
@@ -220,7 +308,8 @@ impl Api<'_> {
             .collect::<Vec<_>>();
         let mut result = json!({
             "name":short(name), "params":params, "return_type":function.ret.ty.to_string(),
-            "module":self.module, "public":owner.map_or(function.public, |t| t.public),
+            "module":self.module, "public":function.public && owner.is_none_or(|t| t.public),
+            "type_parameters":type_parameters(&function.type_params),
             "definition":self.files.location(name.span),
             "throws":function.throws.as_ref().map(|t| t.ty.to_string()),
             "requires_gc":self.deps.requires_gc(&key), "io":self.deps.io(&key),
@@ -262,7 +351,7 @@ impl Api<'_> {
                 .types
                 .iter()
                 .filter(|t| visible(&t.name, t.public))
-                .map(|t| self.type_decl(t))
+                .map(|t| self.type_decl(t, program.allow_library))
                 .collect(),
         );
         out["enums"] = Value::Array(
@@ -276,21 +365,26 @@ impl Api<'_> {
         out
     }
 
-    fn type_decl(&self, t: &TypeDecl) -> Value {
+    fn type_decl(&self, t: &TypeDecl, library: bool) -> Value {
         let fields = t
             .fields
             .iter()
-            .map(
-                |f| json!({"name": f.name.text, "mutable": f.mutable, "type": f.ty.ty.to_string()}),
-            )
+            .filter(|f| !library || f.public)
+            .map(|f| {
+                json!({"name": f.name.text, "mutable": f.mutable, "type": f.ty.ty.to_string(),
+                    "public": t.public && f.public, "definition": self.files.location(f.name.span)})
+            })
             .collect::<Vec<_>>();
         let methods = t
             .methods
             .iter()
+            .filter(|f| !library || f.public)
             .map(|f| self.signature(f, Some(t)))
             .collect::<Vec<_>>();
         json!({
             "name": short(&t.name), "module": self.module, "public": t.public,
+            "type_parameters": type_parameters(&t.type_params),
+            "unique": t.unique, "constructible": t.public && t.constructor.is_some(),
             "definition": self.files.location(t.name.span),
             "mutable": t.mutable, "fields": fields, "methods": methods,
             "shared_only": t.fields.iter().any(|f| matches!(f.ty.ty, Ty::Shared(..)))
@@ -310,6 +404,7 @@ impl Api<'_> {
             .collect::<Vec<_>>();
         json!({
             "name": short(&e.name), "module": self.module, "public": e.public,
+            "type_parameters": type_parameters(&e.type_params),
             "definition": self.files.location(e.name.span), "variants": variants,
         })
     }
@@ -326,12 +421,16 @@ pub fn project_api(checked: &CheckedProgram) -> Value {
 }
 
 pub fn api(file: &str, program: &Program, deps: &Dependencies) -> Value {
+    let roots = crate::graph::entry_points(program)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
     Api {
         files: Files::Single(file, &[]),
         module: file.strip_suffix(".lite").unwrap_or(file),
         deps,
     }
-    .describe(program, &["Main".into()], &program.imports)
+    .describe(program, &roots, &program.imports)
 }
 
 #[cfg(test)]
@@ -372,6 +471,7 @@ mod tests {
         };
         let sources = Sources {
             files: vec![source("root", "中\r\n  F"), source("api", "中文 Item")],
+            ..Sources::default()
         };
         let call = Span::at(0, 7, 8);
         let variant = Span::at(1, 7, 11);
@@ -394,5 +494,42 @@ mod tests {
         assert!(text.starts_with("api.lite:1:4 error[E0702]"));
         assert!(text.contains("root.lite:2:3 error[E0802]"));
         assert!(text.contains("api.lite:1:4 候选 api.Error.Item"));
+    }
+
+    #[test]
+    fn project_extensions_preserve_edit_groups_and_do_not_change_the_single_file_adapter() {
+        let sources = Sources {
+            files: vec![Source {
+                path: "m.lite".into(),
+                module: "m".into(),
+                text: "Read()?.Size".into(),
+                imports: vec![],
+            }],
+            truncated: true,
+            ..Sources::default()
+        };
+        let mut error = Diagnostic::new("E1102", Span::new(0, 12), "请先传播错误");
+        let legacy = errors("m.lite", std::slice::from_ref(&error));
+        error.fixes.push(crate::diag::Fix {
+            title: "补括号".into(),
+            applicability: "automatic",
+            effects: vec!["preserve_propagation".into()],
+            edits: vec![(Span::new(0, 0), "(".into()), (Span::new(7, 7), ")".into())],
+        });
+        assert_eq!(errors("m.lite", std::slice::from_ref(&error)), legacy);
+        let result = project_errors(&sources, std::slice::from_mut(&mut error));
+        assert_eq!(result["truncated"], true);
+        let first = &result["diagnostics"][0];
+        assert_eq!(first["id"], 1);
+        assert_eq!(
+            first["fixes"][0]["edits"],
+            json!([
+                {"file":"m.lite","start":0,"end":0,"replacement":"("},
+                {"file":"m.lite","start":7,"end":7,"replacement":")"}
+            ])
+        );
+        let text = project_text(&sources, &mut [error]);
+        assert!(text.contains("m.lite:1:8 "));
+        assert!(text.contains("诊断上限"));
     }
 }

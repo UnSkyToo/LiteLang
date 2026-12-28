@@ -16,31 +16,76 @@ impl Parser<'_> {
         min: u8,
         parent_height: &mut usize,
     ) -> Result<Expr> {
+        self.check_lookahead()?;
         Self::check_depth(depth, self.current.span)?;
+        if !self.starts_value() {
+            *parent_height = (*parent_height).max(1);
+            return Ok(Expr {
+                kind: ExprKind::Error,
+                span: self.gap("expression")?,
+            });
+        }
+        let path = is_identifier(self.current);
         let start = self.current.span.start;
         let mut height = 0;
         let kind = self.prefix(depth, &mut height)?;
-        let mut left = Expr {
+        let left = Expr {
             kind,
             span: self.since(start),
         };
+        let result = self.tail(depth, min, &mut height, left, path)?;
+        *parent_height = (*parent_height).max(height + 1);
+        Ok(result)
+    }
+
+    // Keep the postfix parser's temporaries out of recursive prefix frames.
+    fn tail(
+        &mut self,
+        depth: usize,
+        min: u8,
+        height: &mut usize,
+        mut left: Expr,
+        mut path: bool,
+    ) -> Result<Expr> {
+        let start = left.span.start;
+        let mut propagated = false;
         loop {
             let token = self.current;
-            let mut next_height = height + 1;
+            if path && token.text == "<" && generic_suffix(self.lexer.clone()) {
+                let args = self.type_args(depth)?;
+                left = Expr {
+                    kind: ExprKind::Generic(Box::new(left), args),
+                    span: self.since(start),
+                };
+                path = false;
+                continue;
+            }
+            if propagated && matches!(token.text, "." | "?.") {
+                self.unparenthesized()?;
+            }
+            path &= token.text == ".";
+            propagated = false;
+            let mut next_height = *height + 1;
             let kind = match token.text {
-                "[" => return Err(self.index_error()),
-                "." => {
+                "[" => self.subscript(left, depth, &mut next_height)?,
+                "." | "?." => {
                     self.advance()?;
-                    ExprKind::Member(Box::new(left), self.name()?)
+                    let name = self.name()?;
+                    if token.text == "?." {
+                        ExprKind::OptionalMember(Box::new(left), name)
+                    } else {
+                        ExprKind::Member(Box::new(left), name)
+                    }
                 }
                 "(" => ExprKind::Call(Box::new(left), self.arguments(depth, &mut next_height)?),
                 "?" if matches!(left.kind, ExprKind::Call(..)) => {
                     self.advance()?;
+                    propagated = true;
                     ExprKind::Try(Box::new(left), self.mapping()?)
                 }
                 "with" => {
                     self.advance()?;
-                    let fields = self.list("{", "}", |p| {
+                    let fields = self.updates(|p| {
                         let name = p.name()?;
                         p.expect("=")?;
                         Ok((name, p.pratt(depth + 1, 0, &mut next_height)?))
@@ -55,19 +100,35 @@ impl Parser<'_> {
                         break;
                     }
                     self.advance()?;
-                    let right = self.pratt(depth + 1, precedence + 1, &mut next_height)?;
+                    let right_min = if op == BinOp::Coalesce {
+                        precedence
+                    } else {
+                        precedence + 1
+                    };
+                    let right = self.pratt(depth + 1, right_min, &mut next_height)?;
                     ExprKind::Binary(op, Box::new(left), Box::new(right))
                 }
             };
-            height = next_height;
-            Self::check_depth(depth + height, token.span)?;
+            *height = next_height;
+            Self::check_depth(depth + *height, token.span)?;
             left = Expr {
                 kind,
                 span: self.since(start),
             };
         }
-        *parent_height = (*parent_height).max(height + 1);
         Ok(left)
+    }
+
+    fn unparenthesized(&mut self) -> Result<()> {
+        let mut d = Diagnostic::new(
+            "E1102",
+            self.current.span,
+            "传播后访问成员需要给传播表达式加括号",
+        )
+        .suggest("parenthesize", "先传播调用错误，再读取成功结果的成员");
+        d.found = Some(self.current.text.into());
+        d.recovery = Some("error_node");
+        self.report(Box::new(d))
     }
 
     fn mapping(&mut self) -> Result<Option<Name>> {
@@ -93,6 +154,7 @@ impl Parser<'_> {
     fn prefix(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let token = self.current;
         match token.text {
+            "[" => self.list_literal(depth, height),
             "match" => self.match_expression(depth, height),
             "{" => {
                 // Include the deepest statement/expression when bounding postfix chains.
@@ -103,34 +165,47 @@ impl Parser<'_> {
                 Ok(ExprKind::Block(body))
             }
             "\"" | "$\"" => self.string(depth, height),
-            "(" => {
-                self.advance()?;
-                let inner = self.pratt(depth + 1, 0, height)?;
-                self.expect(")")?;
-                Ok(inner.kind)
-            }
-            "-" | "!" => {
-                self.advance()?;
-                let op = if token.text == "-" {
-                    UnOp::Neg
-                } else {
-                    UnOp::Not
-                };
-                let operand = self.pratt(depth + 1, 7, height)?;
-                Ok(ExprKind::Unary(op, Box::new(operand)))
-            }
-            "shared" => {
-                self.advance()?;
-                let name = self.path()?;
-                Ok(ExprKind::Shared(name, self.arguments(depth, height)?))
-            }
+            "(" => self.group(depth, height),
+            "-" | "!" => self.unary(depth, height),
+            "shared" => self.shared(depth, height),
             _ => self.atom(),
+        }
+    }
+
+    fn group(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        self.advance()?;
+        self.delimiters += 1;
+        let inner = self.pratt(depth + 1, 0, height)?;
+        self.delimiters -= 1;
+        self.need(")", false)?;
+        Ok(inner.kind)
+    }
+
+    fn unary(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        let op = if self.advance()?.text == "-" {
+            UnOp::Neg
+        } else {
+            UnOp::Not
+        };
+        let operand = self.pratt(depth + 1, 7, height)?;
+        Ok(ExprKind::Unary(op, Box::new(operand)))
+    }
+
+    fn shared(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        self.advance()?;
+        let name = self.path()?;
+        let types = self.type_args(depth + 1)?;
+        let args = self.arguments(depth, height)?;
+        if types.is_empty() {
+            Ok(ExprKind::Shared(name, args))
+        } else {
+            Ok(ExprKind::SharedGeneric(name, types, args))
         }
     }
 
     fn match_expression(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
         let subject = self.match_subject(depth, height)?;
-        let arms = self.braced_items(|p| p.arm(|p| p.pratt(depth + 1, 0, height)))?;
+        let arms = self.arms(depth, true, |p| p.pratt(depth + 1, 0, height))?;
         Ok(ExprKind::Match(Box::new(subject), arms))
     }
 
@@ -151,23 +226,160 @@ impl Parser<'_> {
                     .map_err(|_| Diagnostic::new("E0007", token.span, "整数常量超出 int 范围"))?;
                 ExprKind::Int(n)
             }
-            _ => return Err(self.expected("表达式")),
+            _ => return Err(self.expected("expression")),
         };
         self.advance()?;
         Ok(kind)
     }
 
+    pub(super) fn starts_value(&self) -> bool {
+        is_identifier(self.current)
+            || matches!(
+                self.current.kind,
+                TokenKind::Digits
+                    | TokenKind::Byte(_)
+                    | TokenKind::Char(_)
+                    | TokenKind::StringStart
+                    | TokenKind::InterpolatedStart
+            )
+            || matches!(
+                self.current.text,
+                "[" | "{" | "(" | "-" | "!" | "match" | "shared" | "true" | "false" | "null"
+            )
+    }
+
+    fn list_literal(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        self.advance()?;
+        self.delimiters += 1;
+        let mut items = vec![];
+        while !matches!(self.current.text, "]" | "}" | ")" | ";" | "") {
+            let before = self.current.span.start;
+            items.push(self.pratt(depth + 1, 0, height)?);
+            if self.eat(",")? {
+                continue;
+            }
+            if self.current.span.start == before || !self.starts_value() {
+                break;
+            }
+            self.need(",", false)?;
+        }
+        self.delimiters -= 1;
+        self.need("]", false)?;
+        Ok(ExprKind::List(items))
+    }
+
+    fn endpoint(&mut self, depth: usize, height: &mut usize) -> Result<Box<Expr>> {
+        let start = self.current.span.start;
+        if !self.eat("^")? {
+            return self.pratt(depth + 1, 0, height).map(Box::new);
+        }
+        let mut inner = 0;
+        let expr = self.pratt(depth + 2, 0, &mut inner)?;
+        *height = (*height).max(inner + 1);
+        Ok(Box::new(Expr {
+            kind: ExprKind::FromEnd(Box::new(expr)),
+            span: self.since(start),
+        }))
+    }
+
+    fn subscript(&mut self, left: Expr, depth: usize, height: &mut usize) -> Result<ExprKind> {
+        self.advance()?;
+        self.delimiters += 1;
+        let first = if self.current.text == ".." {
+            None
+        } else {
+            Some(self.endpoint(depth, height)?)
+        };
+        let kind = if self.eat("..")? {
+            let end = if self.current.text == "]" {
+                None
+            } else {
+                Some(self.endpoint(depth, height)?)
+            };
+            ExprKind::Slice(Box::new(left), first, end)
+        } else {
+            ExprKind::Index(
+                Box::new(left),
+                first.expect("only '..' omits the first endpoint"),
+            )
+        };
+        self.delimiters -= 1;
+        self.need("]", false)?;
+        Ok(kind)
+    }
+
+    fn updates(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<(Name, Expr)>,
+    ) -> Result<Vec<(Name, Expr)>> {
+        self.expect("{")?;
+        let mut fields = vec![];
+        if !self.eat("}")? {
+            loop {
+                fields.push(item(self)?);
+                if self.eat(",")? {
+                    continue;
+                }
+                if !is_identifier(self.current) {
+                    break;
+                }
+                self.need(",", false)?;
+            }
+            self.need("}", false)?;
+        }
+        Ok(fields)
+    }
+
     fn arguments(&mut self, depth: usize, height: &mut usize) -> Result<Vec<Arg>> {
-        self.list("(", ")", |p| {
-            let start = p.current.span.start;
-            let mode = p.mode()?;
-            let expr = p.pratt(depth + 1, 0, height)?;
-            Ok(Arg {
-                mode,
-                expr,
-                span: p.since(start),
-            })
-        })
+        self.expect("(")?;
+        let before = self.diagnostics.len();
+        self.calls += 1;
+        let call = self.calls;
+        self.delimiters += 1;
+        let mut args = vec![];
+        if self.current.text != ")" {
+            loop {
+                let start = self.current.span.start;
+                let mode = self.mode()?;
+                let expr = self.pratt(depth + 1, 0, height)?;
+                let span = Span::at(expr.span.file, start, expr.span.end);
+                args.push(Arg { mode, expr, span });
+                if self.eat(",")? {
+                    continue;
+                }
+                if matches!(self.current.text, ")" | "]" | "}" | "" | ";")
+                    || self.starts_statement()
+                {
+                    break;
+                }
+                if self.starts_value() || matches!(self.current.text, "move" | "mut") {
+                    self.need(",", false)?;
+                } else {
+                    let at = self.current.span.start;
+                    let span =
+                        self.synchronize(self.expected("argument"), at, Boundary::Argument, depth)?;
+                    args.push(Arg {
+                        mode: Mode::Read,
+                        expr: Expr {
+                            kind: ExprKind::Error,
+                            span,
+                        },
+                        span,
+                    });
+                    if !self.eat(",")? {
+                        break;
+                    }
+                }
+            }
+        }
+        self.delimiters -= 1;
+        // In F(G(a,b); even the ownership of the comma can be ambiguous.
+        let automatic = self.current.text == ";"
+            && self.delimiters == 0
+            && self.calls == call
+            && self.diagnostics.len() == before;
+        self.need(")", automatic)?;
+        Ok(args)
     }
 
     fn string(&mut self, depth: usize, height: &mut usize) -> Result<ExprKind> {
@@ -189,18 +401,24 @@ impl Parser<'_> {
             if delimiter.text == "\"" {
                 return Ok(ExprKind::Interpolate(parts));
             }
-            let expr = self.pratt(depth + 1, 0, height);
-            if self.current.kind == TokenKind::Eof
-                && !expr.as_ref().is_err_and(|e| e.code != "E0005")
-            {
-                return Err(Diagnostic::new(
-                    "E0003",
-                    delimiter.span,
-                    "插值表达式缺少结束花括号 '}'",
-                )
-                .into());
-            }
-            parts.push(expr?);
+            let outer = self.hole.replace(delimiter.span);
+            let start = self.current.span.start;
+            let delimiters = self.delimiters;
+            self.delimiters += 1;
+            let expr = match self.pratt(depth + 1, 0, height) {
+                Ok(expr) => expr,
+                Err(error) => {
+                    let span = self.synchronize(error, start, Boundary::Hole, depth + 1)?;
+                    Expr {
+                        kind: ExprKind::Error,
+                        span,
+                    }
+                }
+            };
+            self.check_lookahead()?;
+            self.delimiters = delimiters;
+            self.hole = outer;
+            parts.push(expr);
             // The lexer is already just past '}'. Resume in string mode, so
             // whitespace, quotes and // following the hole remain literal text.
             if self.current.text != "}" {
@@ -214,25 +432,60 @@ impl Parser<'_> {
             }
         }
     }
+}
 
-    fn index_error(&self) -> Box<Diagnostic> {
-        Diagnostic::new(
-            "E0008",
-            self.current.span,
-            "不支持下标访问 s[i]。字符串的 UTF-8 字节与 Unicode 标量并不一一对应",
-        )
-        .suggest("byte_length", "s.ByteLength 返回 UTF-8 字节数")
-        .suggest(
-            "rune_count",
-            "s.RuneCount() 扫描字符串并返回 Unicode 标量数",
-        )
-        .into()
+// Probe a private lexer copy only. At most 64 unclosed angle lists
+// are visited from any '<', even on a long chain of comparisons.
+fn generic_suffix(mut probe: Lexer<'_>) -> bool {
+    let mut levels = 1;
+    let mut token = probe.next_token();
+    loop {
+        if !token.is_ok_and(is_identifier) {
+            return false;
+        }
+        token = probe.next_token();
+        while token.as_ref().is_ok_and(|t| t.text == ".") {
+            if !probe.next_token().is_ok_and(is_identifier) {
+                return false;
+            }
+            token = probe.next_token();
+        }
+        if token.as_ref().is_ok_and(|t| t.text == "<") {
+            if levels == 64 {
+                return false;
+            }
+            levels += 1;
+            token = probe.next_token();
+            continue;
+        }
+        loop {
+            if token.as_ref().is_ok_and(|t| t.text == "?") {
+                token = probe.next_token();
+            }
+            match token {
+                Ok(t) if t.text == ">" => {
+                    levels -= 1;
+                    if levels == 0 {
+                        return probe
+                            .next_token()
+                            .is_ok_and(|t| matches!(t.text, "(" | "."));
+                    }
+                    token = probe.next_token();
+                }
+                Ok(t) if t.text == "," => {
+                    token = probe.next_token();
+                    break;
+                }
+                _ => return false,
+            }
+        }
     }
 }
 
 fn binary(text: &str) -> Option<(BinOp, u8)> {
     use BinOp::*;
     Some(match text {
+        "??" => (Coalesce, 0),
         "||" => (Or, 1),
         "&&" => (And, 2),
         "==" => (Eq, 3),

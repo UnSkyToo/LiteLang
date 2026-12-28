@@ -1,12 +1,39 @@
 //! Whole-program dependencies, independent of optimization and branch folding.
 use crate::{
-    ast::{Span, display_name},
+    ast::{Program, Span, display_name},
     diag::Diagnostic,
     facts::Facts,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
+
+/// Entry points of the requested file only. Private helpers and imported
+/// declarations can contribute effects through edges, never by being roots.
+pub fn entry_points(program: &Program) -> Vec<(String, Span)> {
+    let mut entries = vec![];
+    for f in &program.functions {
+        if f.name.span.file == 0 && (f.name.text == "Main" || program.allow_library && f.public) {
+            entries.push((f.name.text.clone(), f.name.span));
+        }
+    }
+    if program.allow_library {
+        for ty in program
+            .types
+            .iter()
+            .filter(|t| t.public && t.name.span.file == 0)
+        {
+            for method in ty.methods.iter().filter(|m| m.public) {
+                entries.push((
+                    format!("{}.{}", ty.name.text, method.name.text),
+                    method.name.span,
+                ));
+            }
+        }
+        entries.sort_by_key(|(_, span)| *span);
+    }
+    entries
+}
 
 #[derive(Debug)]
 pub struct Dependencies {

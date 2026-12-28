@@ -12,6 +12,7 @@ mod calls;
 mod control;
 mod expr;
 mod layout;
+mod lists;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ type IrResult<T> = Result<T, String>;
 const PRELUDE: &str = r#"target triple = "x86_64-pc-windows-msvc"
 
 declare void @lite_retain(ptr)
+declare i32 @lite_next_identity()
 declare void @lite_release(ptr)
 declare ptr @lite_concat(ptr, ptr)
 declare ptr @lite_int(i32)
@@ -50,7 +52,7 @@ declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
 
 const IO: &str = r#"
 declare void @lite_print(ptr)
-declare i32 @lite_io_read(ptr, ptr)
+declare i32 @lite_io_read_full(ptr, ptr)
 declare i32 @lite_io_write(ptr, ptr)
 declare i32 @lite_io_flush(ptr)
 declare i32 @lite_io_error_line(ptr, ptr)
@@ -70,12 +72,20 @@ fn llvm(ty: &Ty) -> String {
         Ty::Void => "void".into(),
         Ty::Int | Ty::Char => "i32".into(),
         Ty::Byte => "i8".into(),
-        Ty::View => "%View".into(),
+        Ty::View | Ty::ListView(_) => "%View".into(),
         Ty::Bool => "i1".into(),
         Ty::Named(name) => format!("%T.{name}"),
-        Ty::String | Ty::Builder | Ty::Shared(..) | Ty::Null => "ptr".into(),
-        Ty::Error => unreachable!("checked type"),
+        Ty::String | Ty::Builder | Ty::Shared(..) | Ty::Null | Ty::List(_) | Ty::ListBuilder(_) => {
+            "ptr".into()
+        }
+        Ty::Error | Ty::Param(_) | Ty::Generic(..) | Ty::Option(_) => {
+            unreachable!("expected concrete type, got {ty}")
+        }
     }
+}
+
+fn is_collection(ty: &Ty) -> bool {
+    matches!(ty, Ty::List(_) | Ty::ListBuilder(_) | Ty::ListView(_))
 }
 
 pub fn emit(
@@ -92,7 +102,7 @@ pub fn emit(
         program,
         facts,
         reachable,
-        vec![Lines::new(source)],
+        vec![Lines::new("main.lite", source)],
         instrumented,
         io,
     )
@@ -109,19 +119,21 @@ pub fn emit_project(
     let files = sources
         .files
         .iter()
-        .map(|file| Lines::new(&file.text))
+        .map(|file| Lines::new(&file.path, &file.text))
         .collect();
     generate(program, facts, reachable, files, instrumented, io)
 }
 
 struct Lines<'a> {
+    path: &'a str,
     source: &'a str,
     starts: Vec<usize>,
 }
 
 impl<'a> Lines<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(path: &'a str, source: &'a str) -> Self {
         Self {
+            path,
             source,
             starts: std::iter::once(0)
                 .chain(source.match_indices('\n').map(|(index, _)| index + 1))
@@ -156,6 +168,9 @@ fn generate(
             .collect(),
         shapes: BTreeMap::new(),
         helpers: BTreeSet::new(),
+        element_ops: BTreeSet::new(),
+        sites: BTreeSet::new(),
+        site_files: BTreeSet::new(),
         instrumented,
         gc,
         types: program
@@ -218,6 +233,9 @@ fn generate(
         }
     }
     module.emit_helpers();
+    if module.globals.contains("@lite_list_") || code.contains("@lite_list_") {
+        module.globals.push_str(lists::DECLS);
+    }
     code.push_str("\ndefine i32 @main() {\nentry:\n  %result = call i32 @F.Main()\n");
     if gc {
         writeln!(code, "  call void @{collect}()").unwrap();
@@ -244,6 +262,9 @@ struct Module<'a> {
     functions: BTreeMap<String, &'a Function>,
     shapes: BTreeMap<String, layout::Shape>,
     helpers: BTreeSet<(String, &'static str)>,
+    element_ops: BTreeSet<&'static str>,
+    sites: BTreeSet<(FileId, usize)>,
+    site_files: BTreeSet<FileId>,
     instrumented: bool,
     gc: bool,
     types: BTreeMap<&'a str, &'a TypeDecl>,
@@ -281,6 +302,29 @@ impl Module<'_> {
         Ok((line, prefix.chars().count() + 1))
     }
 
+    fn site(&mut self, span: Span) -> IrResult<String> {
+        let id = format!("@site.{}.{}", span.file, span.start);
+        if self.sites.insert((span.file, span.start)) {
+            let (line, column) = self.position(span)?;
+            let file = format!("@file.{}", span.file);
+            if self.site_files.insert(span.file) {
+                let path = self.files[span.file].path;
+                write!(
+                    self.globals,
+                    "{file} = private constant [{} x i8] c\"",
+                    path.len() + 1
+                )
+                .unwrap();
+                for b in path.bytes() {
+                    write!(self.globals, "\\{b:02X}").unwrap();
+                }
+                self.globals.push_str("\\00\"\n");
+            }
+            writeln!(self.globals, "{id} = private constant {{ ptr, i32, i32 }} {{ ptr {file}, i32 {line}, i32 {column} }}").unwrap();
+        }
+        Ok(id)
+    }
+
     fn layout(&mut self, name: &str) -> IrResult<()> {
         if !self.gc {
             return Err(format!("missing GC dependency for shared {name}"));
@@ -288,7 +332,7 @@ impl Module<'_> {
         if self.layouts.insert(name.to_owned()) {
             let (mut strings, mut refs) = (vec![], vec![]);
             let finalize = if self.shapes[name].dynamic {
-                // One generated function releases *all* string-bearing fields
+                // One generated function releases *all* owned fields
                 // of this object. The fixed string vector must remain empty.
                 self.helpers.insert((name.into(), "release"));
                 format!("@release.{name}")
@@ -333,6 +377,14 @@ struct Slot {
     addr: String,
 }
 
+struct Local {
+    name: String,
+    slot: Slot,
+    // A foreach element and its projections are stable throughout the
+    // loop body. Other locals may need snapshots before evaluating more code.
+    element: bool,
+}
+
 #[derive(Clone)]
 enum Cleanup {
     Drop(Slot),
@@ -344,9 +396,17 @@ struct Frame {
     entry: String,
     body: String,
     next: usize,
-    locals: Vec<(String, Slot)>,
+    locals: Vec<Local>,
     cleanups: Vec<Cleanup>,
     yields: Vec<YieldTarget>,
+    loops: Vec<LoopTarget>,
+}
+
+#[derive(Clone)]
+struct LoopTarget {
+    next: String,
+    done: String,
+    mark: usize,
 }
 
 #[derive(Clone)]
@@ -363,6 +423,21 @@ struct Emitter<'m, 'a> {
 }
 
 impl Emitter<'_, '_> {
+    fn local(&self, name: &Name) -> Option<&Local> {
+        self.frame
+            .locals
+            .iter()
+            .rev()
+            .find(|local| local.name == name.text)
+    }
+
+    fn borrows_element(&self, mut expr: &Expr) -> bool {
+        while let ExprKind::Member(base, _) = &expr.kind {
+            expr = base;
+        }
+        matches!(&expr.kind, ExprKind::Name(n) if self.local(n).is_some_and(|local| local.element))
+    }
+
     fn ty(&self, expr: &Expr) -> IrResult<Ty> {
         self.module
             .facts
@@ -441,25 +516,29 @@ impl Emitter<'_, '_> {
 
     fn adjust(&mut self, slot: &Slot, op: &'static str) {
         match &slot.ty {
-            Ty::Named(name) if self.module.shapes[name].strings => {
+            Ty::Named(name) if self.module.shapes[name].needs_drop => {
+                debug_assert!(
+                    op == "release"
+                        || !self
+                            .module
+                            .types
+                            .get(name.as_str())
+                            .is_some_and(|t| t.unique)
+                );
                 self.module.helpers.insert((name.clone(), op));
                 self.line(format!("call void @{op}.{name}(ptr {})", slot.addr));
             }
-            Ty::String => {
+            Ty::String | Ty::List(_) | Ty::ListBuilder(_) | Ty::Builder => {
                 let s = self.load(slot);
-                self.line(format!("call void @lite_{op}(ptr {s})"));
+                let callee = layout::pointer_op(&slot.ty, op);
+                self.line(format!("call void @{callee}(ptr {s})"));
             }
             _ => {}
         }
     }
 
     fn drop_slot(&mut self, slot: &Slot) {
-        if slot.ty == Ty::Builder {
-            let b = self.load(slot);
-            self.line(format!("call void @lite_drop(ptr {b})"));
-        } else {
-            self.adjust(slot, "release");
-        }
+        self.adjust(slot, "release");
     }
 
     fn own(&mut self, slot: &Slot) {
@@ -472,8 +551,10 @@ impl Emitter<'_, '_> {
                 ));
                 Cleanup::Pop(root)
             }
-            Ty::Named(name) if !self.module.shapes[name].strings => return,
-            Ty::Builder | Ty::String | Ty::Named(_) => Cleanup::Drop(slot.clone()),
+            Ty::Named(name) if !self.module.shapes[name].needs_drop => return,
+            Ty::Builder | Ty::String | Ty::Named(_) | Ty::List(_) | Ty::ListBuilder(_) => {
+                Cleanup::Drop(slot.clone())
+            }
             _ => return,
         };
         self.frame.cleanups.push(cleanup);

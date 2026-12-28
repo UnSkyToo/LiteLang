@@ -2,6 +2,19 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.3.0 · 解析器自举与 AI 修复
+
+本版已批准并通过 Windows x64 验收。先读[双文件样例](design/v0.3.0/README.md)和[验收记录](experiments/v0.3.0-windows-x64.md)。[旧版前置实验](experiments/parser-v0.2.0-baseline.md)仅供回归对照，跨任务实现约定见[内部接口](design/v0.3.0/m0.md)。
+
+| 讨论方向 | 对应决策 | 实现与验收 |
+| --- | --- | --- |
+| 类型参数、可选值与错误传播 | [0014 值泛型](decisions/0014-value-generics.md) · [0017 Option](decisions/0017-option-and-propagation.md) | [语言与语法](design/v0.3.0/language.md) · [迁移](design/v0.3.0/migration.md) |
+| 独占值、封装与可写借用 | [0015 整体移交](decisions/0015-unique-ownership.md) · [0018 成员与字段路径](decisions/0018-module-members.md) | [所有权与模块](design/v0.3.0/ownership.md) |
+| 列表、切片、下标与遍历 | [0016 不可变列表与视图](decisions/0016-list-views.md) | [集合与循环](design/v0.3.0/collections.md) |
+| 开发第一份 LiteLang 解析器 | [0019 建树与 ID](decisions/0019-parser-and-node-ids.md) | [解析器与 AST](design/v0.3.0/parser.md) · [对照协议](design/v0.3.0/protocol.md) |
+| 多错误与 AI 修改 | [0020 恢复与修复](decisions/0020-recovery-and-fixes.md) | [诊断](design/v0.3.0/diagnostics.md) · [lite fix](design/v0.3.0/fix.md) |
+| 工程分工与交付 | [自举路线](design/self-hosting.md) | [M0–M6 实施顺序](design/v0.3.0/implementation.md) · [A01–A20 验收](design/v0.3.0/acceptance.md) |
+
 ## v0.2.0 · 迁移词法器
 
 [v0.2.0](design/v0.2.0/README.md) 已批准并在 Windows x64 验收。Rust 种子能把两份 LiteLang 源码编译为可扫描自身的独立词法器。先看[验收记录](experiments/v0.2.0-windows-x64.md)和[决策 0013](decisions/0013-lexer-release.md)。[自举路线](design/self-hosting.md) 说明后续如何逐步达到无 Rust 重建。
@@ -38,13 +51,14 @@ LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重�
 | 通用缓冲区、参数保留与回收 | 后续讨论 | [内存管理](design/memory.md) |
 | 调用者能否安全复用或移交数据 | 待验证 | [实验 001](experiments/queue-buffer.md) |
 | 检查、诊断、代码生成与链接 | 早期架构讨论 | [编译器与工具接口](architecture/compiler.md) |
+| 编译器自举、快照与修复 | v0.3.0 已实现 | [决策 0021](decisions/0021-parser-integration.md) · [Windows x64 实测](experiments/v0.3.0-windows-x64.md) |
 | 仓库协作与提交 | 现有约定 | [AGENTS.md](../AGENTS.md) · [提交规范](git-commit-convention.md) |
 
 ## 要验证的设计问题
 
 1. **内存行为**　给同一组缓冲区用例写出候选接口，比较调用方能推断的信息、错误位置和复制成本。
 2. **原生编译**　首版已验证检查、构建和运行。继续测量更大值类型的复制、编译耗时与静态运行库开销。
-3. **AI 修改任务**　已完成玩家快照和三项词法器接口实验。具备通用缓冲区和集合后，再复测队列实验，记录正确性、额外上下文、修复次数、分配和复制。
+3. **AI 修改任务**　已完成玩家快照和三项词法器接口实验。列表快照与缓冲移交已实测，具备通用可变字节缓冲区后再复测完整队列实验，记录正确性、额外上下文、修复次数、分配和复制。
 
 ## 文档如何演进
 

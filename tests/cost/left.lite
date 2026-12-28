@@ -1,0 +1,14 @@
+import base;
+
+int ChooseNumber(int a, int b) { return a; }
+T Choose<T>(T a, T b) { return a; }
+
+pub int Manual() {
+    let rows = base.Rows([[20, 1]]);
+    return base.Number(ChooseNumber(rows[0][0], rows[0][1]));
+}
+
+pub int Generic() {
+    let rows = base.Identity([[20, 1]]);
+    return base.Identity(Choose(rows[0][0], rows[0][1]));
+}

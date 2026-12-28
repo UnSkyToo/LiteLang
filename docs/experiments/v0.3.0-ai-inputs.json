@@ -1,0 +1,1359 @@
+{
+  "nodes": [
+    {
+      "task": "新增一个 AST 节点 OptionalMember，按接收者到成员名的完整范围报告字节位置，显示名为 OptionalMember。保留其他分支和错误路径。",
+      "api": {
+        "diagnostics": [],
+        "enums": [
+          {
+            "definition": {
+              "end": 173,
+              "file": "module.lite",
+              "start": 169
+            },
+            "module": "module",
+            "name": "Expr",
+            "public": true,
+            "type_parameters": [],
+            "variants": [
+              {
+                "definition": {
+                  "end": 186,
+                  "file": "module.lite",
+                  "start": 180
+                },
+                "name": "Number",
+                "payload": "Span"
+              },
+              {
+                "definition": {
+                  "end": 203,
+                  "file": "module.lite",
+                  "start": 198
+                },
+                "name": "Error",
+                "payload": "Span"
+              },
+              {
+                "definition": {
+                  "end": 229,
+                  "file": "module.lite",
+                  "start": 215
+                },
+                "name": "OptionalMember",
+                "payload": "Access"
+              }
+            ]
+          }
+        ],
+        "file": "module.lite",
+        "functions": [],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [
+          {
+            "constructible": true,
+            "definition": {
+              "end": 13,
+              "file": "module.lite",
+              "start": 9
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 33,
+                  "file": "module.lite",
+                  "start": 28
+                },
+                "mutable": false,
+                "name": "Start",
+                "public": true,
+                "type": "int"
+              },
+              {
+                "definition": {
+                  "end": 50,
+                  "file": "module.lite",
+                  "start": 47
+                },
+                "mutable": false,
+                "name": "End",
+                "public": true,
+                "type": "int"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": false,
+            "name": "Span",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          },
+          {
+            "constructible": true,
+            "definition": {
+              "end": 91,
+              "file": "module.lite",
+              "start": 85
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 115,
+                  "file": "module.lite",
+                  "start": 107
+                },
+                "mutable": false,
+                "name": "Receiver",
+                "public": true,
+                "type": "Span"
+              },
+              {
+                "definition": {
+                  "end": 134,
+                  "file": "module.lite",
+                  "start": 130
+                },
+                "mutable": false,
+                "name": "Name",
+                "public": true,
+                "type": "Span"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": false,
+            "name": "Access",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          }
+        ],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 1,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 157,
+            "file": "main.lite",
+            "start": 57
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 2,
+          "message": "match 缺少分支 OptionalMember",
+          "missing_variants": [
+            "OptionalMember"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 316,
+            "file": "main.lite",
+            "start": 202
+          },
+          "related": [
+            {
+              "end": 229,
+              "file": "module.lite",
+              "reason": "missing_variant",
+              "start": 215
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "function": "string Label(module.Expr e) {\n    return match (e) {\n        module.Expr.Number(_) => \"Number\",\n        module.Expr.Error(_) => \"Error\"\n    };\n}\n\nmodule.Span Bounds(module.Expr e) {\n    match (e) {\n        module.Expr.Number(at) => { return at; }\n        module.Expr.Error(at) => { return at; }\n    }\n}\n"
+    }
+  ],
+  "delivery": [
+    {
+      "task": "Builder 增加诊断列表。完成树时按原顺序完整交付全部节点与诊断，移交已有存储，不可丢弃、重建或快照。",
+      "api": {
+        "diagnostics": [],
+        "enums": [],
+        "file": "module.lite",
+        "functions": [],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [
+          {
+            "constructible": true,
+            "definition": {
+              "end": 31,
+              "file": "module.lite",
+              "start": 24
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 68,
+                  "file": "module.lite",
+                  "start": 63
+                },
+                "mutable": true,
+                "name": "Nodes",
+                "public": true,
+                "type": "ListBuilder<int>"
+              },
+              {
+                "definition": {
+                  "end": 113,
+                  "file": "module.lite",
+                  "start": 102
+                },
+                "mutable": true,
+                "name": "Diagnostics",
+                "public": true,
+                "type": "ListBuilder<string>"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": true,
+            "name": "Builder",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": true
+          },
+          {
+            "constructible": true,
+            "definition": {
+              "end": 152,
+              "file": "module.lite",
+              "start": 148
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 178,
+                  "file": "module.lite",
+                  "start": 173
+                },
+                "mutable": false,
+                "name": "Nodes",
+                "public": true,
+                "type": "List<int>"
+              },
+              {
+                "definition": {
+                  "end": 212,
+                  "file": "module.lite",
+                  "start": 201
+                },
+                "mutable": false,
+                "name": "Diagnostics",
+                "public": true,
+                "type": "List<string>"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": false,
+            "name": "Tree",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          }
+        ],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "code": "E1202",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理"
+              ],
+              "title": "核对字段及其用途"
+            }
+          ],
+          "id": 1,
+          "message": "解构 module.Builder 缺少字段 Diagnostics",
+          "missing_fields": [
+            "Diagnostics"
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 82,
+            "file": "main.lite",
+            "start": 68
+          },
+          "related": [
+            {
+              "end": 113,
+              "file": "module.lite",
+              "reason": "missing_field",
+              "start": 102
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "function": "module.Tree Finish(move module.Builder b) {\n    let module.Builder { Nodes: nodes } = move b;\n    return module.Tree(List<int>.From(move nodes), []);\n}\n"
+    }
+  ],
+  "borrow": [
+    {
+      "task": "修复同根借用冲突。Mark 必须只在调用 Next 前执行一次，Next 不论成功或失败都要直接更新原游标。禁止复制表或游标、引入共享对象或重试。",
+      "api": {
+        "diagnostics": [],
+        "enums": [
+          {
+            "definition": {
+              "end": 16,
+              "file": "module.lite",
+              "start": 9
+            },
+            "module": "module",
+            "name": "Failure",
+            "public": true,
+            "type_parameters": [],
+            "variants": [
+              {
+                "definition": {
+                  "end": 26,
+                  "file": "module.lite",
+                  "start": 19
+                },
+                "name": "Invalid",
+                "payload": "int"
+              }
+            ]
+          }
+        ],
+        "file": "module.lite",
+        "functions": [
+          {
+            "definition": {
+              "end": 340,
+              "file": "module.lite",
+              "start": 336
+            },
+            "io": [],
+            "module": "module",
+            "name": "Next",
+            "params": [
+              {
+                "mode": "mut",
+                "name": "c",
+                "type": "Cursor"
+              },
+              {
+                "mode": "read",
+                "name": "mark",
+                "type": "int"
+              },
+              {
+                "mode": "read",
+                "name": "table",
+                "type": "List<int>"
+              }
+            ],
+            "public": true,
+            "requires_gc": false,
+            "return_type": "int",
+            "throws": "Failure",
+            "type_parameters": []
+          }
+        ],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [
+          {
+            "constructible": true,
+            "definition": {
+              "end": 58,
+              "file": "module.lite",
+              "start": 52
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 85,
+                  "file": "module.lite",
+                  "start": 77
+                },
+                "mutable": true,
+                "name": "Position",
+                "public": true,
+                "type": "int"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": true,
+            "name": "Cursor",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          },
+          {
+            "constructible": true,
+            "definition": {
+              "end": 133,
+              "file": "module.lite",
+              "start": 128
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 161,
+                  "file": "module.lite",
+                  "start": 155
+                },
+                "mutable": true,
+                "name": "Reader",
+                "public": true,
+                "type": "Cursor"
+              },
+              {
+                "definition": {
+                  "end": 184,
+                  "file": "module.lite",
+                  "start": 179
+                },
+                "mutable": true,
+                "name": "Calls",
+                "public": true,
+                "type": "int"
+              },
+              {
+                "definition": {
+                  "end": 209,
+                  "file": "module.lite",
+                  "start": 204
+                },
+                "mutable": false,
+                "name": "Table",
+                "public": true,
+                "type": "List<int>"
+              }
+            ],
+            "methods": [
+              {
+                "definition": {
+                  "end": 252,
+                  "file": "module.lite",
+                  "start": 248
+                },
+                "io": [],
+                "module": "module",
+                "name": "Mark",
+                "params": [],
+                "public": true,
+                "receiver": "mut",
+                "requires_gc": false,
+                "return_type": "int",
+                "throws": null,
+                "type_parameters": []
+              }
+            ],
+            "module": "module",
+            "mutable": true,
+            "name": "State",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          }
+        ],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "code": "E0204",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "缩短借用可能改变读写顺序，复制可能增加分配并使写入只影响副本"
+              ],
+              "title": "检查借用区间和求值顺序"
+            }
+          ],
+          "id": 1,
+          "message": "p 与仍在借用的路径 p.Reader 重叠，不能同时访问",
+          "paths": [
+            {
+              "mode": "write",
+              "path": "p.Reader",
+              "site": {
+                "end": 107,
+                "file": "main.lite",
+                "start": 99
+              }
+            },
+            {
+              "mode": "write",
+              "path": "p",
+              "site": {
+                "end": 110,
+                "file": "main.lite",
+                "start": 109
+              }
+            }
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 110,
+            "file": "main.lite",
+            "start": 109
+          },
+          "related": [
+            {
+              "end": 107,
+              "file": "main.lite",
+              "reason": "previous_borrow",
+              "start": 99
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "function": "int Advance(mut module.State p) throws module.Failure {\n    return module.Next(mut p.Reader, p.Mark(), p.Table)?;\n}\n"
+    },
+    {
+      "task": "修复同根借用冲突。Mark 必须只在调用 Next 前执行一次，Next 不论成功或失败都要直接更新原游标。禁止复制表或游标、引入共享对象或重试。",
+      "api": {
+        "diagnostics": [],
+        "enums": [
+          {
+            "definition": {
+              "end": 16,
+              "file": "module.lite",
+              "start": 9
+            },
+            "module": "module",
+            "name": "Failure",
+            "public": true,
+            "type_parameters": [],
+            "variants": [
+              {
+                "definition": {
+                  "end": 26,
+                  "file": "module.lite",
+                  "start": 19
+                },
+                "name": "Invalid",
+                "payload": "int"
+              }
+            ]
+          }
+        ],
+        "file": "module.lite",
+        "functions": [
+          {
+            "definition": {
+              "end": 340,
+              "file": "module.lite",
+              "start": 336
+            },
+            "io": [],
+            "module": "module",
+            "name": "Next",
+            "params": [
+              {
+                "mode": "mut",
+                "name": "c",
+                "type": "Cursor"
+              },
+              {
+                "mode": "read",
+                "name": "mark",
+                "type": "int"
+              },
+              {
+                "mode": "read",
+                "name": "table",
+                "type": "List<int>"
+              }
+            ],
+            "public": true,
+            "requires_gc": false,
+            "return_type": "int",
+            "throws": "Failure",
+            "type_parameters": []
+          }
+        ],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [
+          {
+            "constructible": true,
+            "definition": {
+              "end": 58,
+              "file": "module.lite",
+              "start": 52
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 85,
+                  "file": "module.lite",
+                  "start": 77
+                },
+                "mutable": true,
+                "name": "Position",
+                "public": true,
+                "type": "int"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": true,
+            "name": "Cursor",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          },
+          {
+            "constructible": true,
+            "definition": {
+              "end": 133,
+              "file": "module.lite",
+              "start": 128
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 161,
+                  "file": "module.lite",
+                  "start": 155
+                },
+                "mutable": true,
+                "name": "Reader",
+                "public": true,
+                "type": "Cursor"
+              },
+              {
+                "definition": {
+                  "end": 184,
+                  "file": "module.lite",
+                  "start": 179
+                },
+                "mutable": true,
+                "name": "Calls",
+                "public": true,
+                "type": "int"
+              },
+              {
+                "definition": {
+                  "end": 209,
+                  "file": "module.lite",
+                  "start": 204
+                },
+                "mutable": false,
+                "name": "Table",
+                "public": true,
+                "type": "List<int>"
+              }
+            ],
+            "methods": [
+              {
+                "definition": {
+                  "end": 252,
+                  "file": "module.lite",
+                  "start": 248
+                },
+                "io": [],
+                "module": "module",
+                "name": "Mark",
+                "params": [],
+                "public": true,
+                "receiver": "mut",
+                "requires_gc": false,
+                "return_type": "int",
+                "throws": null,
+                "type_parameters": []
+              }
+            ],
+            "module": "module",
+            "mutable": true,
+            "name": "State",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          }
+        ],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "code": "E0107",
+          "fixes": [],
+          "id": 1,
+          "message": "Advance 存在未返回 int 的路径",
+          "phase": "type",
+          "primary": {
+            "end": 27,
+            "file": "edited.lite",
+            "start": 20
+          },
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "}"
+          ],
+          "fixes": [],
+          "found": "int",
+          "id": 2,
+          "inserted": {
+            "end": 71,
+            "file": "edited.lite",
+            "start": 71,
+            "text": "}"
+          },
+          "message": "此处需要 }，实际为 int",
+          "phase": "parser",
+          "primary": {
+            "end": 79,
+            "file": "edited.lite",
+            "start": 76
+          },
+          "recovery": "insert_missing_token",
+          "related": [
+            {
+              "end": 71,
+              "file": "edited.lite",
+              "reason": "insertion",
+              "start": 71
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "("
+          ],
+          "fixes": [],
+          "found": "=",
+          "id": 3,
+          "message": "此处需要 (，实际为 =",
+          "phase": "parser",
+          "primary": {
+            "end": 86,
+            "file": "edited.lite",
+            "start": 85
+          },
+          "recovery": "synchronize",
+          "related": [],
+          "severity": "error",
+          "skipped": {
+            "end": 96,
+            "file": "edited.lite",
+            "start": 76
+          },
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "declaration"
+          ],
+          "fixes": [],
+          "found": "return",
+          "id": 4,
+          "message": "此处需要 顶层声明，实际为 return",
+          "phase": "parser",
+          "primary": {
+            "end": 107,
+            "file": "edited.lite",
+            "start": 101
+          },
+          "recovery": "synchronize",
+          "related": [],
+          "severity": "error",
+          "skipped": {
+            "end": 150,
+            "file": "edited.lite",
+            "start": 101
+          },
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "declaration"
+          ],
+          "fixes": [],
+          "found": "}",
+          "id": 5,
+          "message": "此处需要 顶层声明，实际为 }",
+          "phase": "parser",
+          "primary": {
+            "end": 152,
+            "file": "edited.lite",
+            "start": 151
+          },
+          "recovery": "synchronize",
+          "related": [],
+          "severity": "error",
+          "skipped": {
+            "end": 152,
+            "file": "edited.lite",
+            "start": 151
+          },
+          "suggestions": []
+        }
+      ],
+      "function": "int Advance(mut module.State p) throws module.Failure {\n    int mark = p.Mark();\n    return module.Next(mut p.Reader, mark, p.Table)?;\n}\n"
+    }
+  ],
+  "multiple": [
+    {
+      "task": "工具已经补上唯一确定的分号。Score 的规则是 total 平均分给 groups 个组，做整数除法，再加 Bonus() 返回的固定 3 分。恢复正确的值，保留对模块函数的调用。",
+      "api": {
+        "diagnostics": [],
+        "enums": [],
+        "file": "module.lite",
+        "functions": [
+          {
+            "definition": {
+              "end": 16,
+              "file": "module.lite",
+              "start": 8
+            },
+            "io": [],
+            "module": "module",
+            "name": "PerGroup",
+            "params": [
+              {
+                "mode": "read",
+                "name": "total",
+                "type": "int"
+              },
+              {
+                "mode": "read",
+                "name": "groups",
+                "type": "int"
+              }
+            ],
+            "public": true,
+            "requires_gc": false,
+            "return_type": "int",
+            "throws": null,
+            "type_parameters": []
+          }
+        ],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "actual_type": "bool",
+          "code": "E0104",
+          "expected_type": "int",
+          "fixes": [],
+          "id": 1,
+          "message": "需要 int，实际为 bool",
+          "phase": "type",
+          "primary": {
+            "end": 41,
+            "file": "main.lite",
+            "start": 37
+          },
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0005",
+          "expected": [
+            "expression"
+          ],
+          "fixes": [],
+          "found": ";",
+          "id": 2,
+          "message": "此处需要 表达式，实际为 ;",
+          "phase": "parser",
+          "primary": {
+            "end": 108,
+            "file": "main.lite",
+            "start": 107
+          },
+          "recovery": "error_node",
+          "related": [],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "function": "int Bonus() { return true; }\n\nint Score(int total) {\n    let groups = 4;\n    let divisor = ;\n    return module.PerGroup(total, divisor) + Bonus();\n}\n"
+    }
+  ],
+  "migrate": [
+    {
+      "task": "迁移旧的传播后取成员语法，通过公开工厂取得不可伪造的 Id。Load 只调用一次，保留原错误和计数，负值遵循工厂默认策略。不可扩大公开权限。",
+      "api": {
+        "diagnostics": [],
+        "enums": [
+          {
+            "definition": {
+              "end": 123,
+              "file": "module.lite",
+              "start": 116
+            },
+            "module": "module",
+            "name": "Failure",
+            "public": true,
+            "type_parameters": [],
+            "variants": [
+              {
+                "definition": {
+                  "end": 133,
+                  "file": "module.lite",
+                  "start": 126
+                },
+                "name": "Missing",
+                "payload": "int"
+              }
+            ]
+          }
+        ],
+        "file": "module.lite",
+        "functions": [
+          {
+            "definition": {
+              "end": 232,
+              "file": "module.lite",
+              "start": 223
+            },
+            "io": [],
+            "module": "module",
+            "name": "CheckedId",
+            "params": [
+              {
+                "mode": "read",
+                "name": "n",
+                "type": "int"
+              }
+            ],
+            "public": true,
+            "requires_gc": false,
+            "return_type": "Id",
+            "throws": null,
+            "type_parameters": []
+          },
+          {
+            "definition": {
+              "end": 309,
+              "file": "module.lite",
+              "start": 305
+            },
+            "io": [],
+            "module": "module",
+            "name": "Load",
+            "params": [
+              {
+                "mode": "mut",
+                "name": "counter",
+                "type": "Counter"
+              },
+              {
+                "mode": "read",
+                "name": "size",
+                "type": "int"
+              }
+            ],
+            "public": true,
+            "requires_gc": false,
+            "return_type": "Item",
+            "throws": "Failure",
+            "type_parameters": []
+          }
+        ],
+        "gc_path": [],
+        "imports": [],
+        "io": [],
+        "module": "module",
+        "ok": true,
+        "requires_gc": false,
+        "types": [
+          {
+            "constructible": false,
+            "definition": {
+              "end": 11,
+              "file": "module.lite",
+              "start": 9
+            },
+            "fields": [],
+            "methods": [
+              {
+                "definition": {
+                  "end": 46,
+                  "file": "module.lite",
+                  "start": 41
+                },
+                "io": [],
+                "module": "module",
+                "name": "Value",
+                "params": [],
+                "public": true,
+                "receiver": "read",
+                "requires_gc": false,
+                "return_type": "int",
+                "throws": null,
+                "type_parameters": []
+              }
+            ],
+            "module": "module",
+            "mutable": false,
+            "name": "Id",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          },
+          {
+            "constructible": false,
+            "definition": {
+              "end": 88,
+              "file": "module.lite",
+              "start": 84
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 103,
+                  "file": "module.lite",
+                  "start": 99
+                },
+                "mutable": false,
+                "name": "Size",
+                "public": true,
+                "type": "int"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": false,
+            "name": "Item",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          },
+          {
+            "constructible": true,
+            "definition": {
+              "end": 166,
+              "file": "module.lite",
+              "start": 159
+            },
+            "fields": [
+              {
+                "definition": {
+                  "end": 190,
+                  "file": "module.lite",
+                  "start": 185
+                },
+                "mutable": true,
+                "name": "Calls",
+                "public": true,
+                "type": "int"
+              }
+            ],
+            "methods": [],
+            "module": "module",
+            "mutable": true,
+            "name": "Counter",
+            "public": true,
+            "shared_only": false,
+            "type_parameters": [],
+            "unique": false
+          }
+        ],
+        "version": 1
+      },
+      "diagnostics": [
+        {
+          "actual_type": "module.Failure",
+          "callee_signature": "module.Item module.Load(mut module.Counter counter, int size) throws module.Failure",
+          "code": "E1102",
+          "expected_type": "module.Failure",
+          "fixes": [
+            {
+              "applicability": "automatic",
+              "edits": [
+                {
+                  "end": 99,
+                  "file": "main.lite",
+                  "replacement": "(",
+                  "start": 99
+                },
+                {
+                  "end": 124,
+                  "file": "main.lite",
+                  "replacement": ")",
+                  "start": 124
+                }
+              ],
+              "effects": [
+                "preserve_propagation"
+              ],
+              "title": "给原有错误传播加括号，成功后再读取成员"
+            }
+          ],
+          "id": 1,
+          "message": "?. 表示可选访问，传播调用错误后访问成员需要给传播表达式加括号",
+          "phase": "type",
+          "primary": {
+            "end": 129,
+            "file": "main.lite",
+            "start": 99
+          },
+          "related": [
+            {
+              "end": 309,
+              "file": "module.lite",
+              "reason": "callee_declaration",
+              "start": 305
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "candidates": [
+            {
+              "name": "module.CheckedId",
+              "site": {
+                "end": 232,
+                "file": "module.lite",
+                "start": 223
+              }
+            }
+          ],
+          "code": "E0604",
+          "fixes": [
+            {
+              "applicability": "suggested",
+              "edits": [],
+              "effects": [
+                "扩大可见性会暴露实现，公开构造可能绕过验证"
+              ],
+              "title": "核对公开接口或使用已有工厂"
+            }
+          ],
+          "id": 2,
+          "message": "module.Id 未公开顺序构造，不能在模块外直接构造或用 with 修改",
+          "phase": "name",
+          "primary": {
+            "end": 151,
+            "file": "main.lite",
+            "start": 149
+          },
+          "related": [
+            {
+              "end": 11,
+              "file": "module.lite",
+              "reason": "type_declaration",
+              "start": 9
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ],
+      "function": "module.Id Find(mut module.Counter c, int size) throws module.Failure {\n    let n = module.Load(mut c, size)?.Size;\n    return module.Id(n);\n}\n"
+    }
+  ],
+  "links": [
+    {
+      "task": "实际的独占 AST 建树器新增 Links 字段，类型 ListBuilder<Link>。Tree 最后新增的字段为 List<Link>。请在 Finish 中完整移交这些诊断关联，保持顺序、已有数据和清理路径，禁止忽略、快照或重建。",
+      "functions": "pub Tree Finish(move Builder builder, string source, NodeId root, bool truncated) {\n    let Builder {\n        Owner: owner, Expressions: expressions, Statements: statements,\n        Blocks: blocks, Types: types, Functions: functions, Others: others,\n        Errors: errors, Overflow: overflow\n    } = move builder;\n    return Tree(owner, source, root, truncated || overflow, List<Diagnostic>.From(move errors),\n                List<Syntax>.From(move expressions), List<Syntax>.From(move statements),\n                List<Syntax>.From(move blocks), List<Syntax>.From(move types),\n                List<Syntax>.From(move functions), List<Syntax>.From(move others), []);\n}",
+      "diagnostics": [
+        {
+          "code": "E1202",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理"
+              ],
+              "title": "核对字段及其用途"
+            }
+          ],
+          "id": 1,
+          "message": "解构 Builder 缺少字段 Links",
+          "missing_fields": [
+            "Links"
+          ],
+          "phase": "ownership",
+          "primary": {
+            "end": 21038,
+            "file": "ast.lite",
+            "start": 21031
+          },
+          "related": [
+            {
+              "end": 14500,
+              "file": "ast.lite",
+              "reason": "missing_field",
+              "start": 14495
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ]
+    }
+  ],
+  "group": [
+    {
+      "task": "语法树实际新增显式括号节点 GroupNode。它属于表达式表，协议名称为 Group。只修复两处穷尽匹配，不改其他标签、位置或错误路径。",
+      "functions": "Table TableOf(NodeKind kind) {\n    return match (kind) {\n        NodeKind.NameNode => Table.Expr,\n        NodeKind.IntegerNode => Table.Expr,\n        NodeKind.BooleanNode => Table.Expr,\n        NodeKind.StringNode => Table.Expr,\n        NodeKind.BinaryNode => Table.Expr,\n        NodeKind.CallNode => Table.Expr,\n        NodeKind.MemberNode => Table.Expr,\n        NodeKind.UnaryNode => Table.Expr,\n        NodeKind.InterpolateNode => Table.Expr,\n        NodeKind.ByteNode => Table.Expr,\n        NodeKind.CharNode => Table.Expr,\n        NodeKind.NullNode => Table.Expr,\n        NodeKind.OptionalMemberNode => Table.Expr,\n        NodeKind.PropagateNode => Table.Expr,\n        NodeKind.SharedNode => Table.Expr,\n        NodeKind.WithNode => Table.Expr,\n        NodeKind.ListNode => Table.Expr,\n        NodeKind.IndexNode => Table.Expr,\n        NodeKind.SliceNode => Table.Expr,\n        NodeKind.FromEndNode => Table.Expr,\n        NodeKind.BlockExprNode => Table.Expr,\n        NodeKind.MatchExprNode => Table.Expr,\n        NodeKind.ErrorExprNode => Table.Expr,\n        NodeKind.BindNode => Table.Stmt,\n        NodeKind.ReturnNode => Table.Stmt,\n        NodeKind.ExprStmtNode => Table.Stmt,\n        NodeKind.AssignNode => Table.Stmt,\n        NodeKind.IfNode => Table.Stmt,\n        NodeKind.DestructureNode => Table.Stmt,\n        NodeKind.ThrowNode => Table.Stmt,\n        NodeKind.YieldNode => Table.Stmt,\n        NodeKind.WhileNode => Table.Stmt,\n        NodeKind.ForeachNode => Table.Stmt,\n        NodeKind.BreakNode => Table.Stmt,\n        NodeKind.ContinueNode => Table.Stmt,\n        NodeKind.MatchStmtNode => Table.Stmt,\n        NodeKind.ErrorStmtNode => Table.Stmt,\n        NodeKind.BlockNode => Table.Block,\n        NodeKind.TypeNode => Table.TypeSyntax,\n        NodeKind.OptionalTypeNode => Table.TypeSyntax,\n        NodeKind.ErrorTypeNode => Table.TypeSyntax,\n        NodeKind.FunctionNode => Table.Function,\n        NodeKind.FileNode => Table.Other,\n        NodeKind.ImportNode => Table.Other,\n        NodeKind.TypeDeclNode => Table.Other,\n        NodeKind.EnumDeclNode => Table.Other,\n        NodeKind.VariantNode => Table.Other,\n        NodeKind.FieldNode => Table.Other,\n        NodeKind.ConstructorNode => Table.Other,\n        NodeKind.ParameterNode => Table.Other,\n        NodeKind.FieldBindNode => Table.Other,\n        NodeKind.ArgumentNode => Table.Other,\n        NodeKind.FieldUpdateNode => Table.Other,\n        NodeKind.ArmNode => Table.Other,\n        NodeKind.PatternNode => Table.Other,\n        NodeKind.ErrorDeclNode => Table.Other,\n        NodeKind.ClientLabel(_) => Table.Other\n    };\n}\n\npub string Spelling(NodeKind kind) {\n    return match (kind) {\n        NodeKind.NameNode => \"Name\",\n        NodeKind.IntegerNode => \"Integer\",\n        NodeKind.BooleanNode => \"Boolean\",\n        NodeKind.StringNode => \"String\",\n        NodeKind.BinaryNode => \"Binary\",\n        NodeKind.CallNode => \"Call\",\n        NodeKind.MemberNode => \"Member\",\n        NodeKind.UnaryNode => \"Unary\",\n        NodeKind.InterpolateNode => \"Interpolate\",\n        NodeKind.ByteNode => \"Byte\",\n        NodeKind.CharNode => \"Char\",\n        NodeKind.NullNode => \"Null\",\n        NodeKind.OptionalMemberNode => \"OptionalMember\",\n        NodeKind.PropagateNode => \"Propagate\",\n        NodeKind.SharedNode => \"Shared\",\n        NodeKind.WithNode => \"With\",\n        NodeKind.ListNode => \"List\",\n        NodeKind.IndexNode => \"Index\",\n        NodeKind.SliceNode => \"Slice\",\n        NodeKind.FromEndNode => \"FromEnd\",\n        NodeKind.BlockExprNode => \"BlockExpr\",\n        NodeKind.MatchExprNode => \"MatchExpr\",\n        NodeKind.ErrorExprNode => \"ErrorExpr\",\n        NodeKind.BindNode => \"Bind\",\n        NodeKind.ReturnNode => \"Return\",\n        NodeKind.ExprStmtNode => \"ExprStmt\",\n        NodeKind.AssignNode => \"Assign\",\n        NodeKind.IfNode => \"If\",\n        NodeKind.DestructureNode => \"Destructure\",\n        NodeKind.ThrowNode => \"Throw\",\n        NodeKind.YieldNode => \"Yield\",\n        NodeKind.WhileNode => \"While\",\n        NodeKind.ForeachNode => \"Foreach\",\n        NodeKind.BreakNode => \"Break\",\n        NodeKind.ContinueNode => \"Continue\",\n        NodeKind.MatchStmtNode => \"MatchStmt\",\n        NodeKind.ErrorStmtNode => \"ErrorStmt\",\n        NodeKind.BlockNode => \"Block\",\n        NodeKind.TypeNode => \"Type\",\n        NodeKind.OptionalTypeNode => \"OptionalType\",\n        NodeKind.ErrorTypeNode => \"ErrorType\",\n        NodeKind.FunctionNode => \"Function\",\n        NodeKind.FileNode => \"File\",\n        NodeKind.ImportNode => \"Import\",\n        NodeKind.TypeDeclNode => \"TypeDecl\",\n        NodeKind.EnumDeclNode => \"EnumDecl\",\n        NodeKind.VariantNode => \"Variant\",\n        NodeKind.FieldNode => \"Field\",\n        NodeKind.ConstructorNode => \"Constructor\",\n        NodeKind.ParameterNode => \"Parameter\",\n        NodeKind.FieldBindNode => \"FieldBind\",\n        NodeKind.ArgumentNode => \"Argument\",\n        NodeKind.FieldUpdateNode => \"FieldUpdate\",\n        NodeKind.ArmNode => \"Arm\",\n        NodeKind.PatternNode => \"Pattern\",\n        NodeKind.ErrorDeclNode => \"ErrorDecl\",\n        NodeKind.ClientLabel(text) => text\n    };\n}",
+      "diagnostics": [
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 1,
+          "message": "match 缺少分支 GroupNode",
+          "missing_variants": [
+            "GroupNode"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 7274,
+            "file": "ast.lite",
+            "start": 4716
+          },
+          "related": [
+            {
+              "end": 4582,
+              "file": "ast.lite",
+              "reason": "missing_variant",
+              "start": 4573
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        },
+        {
+          "code": "E0701",
+          "fixes": [
+            {
+              "applicability": "requires_context",
+              "edits": [],
+              "effects": [
+                "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据"
+              ],
+              "title": "为遗漏分支指定行为"
+            }
+          ],
+          "id": 2,
+          "message": "match 缺少分支 GroupNode",
+          "missing_variants": [
+            "GroupNode"
+          ],
+          "phase": "type",
+          "primary": {
+            "end": 9778,
+            "file": "ast.lite",
+            "start": 7327
+          },
+          "related": [
+            {
+              "end": 4582,
+              "file": "ast.lite",
+              "reason": "missing_variant",
+              "start": 4573
+            }
+          ],
+          "severity": "error",
+          "suggestions": []
+        }
+      ]
+    }
+  ]
+}

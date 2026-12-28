@@ -19,6 +19,133 @@ fn main_with(body: &str) -> String {
 }
 
 #[test]
+fn owner_and_function_arguments_survive_inference_and_optional_chains() {
+    let src = "type Box<T> { T Item; T Read() { return this.Item; } }
+        T Pick<T>(T? x, List<T> xs, T y) { return x ?? xs.TryGet(0) ?? y; }
+        T Test<T>(Box<T> x) { return Pick(None, [], x.Read()); }
+        int Main() {
+            let x = Box<int>(b'A');
+            return Some(x)?.Read() ?? Test(x);
+        }";
+    let facts = crate::check(src, true).unwrap().facts;
+    let site = |s: &str| {
+        let start = src.find(s).unwrap();
+        Span::new(start, start + s.len())
+    };
+    let t = Ty::Param("T".into());
+    assert_eq!(facts.type_args[&site("x.Read()")], std::slice::from_ref(&t));
+    assert_eq!(
+        facts.type_args[&site("Pick(None, [], x.Read())")],
+        std::slice::from_ref(&t)
+    );
+    assert_eq!(facts.types[&site("None")], Ty::Option(Box::new(t.clone())));
+    assert_eq!(facts.types[&site("[]")], Ty::List(Box::new(t)));
+    assert_eq!(facts.type_args[&site("Some(x)?.Read()")], [Ty::Int]);
+    assert_eq!(facts.type_args[&site("Test(x)")], [Ty::Int]);
+    assert_eq!(facts.types[&site("b'A'")], Ty::Byte);
+    assert_eq!(facts.calls["Test"].len(), 2);
+    assert_eq!(facts.calls["Main"].len(), 2);
+}
+
+#[test]
+fn generic_failures_substitute_before_mapping_payloads() {
+    let src = "enum Fault<T> { Bad(T) }
+        enum Outer<U> { Wrapped(Fault<U>) }
+        T Read<T>(T x) throws Fault<T> { throw Fault<T>.Bad(x); }
+        int Run() throws Outer<int> { return Read(2)?(Outer.Wrapped); }
+        int Main() { return match (Run()) { Ok(x) => x, Err(_) => 1 }; }";
+    let facts = crate::check(src, true).unwrap().facts;
+    let start = src.find("Read(2)").unwrap();
+    assert_eq!(
+        facts.throws[&Span::new(start, start + 7)],
+        Ty::applied("Fault", vec![Ty::Int])
+    );
+    let errors = crate::check(&src.replace("Outer<int>", "Outer<bool>"), true).unwrap_err();
+    let d = errors.iter().find(|d| d.code == "E0803").unwrap();
+    assert_eq!(d.expected_type.as_deref(), Some("Fault<bool>"));
+    assert_eq!(d.actual_type.as_deref(), Some("Fault<int>"));
+}
+
+#[test]
+fn ordinary_arguments_infer_without_replaying_moves_or_losing_loans() {
+    let src = "unique type Ticket { int Id; }
+        int Take(move Ticket t) { return t.Id; }
+        T Pick<T>(T? x, T y) { return x ?? y; }
+        T With<T>(Ticket x, T y) { return y; }
+        int Main() { let t = Ticket(1); return Pick(None, Take(move t)); }";
+    let facts = crate::check(src, true).unwrap().facts;
+    assert_eq!(facts.calls["Main"].len(), 2);
+    let errors = crate::check(&src.replace("Pick(None,", "With(t,"), true).unwrap_err();
+    assert!(errors.iter().any(|d| d.code == "E0204"), "{errors:?}");
+}
+
+#[test]
+fn conditional_access_checks_both_branches_but_tracks_only_possible_moves() {
+    let src = "unique type Ticket { int Id; }
+        type Item { int Read(int n) { return n; } }
+        int Take(move Ticket t) { return t.Id; }
+        int Test(Item? x) {
+            let t = Ticket(1);
+            let n = Option<Item>.None?.Read(Take(move t)) ?? 0;
+            let m = Some(n) ?? Take(move t);
+            return m + t.Id;
+        }
+        int Main() { return Test(None); }";
+    run(src).unwrap();
+    reject(&src.replace("Option<Item>.None", "x"), "E0205");
+    reject(&src.replace("Some(n)", "Option<int>.None"), "E0205");
+    reject(&src.replace("Take(move t))", "true)"), "E0104");
+}
+
+#[test]
+fn ordinary_layout_cycles_through_wrappers_are_rejected() {
+    for ty in ["List<Node>", "Node?", "List<Option<Node>>", "Wrapper<Node>"] {
+        let src = format!(
+            "type Wrapper<T> {{ T Item; }} type Node {{ {ty} Value; }} int Main() {{return 0;}}"
+        );
+        let errors = crate::check(&src, true).unwrap_err();
+        assert!(errors.iter().any(|d| d.code == "E1003"), "{errors:?}");
+    }
+}
+
+#[test]
+fn materialization_has_a_budget_even_outside_the_native_roots() {
+    let mut src = String::from(
+        "type Pair<T,U> { T X; U Y; }
+        Pair<T,T> Twice<T>(T x) { return Pair<T,T>(x,x); }
+        int Main() { return 0; } void Unused() { let a0 = 1;",
+    );
+    for i in 1..=14 {
+        src.push_str(&format!("let a{i} = Twice(a{});", i - 1));
+    }
+    src.push('}');
+    let errors = crate::check(&src, true).unwrap_err();
+    let d = errors.iter().find(|d| d.code == "E1003").unwrap();
+    assert_eq!(&src[d.primary.start..d.primary.end], "Twice(a13)");
+}
+
+#[test]
+fn invalid_operands_never_produce_an_automatic_legacy_access_edit() {
+    let src = "enum E { Bad } type Item { int Size; }
+        Item Read(int n, int m) throws E { return Item(n+m); }
+        int Run() throws E { return Read(1, 2)?.Size; }
+        int Main() { return 0; }";
+    for damaged in [
+        "Read(1, )?.Size",
+        "Read(true, 2)?.Size",
+        "Read(1, 2)?.Missing",
+    ] {
+        let errors = crate::check(&src.replace("Read(1, 2)?.Size", damaged), true).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .all(|d| d.code != "E1102" || d.fixes.is_empty()),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn declarations_and_returns() {
     for (src, code) in [
         ("void F(){}", "E0102"),
@@ -176,7 +303,9 @@ fn writable_paths_and_ordinary_copies() {
     for stmt in ["p.Hit(1);", "t.a.Hit(1);", "t.a.hp=1;", "p=Player(2);"] {
         reject(&prog(stmt), "E0202");
     }
-    reject(&prog("Hit(mut t.b);"), "E0206");
+    run(&prog("Hit(mut t.b);")).unwrap();
+    let d = reject(&prog("Hit(mut t.a);"), "E0202");
+    assert_eq!(d.related[0].1, "readonly_field");
     reject(&prog("Hit(p);"), "E0206");
     let d = reject(
         &(PLAYER.replace("mut void Hit", "void Hit") + " int Main(){return 0;}"),
@@ -392,6 +521,10 @@ fn enum_patterns_and_multiple_omissions_use_declaration_order() {
         }
     }
     reject("enum K{A,B} int Main(){K.A=K.B;return 0;}", "E0202");
+    reject(
+        "enum K{A,B} void Change(mut K k){} int Main(){Change(mut K.A);return 0;}",
+        "E0206",
+    );
     reject(
         "enum K{A} int Main(){let k=K.A;let v=k.A;return 0;}",
         "E0108",

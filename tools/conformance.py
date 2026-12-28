@@ -1,4 +1,4 @@
-"""Black-box A08/A09/A11 checks. Run with Python 3.11 in isolated mode.
+"""Black-box lexer v1 and I/O checks. Run with Python 3.11 in isolated mode.
 
 The checked-in corpus and constructors below are the independent oracle.
 Repository sources are opaque inputs for differential testing only. The report
@@ -10,6 +10,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hashlib
 from itertools import zip_longest
 import json
 import os
@@ -29,6 +30,21 @@ SOURCES = (
     "selfhost/lexer.lite", "selfhost/scanner.lite", "std/ascii.lite", "std/io.lite",
     "examples/add.lite", "examples/builder.lite", "examples/cycle.lite", "examples/player.lite",
 )
+BASELINE = "df1bae684f69f6f1e4112cbc6b2695ff5c7d5ce6"
+SOURCE_DIGEST = "4aeb8f07fcf06c249b9341d19a8af6a0e2285a47cbdf87ff069a19895a3a0f9d"
+
+
+def baseline_sources(folder):
+    """Keep all eight v0.2.0 source inputs, including modules migrated in place."""
+    if folder is not None:
+        sources = {name: (folder / name).read_bytes() for name in SOURCES}
+    else:
+        sources = {name: subprocess.check_output(
+            ["git", "cat-file", "blob", f"{BASELINE}:{name}"], cwd=ROOT, timeout=15
+        ) for name in SOURCES}
+    if hashlib.sha256(b"\0".join(sources.values())).hexdigest() != SOURCE_DIGEST:
+        raise ValueError("expected original df1bae6 source bytes for --baseline-root")
+    return sources
 
 
 def event(kind, start, end, value=None):
@@ -70,6 +86,8 @@ def independent_cases():
 
     operators = "== != <= >= += -= && || => ? ( ) { } ; , . + - * / % = ! < >".split()
     yield "operators", *sequence(("Symbol", op) for op in operators)
+    names = "unique foreach in break continue constructor Option List ListBuilder ListView Some None"
+    yield "v03-words", *sequence((("Word", word) for word in names.split()), " ")
     yield "all-bytes", *sequence(("ByteLiteral", f"b'\\x{n:02X}'", n) for n in range(256))
     escapes = [(r"\0", 0), (r"\n", 10), (r"\r", 13), (r"\t", 9), (r"\\", 92), (r"\'", 39)]
     yield "simple-escapes", *sequence(
@@ -372,6 +390,12 @@ def check_lexers(results, args):
         compare(results, args, name, data, expected)
         if name in ("empty", "baseline-bom-crlf", "raw-controls", "utf8-before-lexical"):
             compare(results, args, name + "-file", data, expected, files=True)
+    baseline = {}
+    if args.stress:
+        try:
+            baseline = baseline_sources(args.baseline_root)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            results.append(dict(name="df1bae6", failures=[f"{exc} (check --baseline-root)"]))
     for name in SOURCES:
         try:
             data = (ROOT / name).read_bytes()
@@ -379,6 +403,8 @@ def check_lexers(results, args):
             results.append(dict(name=name, failures=[str(exc)]))
             continue
         compare(results, args, name, data, None)
+        if name in baseline and baseline[name] != data:
+            compare(results, args, "v0.2.0/" + name, baseline[name], None)
     data = BOM + b" " * (LIMIT - 4) + b"x"
     expected = [event("Word", LIMIT - 1, LIMIT), event("Eof", LIMIT, LIMIT)]
     compare(results, args, "at-limit", data, expected, files=True)
@@ -424,6 +450,66 @@ def io_case(results, name, exe, data, expected, *, out=b"", err=b"", files=False
         case["failures"].append(f"stderr mismatch, expected {err!r}, got {actual_err[:100]!r}")
 
 
+def check_cursor(results, lite, folder):
+    (folder / "scanner.lite").write_bytes((ROOT / "selfhost/scanner.lite").read_bytes())
+    source = r'''import scanner;
+
+int Trial() throws scanner.Diagnostic {
+    let source = "//中\n?.x";
+    var cursor = scanner.CreateCursor();
+    var trial = cursor;
+    match (scanner.Next(source, mut trial)?) {
+        scanner.LexStep.Found(token) => {
+            if (token.Location.Start != 6 || token.Location.End != 8) { return 1; }
+        }
+        scanner.LexStep.End(_) => { return 2; }
+    }
+    if (scanner.Offset(cursor) != 0 || scanner.Offset(trial) != 8) { return 3; }
+    cursor = trial;
+    match (scanner.Next(source, mut cursor)?) {
+        scanner.LexStep.Found(token) => {
+            if (token.Location.Start != 8 || token.Location.End != 9) { return 4; }
+        }
+        scanner.LexStep.End(_) => { return 5; }
+    }
+    if (scanner.Offset(cursor) != 9 || scanner.Offset(trial) != 8) { return 6; }
+    return 0;
+}
+
+int Main() {
+    return match (Trial()) { Ok(n) => n, Err(_) => 7 };
+}
+'''
+    exe = build_probe(results, lite, folder, "lookahead", source.encode())
+    if exe:
+        io_case(results, "cursor-copy", exe, b"", 0)
+
+    path = folder / "private.lite"
+    for name, statement, member in (
+        ("constructor", "let forged = scanner.Cursor(0);", "Cursor"),
+        ("read", "let pos = cursor.Position;", "Position"),
+        ("write", "cursor.Position = 1;", "Position"),
+    ):
+        source = ("import scanner;\nint Main() {\n    var cursor = scanner.CreateCursor();\n"
+                  f"    {statement}\n    return 0;\n}}\n")
+        path.write_bytes(source.encode())
+        case = new_case(results, "cursor-private-" + name, b"")
+        case["source"] = source
+        code, out, _ = execute(case, "lite", [lite, "check", path, "--no-gc", "--json"], b"")
+        try:
+            errors = json.loads(out)["diagnostics"]
+            pos = source.encode().rindex(member.encode())
+            if code == 1 and any(
+                e["code"] in ("E0604", "E1201") and e["severity"] == "error"
+                and Path(e["primary"]["file"]).name == path.name
+                and e["primary"]["start"] <= pos < e["primary"]["end"] for e in errors
+            ):
+                continue
+        except (ValueError, TypeError, KeyError):
+            pass
+        case["failures"].append(f"expected exit 1 and E0604/E1201 at {member}")
+
+
 def check_io(results, args, folder):
     echo = build_probe(results, args.lite, folder, "echo", (CORPUS / "echo.lite").read_bytes())
     message = "完成\n".encode()
@@ -465,10 +551,13 @@ def check_io(results, args, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stress", action="store_true", help="include deterministic mixed inputs")
+    parser.add_argument("--stress", action="store_true", help="include mixed inputs and df1bae6 sources")
+    parser.add_argument("--baseline-root", type=Path,
+                        help="df1bae6 source directory for --stress without local Git history")
     for option in ("--lite", "--reference", "--lexer", "--out"):
         parser.add_argument(option, required=True, type=lambda value: Path(value).resolve())
     args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     results = []
     try:
         for path in (args.lite, args.reference, args.lexer):
@@ -477,15 +566,15 @@ def main():
         if args.reference.samefile(args.lexer):
             raise ValueError("--reference and --lexer must be separate executables")
         check_lexers(results, args)
-        with tempfile.TemporaryDirectory(prefix="lite-conformance-") as temp:
+        with tempfile.TemporaryDirectory(dir=args.out.parent, prefix="lite-conformance-") as temp:
             check_io(results, args, Path(temp))
+            check_cursor(results, args.lite, Path(temp))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         results.append(dict(name="harness", failures=[str(exc)]))
 
     failures = [case for case in results if case["failures"]]
     report = dict(ok=not failures, total=len(results), failed=len(failures),
                   first_failure=failures[0]["name"] if failures else None, cases=results)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
     for case in failures:
         print(case["name"], *case["failures"], sep=": ", file=sys.stderr)

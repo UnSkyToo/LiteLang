@@ -1,0 +1,18 @@
+void Visit(mut module.State p) {
+    match (Advance(mut p)) {
+        Ok(n) => { print($"ok {n}"); }
+        Err(f) => {
+            match (f) { module.Failure.Invalid(i) => { print($"bad {i}"); } }
+        }
+    }
+    print($"{p.Reader.Position} {p.Calls}");
+}
+
+int Main() {
+    var p = module.State(module.Cursor(0), 0, [42, -1, 7]);
+    Visit(mut p);
+    Visit(mut p);
+    Visit(mut p);
+    Visit(mut p);
+    return 0;
+}

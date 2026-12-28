@@ -3,7 +3,9 @@ use super::*;
 type Names<'a> = HashMap<&'a str, Span>;
 
 fn declare<'a>(names: &mut Names<'a>, name: &'a Name, errors: &mut Vec<Diagnostic>) {
-    if reserved(name.text.rsplit('$').next().unwrap()) {
+    if reserved(name.text.rsplit('$').next().unwrap())
+        && !matches!(name.text.as_str(), "Some" | "None")
+    {
         errors.push(Diagnostic::new(
             "E0101",
             name.span,
@@ -52,11 +54,13 @@ impl<'a> Symbols<'a> {
                 Span::default(),
                 "缺少入口 int Main()",
             )),
-            Some(f) if f.ret.ty != Ty::Int || !f.params.is_empty() => errors.push(Diagnostic::new(
-                "E0102",
-                f.name.span,
-                "入口签名必须为 int Main()",
-            )),
+            Some(f) if f.ret.ty != Ty::Int || !f.params.is_empty() || !f.type_params.is_empty() => {
+                errors.push(Diagnostic::new(
+                    "E0102",
+                    f.name.span,
+                    "入口签名必须为 int Main()",
+                ))
+            }
             Some(f) if let Some(err) = &f.throws => errors.push(
                 Diagnostic::new(
                     "E0802",
@@ -79,7 +83,7 @@ impl<'a> Symbols<'a> {
             for variant in &en.variants {
                 declare(&mut members, &variant.name, &mut errors);
                 if let Some(payload) = &variant.payload {
-                    symbols.ordinary(payload, &mut errors);
+                    symbols.storage(payload, false, &mut errors);
                 }
             }
         }
@@ -96,33 +100,40 @@ impl<'a> Symbols<'a> {
                     ));
                 }
                 match &field.ty.ty {
-                    Ty::Shared(name, _) => {
+                    Ty::Shared(target, _) => {
+                        for arg in &target.args {
+                            symbols.constraint(arg, field.ty.span, &mut errors);
+                        }
                         if !ty.mutable
-                            || !symbols
-                                .types
-                                .get(name.as_str())
-                                .is_some_and(|target| target.mutable)
+                            || ty.unique
+                            || !symbols.types.get(target.name.as_str()).is_some_and(|decl| {
+                                decl.mutable
+                                    && !decl.unique
+                                    && decl.type_params.len() == target.args.len()
+                            })
                         {
                             errors.push(Diagnostic::new(
                                 "E0402",
                                 field.ty.span,
                                 format!(
-                                    "{path} → {} 要求所在类型和目标类型均为 mutable type",
+                                    "{path} → {} 要求有效的非独占 mutable type 及匹配的类型实参",
                                     field.ty.ty
                                 ),
                             ));
                         }
                     }
-                    Ty::Builder => errors.push(Diagnostic::new(
-                        "E0203",
-                        field.ty.span,
-                        format!("{path} → StringBuilder 不能放入字段"),
-                    )),
-                    _ => symbols.ordinary(&field.ty, &mut errors),
+                    _ => symbols.storage(&field.ty, ty.unique, &mut errors),
                 }
             }
             for method in &ty.methods {
                 declare(&mut members, &method.name, &mut errors);
+                if let Some(param) = method.type_params.first() {
+                    errors.push(Diagnostic::new(
+                        "E1001",
+                        param.span,
+                        "方法只能使用所属类型的类型参数",
+                    ));
+                }
                 symbols.signature(method, ty.mutable, &mut errors);
             }
         }
@@ -138,33 +149,83 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    fn ordinary(&self, r: &TypeRef, errors: &mut Vec<Diagnostic>) {
-        let (code, message) = match &r.ty {
-            Ty::Int | Ty::Bool | Ty::String | Ty::Byte | Ty::Char => return,
-            Ty::View => (
-                "E0902",
-                "StringView 只能用于局部 let 和只读形参，独立保存请用 ToOwned() 复制文本".into(),
-            ),
-            Ty::Named(name) if self.enums.contains_key(name.as_str()) => return,
-            Ty::Named(name) => match self.types.get(name.as_str()) {
-                None => ("E0103", format!("未知类型 {}", r.ty)),
-                Some(t) if shared_only(t) => (
-                    "E0402",
-                    format!("{} 含共享字段，仅允许用 shared 构造，不能按值使用", r.ty),
-                ),
-                _ => return,
-            },
-            Ty::Shared(..) => (
-                "E0402",
-                "共享句柄只能用于局部变量和共享对象的直接字段".into(),
-            ),
-            Ty::Builder => (
+    fn storage(&self, r: &TypeRef, unique_owner: bool, errors: &mut Vec<Diagnostic>) {
+        if !unique_owner && self.unique(&r.ty) {
+            errors.push(Diagnostic::new(
                 "E0203",
-                "StringBuilder 只能用于局部变量、move 或 mut 参数".into(),
-            ),
-            _ => ("E0103", format!("此处不允许使用类型 {}", r.ty)),
-        };
-        errors.push(Diagnostic::new(code, r.span, message));
+                r.span,
+                format!("独占值 {} 只能放入 unique 类型的字段", r.ty),
+            ));
+        }
+        if matches!(r.ty, Ty::View | Ty::ListView(_)) {
+            errors.push(Diagnostic::new(
+                "E0902",
+                r.span,
+                format!(
+                    "{} 只能用于局部 let 和只读形参，独立保存请用 ToOwned() 复制",
+                    r.ty
+                ),
+            ));
+        }
+        self.value_type(r, errors);
+    }
+
+    // Validate the outer shape independently from its arguments. Mutable and
+    // unique values are legal parameters but never ordinary type arguments.
+    fn value_type(&self, r: &TypeRef, errors: &mut Vec<Diagnostic>) {
+        match &r.ty {
+            Ty::Option(t) | Ty::List(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
+                self.constraint(t, r.span, errors);
+            }
+            Ty::Named(n) | Ty::Generic(n, _) => {
+                let (_, args) = generic::parts(&r.ty).unwrap();
+                let Some(count) = self.arity(n) else {
+                    errors.push(Diagnostic::new(
+                        "E0103",
+                        r.span,
+                        format!("未知类型 {}", r.ty),
+                    ));
+                    return;
+                };
+                if count != args.len()
+                    || matches!(
+                        n.as_str(),
+                        "Option" | "List" | "ListBuilder" | "ListView" | "Shared"
+                    )
+                {
+                    errors.push(Diagnostic::new(
+                        "E1001",
+                        r.span,
+                        format!(
+                            "{} 需要 {count} 个合法类型实参，实际为 {} 个",
+                            display_name(n),
+                            args.len()
+                        ),
+                    ));
+                }
+                for arg in args {
+                    self.constraint(arg, r.span, errors);
+                }
+                if self.types.get(n.as_str()).is_some_and(|t| shared_only(t)) {
+                    errors.push(Diagnostic::new(
+                        "E0402",
+                        r.span,
+                        format!("{} 含共享字段，仅允许用 shared 构造，不能按值使用", r.ty),
+                    ));
+                }
+            }
+            Ty::Shared(..) => errors.push(Diagnostic::new(
+                "E0402",
+                r.span,
+                "共享句柄只能用于局部变量和共享对象的直接字段",
+            )),
+            Ty::Void | Ty::Null => errors.push(Diagnostic::new(
+                "E0103",
+                r.span,
+                format!("此处不允许使用类型 {}", r.ty),
+            )),
+            _ => {}
+        }
     }
 
     fn signature(&self, f: &Function, mutable_receiver: bool, errors: &mut Vec<Diagnostic>) {
@@ -176,9 +237,8 @@ impl<'a> Symbols<'a> {
             ));
         }
         if let Some(error) = &f.throws {
-            let valid = matches!(&error.ty,Ty::Named(n) if self.enums.contains_key(n.as_str()) ||
-                self.types.get(n.as_str()).is_some_and(|t| !t.mutable));
-            if !valid {
+            let valid = generic::parts(&error.ty).is_some() && self.storable(&error.ty);
+            if !valid && error.ty != Ty::Error {
                 let mut d = Diagnostic::new(
                     "E0802",
                     error.span,
@@ -186,7 +246,7 @@ impl<'a> Symbols<'a> {
                 )
                 .related(f.name.span, "function_declaration");
                 d.actual_type = Some(error.ty.to_string());
-                if let Ty::Named(n) = &error.ty
+                if let Ty::Named(n) | Ty::Generic(n, _) = &error.ty
                     && let Some(t) = self.types.get(n.as_str())
                 {
                     d = d.related(t.name.span, "type_declaration");
@@ -195,28 +255,65 @@ impl<'a> Symbols<'a> {
             }
         }
         // Check a view return alongside its body to point to the actual borrow.
-        if !matches!(f.ret.ty, Ty::Void | Ty::View) {
-            self.ordinary(&f.ret, errors);
+        if f.ret.ty == Ty::Builder {
+            errors.push(Diagnostic::new(
+                "E0203",
+                f.ret.span,
+                "StringBuilder 不能直接返回，请转为 string 或交给 unique 类型持有",
+            ));
+        } else if f.ret.ty != Ty::Void {
+            self.value_type(&f.ret, errors);
         }
         let mut names = Names::new();
         for p in &f.params {
             declare(&mut names, &p.name, errors);
-            match (&p.ty.ty, p.mode) {
-                (Ty::View, Mode::Read) | (Ty::Builder, Mode::Move | Mode::Mut) => {}
-                (Ty::View, _) => self.ordinary(&p.ty, errors),
-                (_, Mode::Move) => errors.push(Diagnostic::new(
+            if matches!(p.name.text.as_str(), "Some" | "None") {
+                errors.push(Diagnostic::new(
+                    "E0101",
+                    p.name.span,
+                    "形参名与可选值构造冲突，请重命名",
+                ));
+            }
+            self.value_type(&p.ty, errors);
+            if matches!(p.ty.ty, Ty::View | Ty::ListView(_)) && p.mode != Mode::Read {
+                errors.push(Diagnostic::new("E0902", p.ty.span, "视图只能作为只读参数"));
+            } else if p.mode == Mode::Move && !self.unique(&p.ty.ty) && p.ty.ty != Ty::Error {
+                errors.push(Diagnostic::new("E0203", p.ty.span, "move 参数要求独占类型"));
+            } else if p.ty.ty == Ty::Builder && p.mode == Mode::Read {
+                errors.push(Diagnostic::new(
                     "E0203",
                     p.ty.span,
-                    "move 参数只支持 StringBuilder",
-                )),
-                _ => self.ordinary(&p.ty, errors),
+                    "StringBuilder 只能作为 move 或 mut 参数",
+                ));
             }
         }
     }
 
-    // Traverse only inline fields. A Shared edge breaks the layout dependency.
+    // A Shared edge breaks the layout dependency.
     // Postorder lets a parent report a full path through an invalid child.
     fn layouts(&self, program: &'a Program, errors: &mut Vec<Diagnostic>) {
+        // A nominal type in a nested argument is also a dependency. This
+        // deliberately rejects cycles through a list or a phantom parameter.
+        fn dependencies<'a>(
+            (name, field): (&'a Name, &'a TypeRef),
+        ) -> Vec<(&'a Name, &'a TypeRef, &'a str)> {
+            let mut pending = vec![&field.ty];
+            let mut result = vec![];
+            while let Some(t) = pending.pop() {
+                match t {
+                    Ty::Named(n) => result.push((name, field, n.as_str())),
+                    Ty::Generic(n, args) => {
+                        result.push((name, field, n.as_str()));
+                        pending.extend(args.iter().rev());
+                    }
+                    Ty::List(t) | Ty::Option(t) | Ty::ListBuilder(t) | Ty::ListView(t) => {
+                        pending.push(t)
+                    }
+                    _ => {}
+                }
+            }
+            result
+        }
         let mut edges = HashMap::new();
         let mut roots = Vec::new();
         for t in &program.types {
@@ -229,6 +326,7 @@ impl<'a> Symbols<'a> {
                     t.fields
                         .iter()
                         .map(|f| (&f.name, &f.ty))
+                        .flat_map(dependencies)
                         .collect::<Vec<_>>(),
                 ),
             );
@@ -243,6 +341,7 @@ impl<'a> Symbols<'a> {
                     en.variants
                         .iter()
                         .filter_map(|v| Some((&v.name, v.payload.as_ref()?)))
+                        .flat_map(dependencies)
                         .collect(),
                 ),
             );
@@ -257,12 +356,9 @@ impl<'a> Symbols<'a> {
             visiting.insert(root, 0);
             while let Some((name, next)) = stack.last_mut() {
                 let (mutable, fields) = &edges[name];
-                if let Some((_, field)) = fields.get(*next) {
+                if let Some(&(_, field, child)) = fields.get(*next) {
                     *next += 1;
-                    let Ty::Named(child) = &field.ty else {
-                        continue;
-                    };
-                    if let Some(&start) = visiting.get(child.as_str()) {
+                    if let Some(&start) = visiting.get(child) {
                         let mut path = stack[start..]
                             .iter()
                             .map(|(t, i)| {
@@ -272,20 +368,22 @@ impl<'a> Symbols<'a> {
                         path.push(display_name(child));
                         errors.push(
                             Diagnostic::new(
-                                "E0105",
+                                if stack[start..]
+                                    .iter()
+                                    .any(|(t, i)| !matches!(edges[t].1[i - 1].1.ty, Ty::Named(_)))
+                                {
+                                    "E1003"
+                                } else {
+                                    "E0105"
+                                },
                                 field.span,
                                 format!("按值递归包含类型：{}", path.join(" → ")),
                             )
-                            .related(
-                                edges[child.as_str()].1[stack[start].1 - 1].0.span,
-                                "cycle_start",
-                            ),
+                            .related(edges[child].1[stack[start].1 - 1].0.span, "cycle_start"),
                         );
-                    } else if edges.contains_key(child.as_str())
-                        && !done.contains_key(child.as_str())
-                    {
+                    } else if edges.contains_key(child) && !done.contains_key(child) {
                         visiting.insert(child, stack.len());
-                        stack.push((child.as_str(), 0));
+                        stack.push((child, 0));
                     }
                     continue;
                 }
@@ -294,15 +392,10 @@ impl<'a> Symbols<'a> {
                 visiting.remove(name);
                 let mut invalid = mutable.then(|| display_name(name));
                 if !mutable {
-                    for (member, field) in fields {
-                        let suffix = match &field.ty {
-                            Ty::Named(child) => done.get(child.as_str()).cloned().flatten(),
-                            Ty::Shared(..) | Ty::Builder | Ty::View => Some(field.ty.to_string()),
-                            _ => None,
-                        };
-                        if let Some(suffix) = suffix {
+                    for &(member, field, child) in fields {
+                        if let Some(Some(suffix)) = done.get(child) {
                             let path = format!("{}.{} → {suffix}", display_name(name), member.text);
-                            if matches!(field.ty, Ty::Named(_)) {
+                            if matches!(field.ty, Ty::Named(_) | Ty::Generic(..)) {
                                 errors.push(Diagnostic::new(
                                     "E0106",
                                     field.span,

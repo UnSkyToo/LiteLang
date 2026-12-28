@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct YieldTarget {
     done: BlockId,
+    expected: Option<Ty>,
     locals: usize,
     values: Vec<(BlockId, Span, Value)>,
 }
@@ -14,59 +15,14 @@ struct Case {
 }
 
 impl<'a> Checker<'a, '_> {
-    pub(super) fn enum_base(&self, base: &Expr) -> Option<&'a EnumDecl> {
-        let ExprKind::Name(n) = &base.kind else {
-            return None;
-        };
-        if self.index(n).is_some() {
-            return None;
-        }
-        self.symbols.enums.get(n.text.as_str()).copied()
-    }
-
-    pub(super) fn variant(
-        &mut self,
-        en: &EnumDecl,
-        member: &Name,
-        args: Option<&[Arg]>,
-        span: Span,
-    ) -> Value {
-        let ty = Ty::Named(en.name.text.clone());
-        let Some(v) = en.variants.iter().find(|v| v.name.text == member.text) else {
-            self.errors.push(
-                Diagnostic::new(
-                    "E0108",
-                    member.span,
-                    format!("{ty} 没有分支 {}", member.text),
-                )
-                .related(en.name.span, "enum_declaration"),
-            );
-            return Value::new(Ty::Error);
-        };
-        match (&v.payload, args) {
-            (Some(r), Some(args)) => self.arguments(span, args, [(Mode::Read, &r.ty)]),
-            (None, None) => {}
-            _ => {
-                let msg = if v.payload.is_some() {
-                    "此分支需要一个载荷"
-                } else {
-                    "无载荷分支不使用括号"
-                };
-                self.errors.push(
-                    Diagnostic::new("E0109", span, msg).related(v.name.span, "variant_declaration"),
-                );
-            }
-        }
-        Value::new(ty)
-    }
-
-    pub(super) fn block_expr(&mut self, span: Span, block: &Block) -> Value {
+    pub(super) fn block_expr(&mut self, span: Span, block: &Block, expected: Option<&Ty>) -> Value {
         let entry = self.flow.block();
         let done = self.flow.block();
         self.flow.jump(entry);
         self.flow.enter(entry);
         self.yields.push(YieldTarget {
             done,
+            expected: expected.cloned(),
             locals: self.locals.len(),
             values: vec![],
         });
@@ -112,7 +68,8 @@ impl<'a> Checker<'a, '_> {
     }
 
     pub(super) fn yield_value(&mut self, span: Span, expr: &Expr) {
-        let mut value = self.result_operand(expr);
+        let expected = self.yields.last().and_then(|y| y.expected.clone());
+        let mut value = self.result_operand(expr, expected.as_ref());
         let Some(target) = self.yields.last() else {
             self.error("E0704", span, "yield 只能退出最近的块表达式");
             return;
@@ -127,9 +84,9 @@ impl<'a> Checker<'a, '_> {
         self.flow.returned();
     }
 
-    fn result_operand(&mut self, expr: &Expr) -> Value {
-        let v = self.expr(expr);
-        if v.ty == Ty::Builder {
+    fn result_operand(&mut self, expr: &Expr, expected: Option<&Ty>) -> Value {
+        let v = self.expr_expected(expr, expected);
+        if self.symbols.unique(&v.ty) {
             self.check_builder_source(expr);
         }
         v
@@ -142,9 +99,15 @@ impl<'a> Checker<'a, '_> {
         });
     }
 
-    pub(super) fn match_expr(&mut self, span: Span, subject: &Expr, arms: &[Arm<Expr>]) -> Value {
+    pub(super) fn match_expr(
+        &mut self,
+        span: Span,
+        subject: &Expr,
+        arms: &[Arm<Expr>],
+        expected: Option<&Ty>,
+    ) -> Value {
         let values = self.match_arms(span, subject, arms, |c, e| {
-            Some((e.span, c.result_operand(e)))
+            Some((e.span, c.result_operand(e, expected)))
         });
         self.join_values(values)
     }
@@ -160,29 +123,32 @@ impl<'a> Checker<'a, '_> {
         if value.ty == Ty::Error {
             return vec![];
         }
-        let en = match &value.ty {
-            Ty::Named(name) => self.symbols.enums.get(name.as_str()).copied(),
-            _ => None,
+        let (owner, mut args): (&str, &[Ty]) = match &value.ty {
+            Ty::Option(t) => ("Option", std::slice::from_ref(t.as_ref())),
+            ty => generic::parts(ty).unwrap_or(("", &[])),
         };
-        // If the user matched the success enum directly, point at the missing
-        // handling once and recover with that enum for checking the arm bodies.
+        let en = self.symbols.enums.get(owner).copied();
+        // Matching the success type directly does not handle an error exit.
         let success_patterns = error.is_some()
-            && en.is_some_and(|e| {
-                arms.iter().any(|a| {
-                    a.pattern
-                        .text
-                        .rsplit_once('.')
-                        .is_some_and(|(n, _)| n == e.name.text)
-                })
+            && (en.is_some() || owner == "Option")
+            && arms.iter().any(|a| {
+                a.pattern
+                    .text
+                    .rsplit_once('.')
+                    .is_some_and(|(n, _)| n == owner)
             });
+        if success_patterns {
+            self.check_unhandled(subject.span);
+        }
         let cases = if let Some(error) = error
             && !success_patterns
         {
+            args = &[];
             let declaration = self.call_sites[&subject.span];
             vec![
                 Case {
                     path: "Ok".into(),
-                    payload: (value.ty != Ty::Void).then_some(value.ty),
+                    payload: (value.ty != Ty::Void).then(|| value.ty.clone()),
                     declaration,
                 },
                 Case {
@@ -191,15 +157,29 @@ impl<'a> Checker<'a, '_> {
                     declaration,
                 },
             ]
+        } else if let Ty::Option(t) = &value.ty {
+            // The implicit standard enum has no file in the caller's project.
+            vec![
+                Case {
+                    path: "Option.Some".into(),
+                    payload: Some((**t).clone()),
+                    declaration: subject.span,
+                },
+                Case {
+                    path: "Option.None".into(),
+                    payload: None,
+                    declaration: subject.span,
+                },
+            ]
         } else if let Some(en) = en {
-            if success_patterns {
-                self.check_unhandled(subject.span);
-            }
             en.variants
                 .iter()
                 .map(|v| Case {
                     path: format!("{}.{}", en.name.text, v.name.text),
-                    payload: v.payload.as_ref().map(|r| r.ty.clone()),
+                    payload: v
+                        .payload
+                        .as_ref()
+                        .map(|r| r.ty.substitute(&en.type_params, args)),
                     declaration: v.name.span,
                 })
                 .collect()
@@ -232,6 +212,14 @@ impl<'a> Checker<'a, '_> {
                 );
                 continue;
             };
+            if let Some(types) = self.type_arguments(pattern.span, args.len(), &arm.type_args)
+                && types != args
+            {
+                self.errors.push(
+                    mismatch("E0702", pattern.span, &value.ty, &Ty::applied(owner, types))
+                        .related(subject.span, "match_subject"),
+                );
+            }
             if let Some(first) = seen.insert(&case.path, pattern.span) {
                 self.errors.push(
                     Diagnostic::new(
@@ -255,7 +243,16 @@ impl<'a> Checker<'a, '_> {
             }
             self.flow.enter(dispatch);
             let branch = self.flow.block();
-            self.flow.jump(branch);
+            // A known tag prunes the ownership edge, never the coverage
+            // requirement or type checking of the other arm.
+            let possible = match value.constant {
+                Some(Constant::Present(true)) => case.path != "Option.None",
+                Some(Constant::Present(false)) => case.path != "Option.Some",
+                _ => true,
+            };
+            if possible {
+                self.flow.jump(branch);
+            }
             self.flow.enter(branch);
             let previous = self.scope;
             self.scope = self.locals.len();

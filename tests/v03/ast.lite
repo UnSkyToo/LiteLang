@@ -1,0 +1,30 @@
+pub type ExprId {
+    int Index;
+}
+
+pub unique mutable type Builder {
+    mut ListBuilder<int> Values;
+
+    pub mut ExprId Add(int value) {
+        let id = ExprId(this.Values.Count);
+        this.Values.Add(value);
+        return id;
+    }
+}
+
+pub type Tree {
+    List<int> Values;
+
+    pub int Get(ExprId id) {
+        return this.Values[id.Index];
+    }
+}
+
+pub Builder Start() {
+    return Builder(ListBuilder<int>());
+}
+
+pub Tree Finish(move Builder builder) {
+    let Builder { Values: data } = move builder;
+    return Tree(List<int>.From(move data));
+}

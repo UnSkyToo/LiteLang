@@ -2,7 +2,8 @@ use super::*;
 
 impl<'m, 'a> Emitter<'m, 'a> {
     // Internal ABI: aggregate results use a caller-owned destination. Read
-    // and mut arguments borrow addresses, move passes the builder itself.
+    // and mut arguments borrow addresses. A move parameter owns its staged
+    // argument slot for the duration of the call, including on failure.
     pub(super) fn function(
         module: &'m mut Module<'a>,
         f: &'a Function,
@@ -29,29 +30,30 @@ impl<'m, 'a> Emitter<'m, 'a> {
         };
         if let Some(owner) = owner {
             args.push("ptr %self".to_owned());
-            e.frame.locals.push((
-                "this".into(),
-                Slot {
+            e.frame.locals.push(Local {
+                name: "this".into(),
+                element: false,
+                slot: Slot {
                     ty: Ty::Named(owner.into()),
                     addr: "%self".into(),
                 },
-            ));
+            });
         }
         for (i, p) in f.params.iter().enumerate() {
             let addr = format!("%arg{i}");
             args.push(format!("ptr {addr}"));
-            let slot = if p.mode == Mode::Move {
-                let slot = e.slot(Ty::Builder);
-                e.store(&slot, &addr);
-                e.own(&slot);
-                slot
-            } else {
-                Slot {
-                    ty: p.ty.ty.clone(),
-                    addr,
-                }
+            let slot = Slot {
+                ty: p.ty.ty.clone(),
+                addr,
             };
-            e.frame.locals.push((p.name.text.clone(), slot));
+            if p.mode == Mode::Move {
+                e.own(&slot);
+            }
+            e.frame.locals.push(Local {
+                name: p.name.text.clone(),
+                slot,
+                element: false,
+            });
         }
         if e.statements(&f.body)? {
             if f.ret.ty == Ty::Void {
@@ -104,18 +106,21 @@ impl<'m, 'a> Emitter<'m, 'a> {
 
     fn bind(&mut self, name: &Name, slot: Slot) {
         self.own(&slot);
-        self.frame.locals.push((name.text.clone(), slot));
+        self.frame.locals.push(Local {
+            name: name.text.clone(),
+            slot,
+            element: false,
+        });
     }
 
-    pub(super) fn block(
-        &mut self,
-        block: &Block,
-        binding: Option<(&Name, Slot)>,
-    ) -> IrResult<bool> {
+    pub(super) fn block(&mut self, block: &Block, binding: Option<Local>) -> IrResult<bool> {
         let locals = self.frame.locals.len();
         let mark = self.frame.cleanups.len();
-        if let Some((name, slot)) = binding {
-            self.bind(name, slot);
+        if let Some(local) = binding {
+            if !local.element {
+                self.own(&local.slot);
+            }
+            self.frame.locals.push(local);
         }
         let falls_through = self.statements(block)?;
         if falls_through {
@@ -129,6 +134,29 @@ impl<'m, 'a> Emitter<'m, 'a> {
     fn statements(&mut self, block: &Block) -> IrResult<bool> {
         for stmt in block {
             match &stmt.kind {
+                StmtKind::Error => return Err("recovered statement reached codegen".into()),
+                StmtKind::Break | StmtKind::Continue => {
+                    let target = self
+                        .frame
+                        .loops
+                        .last()
+                        .cloned()
+                        .ok_or("missing loop target")?;
+                    self.emit_cleanup(target.mark);
+                    let label = if matches!(stmt.kind, StmtKind::Break) {
+                        target.done
+                    } else {
+                        target.next
+                    };
+                    self.line(format!("br label %{label}"));
+                    return Ok(false);
+                }
+                StmtKind::Foreach {
+                    binding,
+                    source,
+                    body,
+                } => self.foreach(binding, source, body)?,
+                StmtKind::Destructure { fields, value, .. } => self.destructure(fields, value)?,
                 StmtKind::Match(subject, arms) => {
                     if !self.match_arms(subject, arms, |e, body| e.block(body, None))? {
                         return Ok(false);
@@ -157,6 +185,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 }
                 StmtKind::Assign { target, op, value } => {
                     let mark = self.frame.cleanups.len();
+                    if let ExprKind::Index(base, index) = &target.kind {
+                        self.list_set(base, index, value, target.span)?;
+                        self.unwind(mark);
+                        continue;
+                    }
                     let dst = self.place(target)?;
                     if *op == AssignOp::Set {
                         self.replace(&dst, value)?;
@@ -194,15 +227,38 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     then_block,
                     else_block,
                 } => {
-                    let slot = self.init(condition)?;
-                    let mut cond = self.load(&slot);
-                    if binding.is_some() {
-                        cond = self.result(format!("icmp ne ptr {cond}, null"));
-                    }
+                    let borrowed = binding.is_some() && self.borrows_element(condition);
+                    let slot = if borrowed {
+                        self.place(condition)?
+                    } else {
+                        self.init(condition)?
+                    };
+                    let cond = if binding.is_none() {
+                        self.load(&slot)
+                    } else if matches!(slot.ty, Ty::Shared(..)) {
+                        let handle = self.load(&slot);
+                        self.result(format!("icmp ne ptr {handle}, null"))
+                    } else {
+                        self.present(&slot)
+                    };
                     let (yes, no, done) = (self.fresh(), self.fresh(), self.fresh());
                     self.line(format!("br i1 {cond}, label %{yes}, label %{no}"));
                     self.label(&yes);
-                    let then_live = self.block(then_block, binding.as_ref().map(|n| (n, slot)))?;
+                    let bound = if let Some(n) = binding {
+                        let payload = if matches!(slot.ty, Ty::Shared(..)) {
+                            slot
+                        } else {
+                            self.some_payload(&slot)?
+                        };
+                        Some(Local {
+                            name: n.text.clone(),
+                            slot: payload,
+                            element: borrowed,
+                        })
+                    } else {
+                        None
+                    };
+                    let then_live = self.block(then_block, bound)?;
                     if then_live {
                         self.line(format!("br label %{done}"));
                     }
@@ -218,6 +274,11 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 }
                 StmtKind::While { condition, body } => {
                     let (head, enter, done) = (self.fresh(), self.fresh(), self.fresh());
+                    self.frame.loops.push(LoopTarget {
+                        next: head.clone(),
+                        done: done.clone(),
+                        mark: self.frame.cleanups.len(),
+                    });
                     self.line(format!("br label %{head}"));
                     self.label(&head);
                     let cond = self.init(condition)?;
@@ -227,10 +288,88 @@ impl<'m, 'a> Emitter<'m, 'a> {
                     if self.block(body, None)? {
                         self.line(format!("br label %{head}"));
                     }
+                    self.frame.loops.pop();
                     self.label(&done);
                 }
             }
         }
         Ok(true)
+    }
+
+    fn destructure(&mut self, fields: &[(Name, Name)], value: &Expr) -> IrResult<()> {
+        // init produces an independent snapshot or consumes an explicit move.
+        // Split its cleanup obligations, never register the aggregate itself.
+        let record = self.init(value)?;
+        let Ty::Named(name) = &record.ty else {
+            return Err("expected record in destructuring".into());
+        };
+        let decl = self.module.types[name.as_str()];
+        let mut ignored = Vec::new();
+        for (i, field) in decl.fields.iter().enumerate() {
+            let (_, binding) = fields
+                .iter()
+                .find(|(n, _)| n.text == field.name.text)
+                .ok_or_else(|| format!("missing field {}", field.name.text))?;
+            let slot = self.field(&record, i);
+            if binding.text == "_" {
+                ignored.push(slot);
+            } else {
+                self.bind(binding, slot);
+            }
+        }
+        for slot in ignored.iter().rev() {
+            self.drop_slot(slot);
+        }
+        Ok(())
+    }
+
+    fn foreach(&mut self, binding: &Name, source: &Expr, body: &Block) -> IrResult<()> {
+        let outer = self.frame.cleanups.len();
+        let receiver = self.place(source)?;
+        let view = self.list_view(&receiver)?;
+        let Ty::ListView(element) = &view.ty else {
+            return Err("expected collection view".into());
+        };
+        let stride = self.module.stride(element);
+        let pair = self.load(&view);
+        let data = self.result(format!("extractvalue %View {pair}, 0"));
+        let count = self.result(format!("extractvalue %View {pair}, 1"));
+        let cursor = self.alloca("i64");
+        self.line(format!("store i64 0, ptr {cursor}"));
+        let (head, enter, done) = (self.fresh(), self.fresh(), self.fresh());
+        self.line(format!("br label %{head}"));
+        self.label(&head);
+        let i = self.result(format!("load i64, ptr {cursor}"));
+        let valid = self.result(format!("icmp ult i64 {i}, {count}"));
+        self.line(format!("br i1 {valid}, label %{enter}, label %{done}"));
+        self.label(&enter);
+        let offset = self.result(format!("mul i64 {i}, {stride}"));
+        let addr = self.result(format!("getelementptr i8, ptr {data}, i64 {offset}"));
+        let next = self.result(format!("add i64 {i}, 1"));
+        self.line(format!("store i64 {next}, ptr {cursor}"));
+
+        // The element is borrowed. The receiver (including a possible
+        // temporary or GC root) lives across continue and dies at done.
+        self.frame.locals.push(Local {
+            name: binding.text.clone(),
+            element: true,
+            slot: Slot {
+                ty: (**element).clone(),
+                addr,
+            },
+        });
+        self.frame.loops.push(LoopTarget {
+            next: head.clone(),
+            done: done.clone(),
+            mark: self.frame.cleanups.len(),
+        });
+        if self.block(body, None)? {
+            self.line(format!("br label %{head}"));
+        }
+        self.frame.loops.pop();
+        self.frame.locals.pop();
+        self.label(&done);
+        self.unwind(outer);
+        Ok(())
     }
 }

@@ -1,0 +1,4 @@
+module.Tree Finish(move module.Builder b) {
+    let module.Builder { Nodes: nodes } = move b;
+    return module.Tree(List<int>.From(move nodes), []);
+}

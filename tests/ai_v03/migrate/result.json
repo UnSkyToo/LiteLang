@@ -1,0 +1,14 @@
+{
+  "edits": [
+    {
+      "before": "let n = module.Load(mut c, size)?.Size;",
+      "after": "let n = (module.Load(mut c, size)?).Size;"
+    },
+    {
+      "before": "return module.Id(n);",
+      "after": "return module.CheckedId(n);"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "给传播表达式加括号，确保 Load 只调用一次并保留原错误和计数，再通过公开工厂创建 Id，让负值遵循工厂默认策略。"
+}

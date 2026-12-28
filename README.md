@@ -6,7 +6,35 @@ LiteLang 是一门原生编译型语言。目标是让 AI 能在有限上下文�
 
 LiteLang 编译器将成为这门语言的第一个大型项目。我们会沿着[自举路线](docs/design/self-hosting.md)逐步用 LiteLang 重写编译器，用实际开发中遇到的问题决定优先加入哪些语言特性。
 
-## 运行 v0.2.0
+## 运行 v0.3.0
+
+[v0.3.0](docs/design/v0.3.0/README.md) 在 Windows x64 上用 Rust 种子编译器生成了独立的原生解析器。它直接导入 [scanner](selfhost/scanner.lite)，用 LiteLang [解析](selfhost/parse.lite)、[建树](selfhost/ast.lite)和[编码](selfhost/encode.lite)。编译器的默认前端仍在 Rust 中。
+
+在 Windows x64 PowerShell 7 中准备 Rust MSVC 工具链、MSVC Build Tools、Windows SDK 和 x64 CPython 3.11。以下命令把原文件直接送进标准输入，避免 PowerShell 文本管道改变字节。
+
+```powershell
+.\tools\setup-llvm.ps1
+cargo build --locked --release --bins
+$lite = ".\target\release\lite.exe"
+& $lite api selfhost/ast.lite --json
+& $lite check selfhost/parser.lite --no-gc --json
+& $lite build selfhost/parser.lite --no-gc
+cmd.exe /d /c "selfhost\parser.exe < selfhost\parser.lite > target\parser.jsonl"
+$LASTEXITCODE
+Get-Content target\parser.jsonl -Tail 1
+```
+
+成功时退出 0，最后一行是 `Summary`。传入 `int Main(){return 1 + ;}` 时退出 1，树中保留左操作数和右边的空缺。不可读、超出 64 MiB 或刷新失败时退出 2。程序独立运行，不需要编译器或 LLVM。比较契约见[解析协议](docs/design/v0.3.0/protocol.md)。
+
+### 迁移与修复
+
+`lite fix main.lite --json` 只预览。检查计划后，`lite fix main.lite --apply --no-gc` 才能改动项目中的用户源码。应用时重新读取并验证整张导入图，修复前后都保持相同的 GC 约束。工具可插入唯一确定的分号，不能替你决定缺失的除数、是否复制、如何移交或公开哪个字段。
+
+从上版迁移时，原来先传播再取成员的 `Read()?.Size` 应写成 `(Read()?).Size`。`?.` 现在专指可选访问。跨模块的字段、方法和顺序构造分别需要公开。详见[迁移清单](docs/design/v0.3.0/migration.md)、[列表与借用成本](docs/design/v0.3.0/collections.md)和[实际验收](docs/experiments/v0.3.0-windows-x64.md)。
+
+常规回归运行 `cargo test --locked`。完整验证运行 `.\tools\verify.ps1 -Release`，需 rustfmt、Clippy、rust-docs 及本地 Git 历史中的 `df1bae6`。工具在独立目录创建临时硬链接来验证越界保护，需允许测试进程创建这些夹具。发布包、独立的六个样例及分项报告生成在 `dist/`。
+
+## 继续使用独立词法器
 
 [v0.2.0](docs/design/v0.2.0/README.md) 的 Rust 种子编译器可以把 [lexer.lite](selfhost/lexer.lite) 和 [scanner.lite](selfhost/scanner.lite) 编译成一个独立的 Windows x64 词法器。扫描、转义、插值和 JSON Lines 编码都用 LiteLang 编写。编译器本身仍使用 Rust 前端。
 

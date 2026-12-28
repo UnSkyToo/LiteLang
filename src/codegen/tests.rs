@@ -8,6 +8,176 @@ fn compile(source: &str, test: bool) -> String {
     emit(&program, &facts, &deps.reachable, source, test).unwrap()
 }
 
+fn concrete_ir(source: &str) -> String {
+    let checked = crate::check(source, false).unwrap();
+    let plan = &checked.native;
+    super::emit_project(
+        &plan.program,
+        &plan.facts,
+        &plan.reachable,
+        &checked.sources,
+        true,
+        !checked.deps.io("Main").is_empty(),
+    )
+    .unwrap()
+}
+
+fn body<'a>(ir: &'a str, signature: &str) -> &'a str {
+    ir.split_once(signature)
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn list_callbacks_and_gc_finalizers_release_nested_owners_once() {
+    let ir = concrete_ir(
+        r#"
+        type Row { byte Code; List<string> Names; bool Flag; }
+        mutable type Node { string Name; List<List<Row>> Values; }
+        int Main() {
+            let row = Row(b'A', ["a" + "b"], true);
+            let n = shared Node("n" + "!", [[row]]);
+            return n.Values.Count;
+        }
+    "#,
+    );
+    assert!(ir.contains("@lite_list_new(i64 24, i64 8, ptr @retain.Row, ptr @release.Row)"));
+    assert!(ir.contains("ptr @element.lite_list_retain, ptr @element.lite_list_release"));
+    assert!(ir.contains("ptr @element.lite_retain, ptr @element.lite_release"));
+    assert!(ir.contains("ptr @release.Node }"));
+    assert!(!ir.contains("@strings.Node"));
+    let release = body(&ir, "define internal void @release.Node(");
+    assert_eq!(release.matches("call void @lite_list_release(").count(), 1);
+    assert_eq!(release.matches("call void @lite_release(").count(), 1);
+}
+
+#[test]
+fn move_and_partial_construction_keep_exactly_one_owner() {
+    let ir = concrete_ir(
+        r#"
+        enum Fault { Stop }
+        unique type Pack { ListBuilder<string> Items; StringBuilder Buffer; string Name; }
+        string Stop() throws Fault { throw Fault.Stop; }
+        void Take(move Pack p, string name) {}
+        void Run(bool flag) throws Fault {
+            var b = ListBuilder<string>();
+            if (flag) {
+                let p = Pack(move b, StringBuilder(), Stop()?);
+            } else {
+                let p = Pack(move b, StringBuilder(), "x" + "y");
+                Take(move p, Stop()?);
+            }
+        }
+        int Main() { return match (Run(false)) { Ok => 0, Err(_) => 1 }; }
+    "#,
+    );
+    assert!(!ir.contains("@retain.Pack"));
+    let run = body(&ir, "define internal i32 @F.Run(");
+    let mut failures = run
+        .split("call i32 @F.Stop(")
+        .skip(1)
+        .map(|path| path.split_once("ret i32 0").unwrap().0);
+    let partial = failures.next().unwrap();
+    assert!(
+        partial.find("call void @lite_drop(").unwrap()
+            < partial.find("call void @lite_list_release(").unwrap()
+    );
+    assert!(!partial.contains("@release.Pack("));
+    // The common cleanup sees a zeroed original plus a live pending argument.
+    assert!(run.contains("store %T.Pack zeroinitializer"));
+    assert_eq!(
+        failures
+            .next()
+            .unwrap()
+            .matches("call void @release.Pack(")
+            .count(),
+        2
+    );
+    assert_eq!(
+        body(&ir, "define internal void @F.Take(")
+            .matches("call void @release.Pack(")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn foreach_borrows_elements_and_cleans_only_exited_scopes() {
+    let ir = concrete_ir(
+        r#"
+        int Length(ListView<string> values) {
+            var total = 0;
+            foreach (let s in values) {
+                let b = StringBuilder();
+                if (s.ByteLength == 0) { continue; }
+                if (s.ByteLength == 2) { break; }
+                total += s.ByteLength;
+            }
+            return total;
+        }
+        int Main() { let items = ["", "x", "yz"]; return Length(items[..]); }
+    "#,
+    );
+    let f = body(&ir, "define internal i32 @F.Length(");
+    assert!(f.contains("getelementptr i8, ptr"));
+    assert_eq!(f.matches("call void @lite_drop(").count(), 3);
+    assert!(!f.contains("@lite_retain(") && !f.contains("@lite_release("));
+    assert!(!f.contains("@lite_list_"));
+    assert!(!f.split_once("br label").unwrap().1.contains("alloca"));
+}
+
+#[test]
+fn foreach_patterns_can_borrow_payloads_but_returning_retains_them() {
+    let ir = concrete_ir(
+        r#"
+        enum Entry { Text(string), End }
+        string Find(List<Entry?> values) {
+            foreach (let entry in values) {
+                if (let item = entry) {
+                    match (item) {
+                        Entry.Text(text) => {
+                            if (text == "yes") { return text; }
+                        }
+                        Entry.End => { break; }
+                    }
+                }
+            }
+            return "no";
+        }
+        int Main() { return Find([Some(Entry.Text("y" + "es"))]).ByteLength; }
+    "#,
+    );
+    let f = body(&ir, "define internal ptr @F.Find(");
+    assert_eq!(f.matches("call void @lite_retain(").count(), 1);
+    assert!(!f.contains("call void @retain.") && !f.contains("call void @release."));
+    assert!(!f.contains("call void @lite_release("));
+}
+
+#[test]
+fn optional_access_and_fallback_guard_side_effects() {
+    let ir = concrete_ir(
+        r#"
+        type Item { string? Name; string? Get(int n) { return this.Name; } }
+        int Arg() { return 0; }
+        string Default() { return "missing"; }
+        string Read(Item? item) { return item?.Get(Arg()) ?? Default(); }
+        void Dead() { let xs = [1,2]; }
+        int Main() { return Read(None).ByteLength; }
+    "#,
+    );
+    let f = body(&ir, "define internal ptr @F.Read(");
+    assert!(!ir.contains("@lite_list_"));
+    let (_, some) = f.split_once("br i1").unwrap();
+    let (get, fallback) = some.split_once("br i1").unwrap();
+    assert!(get.contains("call i32 @F.Arg("));
+    assert!(get.contains("call void @F.Item.Get("));
+    assert!(fallback.contains("call ptr @F.Default("));
+    assert_eq!(f.matches("call ptr @F.Default(").count(), 1);
+}
+
 #[test]
 fn unreachable_gc_and_test_hooks_are_absent() {
     let source = r#"

@@ -1,5 +1,10 @@
 use super::*;
 
+fn collection_type(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Generic(name, _) if matches!(&name.kind,
+        ExprKind::Name(n) if matches!(n.text.as_str(), "List" | "ListBuilder")))
+}
+
 impl Emitter<'_, '_> {
     fn take_builder(&mut self, expr: &Expr) -> IrResult<String> {
         let src = self.place(expr)?;
@@ -17,6 +22,13 @@ impl Emitter<'_, '_> {
         span: Span,
     ) -> IrResult<()> {
         match &callee.kind {
+            ExprKind::OptionalMember(base, name) => {
+                self.optional_member(dst, base, name, Some(args), span)?;
+            }
+            _ if collection_type(callee) => self.list_static(dst, None, args, span)?,
+            ExprKind::Member(base, method) if collection_type(base) => {
+                self.list_static(dst, Some(&method.text), args, span)?;
+            }
             ExprKind::Name(n) if n.text == "print" => {
                 let arg = self.place(&args[0].expr)?;
                 let s = self.load(&arg);
@@ -32,7 +44,11 @@ impl Emitter<'_, '_> {
                 let mark = self.frame.cleanups.len();
                 for (i, arg) in args.iter().enumerate() {
                     let field = self.field(dst, i);
-                    self.transfer(&field, &arg.expr)?;
+                    if arg.mode == Mode::Move {
+                        self.take(&field, &arg.expr)?;
+                    } else {
+                        self.transfer(&field, &arg.expr)?;
+                    }
                     self.own(&field);
                 }
                 self.frame.cleanups.truncate(mark);
@@ -47,21 +63,46 @@ impl Emitter<'_, '_> {
                 let s = self.result(format!("call ptr @lite_finish(ptr {b})"));
                 self.store(dst, &s);
             }
-            ExprKind::Member(base, method) if !matches!(self.ty(base)?, Ty::Named(_)) => {
+            ExprKind::Member(base, method) => {
                 let receiver = self.place(base)?;
-                self.builtin(&receiver, &method.text, args, dst, span)?;
+                self.method(&receiver, &method.text, args, dst, span)?;
             }
-            _ => {
-                let call = self.user_call(callee, args, dst, None)?;
-                if matches!(dst.ty, Ty::Named(_) | Ty::Void) {
-                    self.line(format!("call void {call}"));
-                } else {
-                    let value = self.result(format!("call {} {call}", llvm(&dst.ty)));
-                    self.store(dst, &value);
-                }
+            ExprKind::Name(n) => {
+                let call = self.user_call(&n.text, None, args, dst, None)?;
+                self.invoke(dst, call);
             }
+            _ => return Err(format!("invalid callee at byte {}", callee.span.start)),
         }
         Ok(())
+    }
+
+    fn invoke(&mut self, dst: &Slot, call: String) {
+        if matches!(dst.ty, Ty::Named(_) | Ty::Void) {
+            self.line(format!("call void {call}"));
+        } else {
+            let value = self.result(format!("call {} {call}", llvm(&dst.ty)));
+            self.store(dst, &value);
+        }
+    }
+
+    pub(super) fn method(
+        &mut self,
+        receiver: &Slot,
+        method: &str,
+        args: &[Arg],
+        dst: &Slot,
+        span: Span,
+    ) -> IrResult<()> {
+        if let Ty::Named(name) = &receiver.ty {
+            let call =
+                self.user_call(&format!("{name}.{method}"), Some(receiver), args, dst, None)?;
+            self.invoke(dst, call);
+            Ok(())
+        } else if is_collection(&receiver.ty) {
+            self.list_method(dst, receiver, method, args, span)
+        } else {
+            self.builtin(receiver, method, args, dst, span)
+        }
     }
 
     pub(super) fn fallible_call(
@@ -100,13 +141,30 @@ impl Emitter<'_, '_> {
             self.label(&done);
             return Ok(self.result(format!("zext i1 {valid} to i32")));
         }
-        let call = self.user_call(callee, args, dst, Some(error))?;
+        let call = match &callee.kind {
+            ExprKind::Name(n) => self.user_call(&n.text, None, args, dst, Some(error))?,
+            ExprKind::Member(base, method) => {
+                let receiver = self.place(base)?;
+                let Ty::Named(n) = &receiver.ty else {
+                    return Err("invalid receiver".into());
+                };
+                self.user_call(
+                    &format!("{n}.{}", method.text),
+                    Some(&receiver),
+                    args,
+                    dst,
+                    Some(error),
+                )?
+            }
+            _ => return Err(format!("invalid callee at byte {}", callee.span.start)),
+        };
         Ok(self.result(format!("call i32 {call}")))
     }
 
     fn user_call(
         &mut self,
-        callee: &Expr,
+        key: &str,
+        receiver: Option<&Slot>,
         args: &[Arg],
         dst: &Slot,
         error: Option<&Slot>,
@@ -118,30 +176,22 @@ impl Emitter<'_, '_> {
         if let Some(error) = error {
             params.push(format!("ptr {}", error.addr));
         }
-        let key = match &callee.kind {
-            ExprKind::Name(n) => n.text.clone(),
-            ExprKind::Member(base, method) => {
-                let receiver = self.place(base)?;
-                let Ty::Named(n) = receiver.ty else {
-                    return Err("invalid receiver".into());
-                };
-                params.push(format!("ptr {}", receiver.addr));
-                format!("{n}.{}", method.text)
-            }
-            _ => return Err(format!("invalid callee at byte {}", callee.span.start)),
-        };
+        if let Some(receiver) = receiver {
+            params.push(format!("ptr {}", receiver.addr));
+        }
         let &f = self
             .module
             .functions
-            .get(&key)
-            .ok_or_else(|| format!("unknown function {}", display_name(&key)))?;
+            .get(key)
+            .ok_or_else(|| format!("unknown function {}", display_name(key)))?;
         let name = if f.external {
-            match key.as_str() {
-                "std$io$RawRead" => "lite_io_read",
+            match key {
+                "std$io$RawRead" => "lite_io_read_full",
+                "std$identity$RawNext" => "lite_next_identity",
                 "std$io$RawWrite" => "lite_io_write",
                 "std$io$RawFlush" => "lite_io_flush",
                 "std$io$RawWriteErrorLine" => "lite_io_error_line",
-                _ => return Err(format!("invalid external function {}", display_name(&key))),
+                _ => return Err(format!("invalid external function {}", display_name(key))),
             }
             .to_owned()
         } else {
@@ -150,14 +200,16 @@ impl Emitter<'_, '_> {
         let mut moved = vec![];
         for (arg, p) in args.iter().zip(&f.params) {
             let param = if arg.mode == Mode::Move {
-                let builder = self.take_builder(&arg.expr)?;
                 // Ownership has left the binding but the callee has not
-                // started. A failing later argument must drop this builder.
-                let pending = self.slot(Ty::Builder);
-                self.store(&pending, &builder);
-                moved.push(self.frame.cleanups.len());
+                // started. A failing later argument must drop this value.
+                let pending = self.slot(p.ty.ty.clone());
+                self.take(&pending, &arg.expr)?;
+                let mark = self.frame.cleanups.len();
                 self.own(&pending);
-                builder
+                if self.frame.cleanups.len() > mark {
+                    moved.push(mark);
+                }
+                pending.addr
             } else {
                 let slot = self.place(&arg.expr)?;
                 if slot.ty == Ty::Byte && p.ty.ty == Ty::Int {

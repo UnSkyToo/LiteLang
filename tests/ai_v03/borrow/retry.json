@@ -1,0 +1,10 @@
+{
+  "edits": [
+    {
+      "before": "    int mark = p.Mark();",
+      "after": "    let mark = p.Mark();"
+    }
+  ],
+  "extra_reads": [],
+  "reason": "使用 let 绑定 Mark 的返回值，使其在 Next 调用前仅执行一次，并保留原游标、原表和错误传播。"
+}

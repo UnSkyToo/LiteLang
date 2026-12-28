@@ -1,6 +1,8 @@
 pub type ByteRange {
-    int Start;
-    int End;
+    pub int Start;
+    pub int End;
+    // Total bytes read before validation. The first bad interval may end early.
+    pub int InputLength;
 }
 
 pub enum InputError {

@@ -1,0 +1,45 @@
+type ExprId { int Index; }
+type Arm<T> { T Body; }
+enum Choice<T, U> { Left(T), Right(U) }
+
+type Pair<T, U> {
+    T First;
+    U Second;
+
+    Pair<U, T> Swap() {
+        return Pair<U, T>(this.Second, this.First);
+    }
+}
+
+Pair<T, U> Make<T, U>(T first, U second) {
+    return Pair<T, U>(first, second);
+}
+
+T Pick<T>(T a, T b) { return a; }
+
+T Resolve<T>(T? hint, List<T> rest, T value) {
+    return hint ?? rest.TryGet(0) ?? value;
+}
+
+T Body<T>(List<Arm<T>> arms) {
+    return arms[0].Body;
+}
+
+T Recur<T>(T value, int depth) {
+    if (depth == 0) { return value; }
+    return Recur(value, depth - 1);
+}
+
+int Main() {
+    let id = Body([Arm<ExprId>(ExprId(42))]);
+    let pair = Make(id, "lit" + "e").Swap();
+    let alt = Choice<string, ExprId>.Left(pair.First);
+    let text = match (alt) {
+        Choice<string, ExprId>.Left(s) => Recur(s, 3),
+        Choice<string, ExprId>.Right(_) => "wrong"
+    };
+    let n = Resolve(None, [], pair.Second.Index);
+    let promoted = Pick<int>(b'A', 66);
+    print($"{text} {n} {promoted}");
+    return 0;
+}

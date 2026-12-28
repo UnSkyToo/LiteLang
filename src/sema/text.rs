@@ -73,9 +73,14 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn view_escape(&mut self, at: Span, v: &Value) {
-        let mut d = Diagnostic::new("E0902", at, "StringView 不能离开来源的有效范围或从函数返回")
-            .suggest("return_range", "调用方仍持有原文时可传递字节区间")
-            .suggest("to_owned", "用 ToOwned() 复制所选文本并保存为 string");
+        let mut d = if matches!(v.ty, Ty::ListView(_)) {
+            Diagnostic::new("E0902", at, "ListView 不能离开来源的有效范围或从函数返回")
+                .suggest("to_owned", "用 ToOwned() 复制所选元素并保存为 List")
+        } else {
+            Diagnostic::new("E0902", at, "StringView 不能离开来源的有效范围或从函数返回")
+                .suggest("return_range", "调用方仍持有原文时可传递字节区间")
+                .suggest("to_owned", "用 ToOwned() 复制所选文本并保存为 string")
+        };
         if let Some(origin) = v.origin {
             d = d.related(origin.borrow, "view_created");
             if origin.source != origin.borrow {
