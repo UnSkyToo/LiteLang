@@ -1,0 +1,30 @@
+mutable type Cursor {
+    mut int Position;
+
+    mut int Advance(int n) {
+        this.Position += n;
+        print($"advanced {this.Position}");
+        return this.Position;
+    }
+}
+
+type Pair<T> {
+    T First;
+    T Last;
+}
+
+int Twice(borrow mut fn(int) -> int f) {
+    return f(1) + f(2);
+}
+
+int Main() {
+    var c = Cursor(10);
+    let saved = c.Position + c.Advance(2);
+    let original = Pair<int>(saved, 0);
+    let updated = original with { Last = Twice([mut c] (n) => c.Advance(n)) };
+    let values = [original.Last, updated.First, updated.Last];
+    let slice = values[1..^0];
+    if (values[0] != 0 || slice[^1] != 28) { return 1; }
+    print($"{updated.First} {updated.Last}");
+    return slice[0] + slice[1] - 8;
+}

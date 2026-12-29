@@ -1,0 +1,202 @@
+import syntax.scanner;
+
+type MQHole { scanner.Token Opening; int Depth; }
+
+// Use the language scanner for trivia and nested interpolation boundaries.
+// No recovery by snapping the cursor to the next expression.
+Site MQTokenAt(string text, int file, int offset) throws scanner.Diagnostic {
+    var cursor = scanner.CreateCursor();
+    var holes = ListBuilder<MQHole>();
+    var braces = 0;
+    var inText = false;
+    while (scanner.Offset(cursor) <= offset) {
+        if (inText) {
+            let frame = holes[holes.Count - 1];
+            let part = scanner.NextStringPart(text, mut cursor, frame.Opening)?;
+            if (offset < part.Delimiter.End) {
+                if (offset < part.Location.End) { return Site(file, part.Location.Start, part.Location.End); }
+                return Site(file, part.Delimiter.Start, part.Delimiter.End);
+            }
+            inText = false;
+            if (part.End == scanner.PartEnd.Quote) {
+                holes.RemoveLast();
+                braces = frame.Depth;
+            } else { braces = 0; }
+        } else {
+            let next = scanner.Next(text, mut cursor)?;
+            match (next) {
+                scanner.LexStep.End(_) => { return Absent(); }
+                scanner.LexStep.Found(token) => {
+                    let at = token.Location;
+                    if (offset < at.Start) { return Absent(); }
+                    if (offset < at.End) { return Site(file, at.Start, at.End); }
+                    match (token.Kind) {
+                        scanner.TokenKind.StringStart => {
+                            holes.Add(MQHole(token, braces));
+                            inText = true;
+                        }
+                        scanner.TokenKind.InterpolatedStart => {
+                            holes.Add(MQHole(token, braces));
+                            inText = true;
+                        }
+                        scanner.TokenKind.Symbol => {
+                            if (holes.Count > 0) {
+                                let ch = text.ByteAt(at.Start);
+                                if (ch == b'{') { braces += 1; }
+                                if (ch == b'}') {
+                                    if (braces == 0) { inText = true; }
+                                    else { braces -= 1; }
+                                }
+                            }
+                        }
+                        scanner.TokenKind.Word => {}
+                        scanner.TokenKind.Digits => {}
+                        scanner.TokenKind.ByteLiteral(_) => {}
+                        scanner.TokenKind.CharLiteral(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    return Absent();
+}
+
+bool MQIncludes(Site span, Site selected) {
+    return selected.File >= 0 && span.File == selected.File &&
+           span.Start <= selected.Start && span.End >= selected.End;
+}
+
+void MQFacts(World w, Site selected, mut ListBuilder<string> result) {
+    if (selected.File < 0) { return; }
+    let def = w.Lookup(selected);
+    if (def >= 0) {
+        var t = w.Get(def).Type;
+        if (let local = w.Locals.TryGet(def)) { t = local.Type; }
+        let source = MQSite(w, w.Location(def));
+        result.Add($"{{\"kind\":\"declaration\",\"name\":{MJson(w.Name(def))},\"source\":{source},\"type\":{MQType(w, t)}}}");
+    }
+    if (let binding = w.Bindings.TryGet(selected)) {
+        let reason = MJson(binding.Reason);
+        result.Add($"{{\"kind\":\"binding\",\"declaration\":{MQSite(w, w.Location(binding.Def))},\"builtin\":{MJson(binding.Builtin)},\"reason\":{reason}}}");
+    }
+    let operands = ReportCollectOperands(w);
+    foreach (let row in w.Expressions) {
+        if (!MQIncludes(row.Key, selected)) { continue; }
+        let item = ReportOperand(operands, row.Value);
+        let actual = MJson(ReportSourceType(w, item, ReportConversionKind(w, row.Value)));
+        let expected = MJson(Display(w, item.Expected));
+        let role = MJson(item.Role);
+        let conversion = MJson(item.Conversion);
+        result.Add($"{{\"kind\":\"expression\",\"source\":{MQSite(w, row.Key)},\"role\":{role},\"status\":{MJson(item.Status)},\"type\":{actual},\"expected\":{expected},\"conversion\":{conversion}}}");
+    }
+    foreach (let item in w.Accesses) {
+        if (MQIncludes(item.At, selected)) {
+            let related = MQSite(w, item.Related);
+            result.Add($"{{\"kind\":\"access\",\"action\":{MJson(item.Action)},\"path\":{MJson(item.Path)},\"source\":{MQSite(w, item.At)},\"related\":{related}}}");
+        }
+    }
+}
+
+string MQDiagnostic(World w, ReportDiagnostic issue) {
+    var text = StringBuilder();
+    text.Append($"{{\"code\":{MJson(issue.Code)},\"severity\":\"error\",\"reason\":{MJson(issue.Reason)},\"primary\":{MQSite(w, issue.At)},\"related\":[");
+    var first = true;
+    foreach (let site in issue.Related) {
+        if (!first) { text.Append(","); }
+        text.Append(MQSite(w, site));
+        first = false;
+    }
+    text.Append("]}");
+    return string.From(move text);
+}
+
+NativeResult MQRead(World w, List<MirBody> bodies, AbiPlan? plan, NativeOptions options, bool blocked) {
+    let snapshot = MQInputs(w, options);
+    if (snapshot.Key == "") { return MQFailure(options, "digest_failed", 0); }
+    var file = 0;
+    while (file < w.Project.Files.Count && w.Project.Files[file].Path != options.File) { file += 1; }
+    if (file == w.Project.Files.Count) { return MQFailure(options, "unknown_file", 0); }
+    let source = w.Project.Files[file];
+    let text = source.Text;
+    let offset = options.Offset;
+    var selected = Absent();
+    var fingerprint = MJson(snapshot.Hashes[file]);
+    if (let invalid = source.Invalid) {
+        // Invalid files have empty decoded text. Do not present its hash as
+        // the fingerprint of the rejected bytes or lose the real byte range.
+        if (offset < 0 || offset > invalid.InputLength) {
+            return MQFailure(options, "invalid_offset", 0);
+        }
+        fingerprint = "null";
+        if (offset >= invalid.Start && offset < invalid.End) {
+            selected = Site(file, invalid.Start, invalid.End);
+        }
+    } else {
+        if (offset < 0 || offset > text.ByteLength || !text.IsBoundary(offset)) {
+            return MQFailure(options, "invalid_offset", 0);
+        }
+        match (MQTokenAt(text, file, offset)) {
+            Ok(at) => { selected = at; }
+            Err(diag) => {
+                let at = diag.Location;
+                if (offset >= at.Start && offset < at.End) { selected = Site(file, at.Start, at.End); }
+            }
+        }
+    }
+    var result = ListBuilder<string>();
+    var issues = ListBuilder<string>();
+    var count = 0;
+    if (let abi = plan) {
+        foreach (let body in bodies) {
+            if (!MQIncludes(w.Bodies[body.Body.Row].At, selected)) { continue; }
+            if (let focus = MQPick(w, body, selected)) {
+                count += 1;
+                MQDescribe(w, body, abi, focus, mut result);
+            }
+        }
+    }
+    if (blocked) {
+        let details = ReportDiagnose(w);
+        // Local root causes precede unrelated failures even in a large project.
+        foreach (let issue in details) {
+            if (MQIncludes(issue.At, selected)) { issues.Add(MQDiagnostic(w, issue)); }
+        }
+        foreach (let issue in details) {
+            if (!MQIncludes(issue.At, selected)) { issues.Add(MQDiagnostic(w, issue)); }
+        }
+    }
+    MQFacts(w, selected, mut result);
+    var resolution = "resolved";
+    var state = "known";
+    if (count == 0) { state = "no_operation"; }
+    if (blocked) { state = "blocked"; }
+    if (selected.File < 0 || (result.Count == 0 && !blocked)) { resolution = "not_found"; }
+    let ok = !blocked && count > 0;
+    var status = 1;
+    if (ok) { status = 0; }
+    let path = MJson(options.File);
+    var key = MJson(snapshot.Key);
+    if (!snapshot.Complete) { key = "null"; }
+    var header = StringBuilder();
+    header.Append($"{{\"version\":2,\"command\":\"mir\",\"ok\":{ok},\"backend\":\"selfhost\",\"snapshot\":{key},\"target\":{MJson(MQTarget(w))}");
+    header.Append($",\"inputs\":[{{\"file\":{path},\"fingerprint\":{fingerprint}}}],\"file\":{path},\"offset\":{offset},\"selected\":{MQSite(w, selected)}");
+    header.Append($",\"resolution\":\"{resolution}\",\"coverage\":{{\"scope\":\"target\",\"complete\":{!blocked},\"truncated\":{w.Truncated},\"diagnostics_total\":{issues.Count},\"instances\":{count},\"mir\":\"{state}\"}}");
+    header.Append($",\"mir_opt\":{options.Optimize},\"read_only\":true");
+    let rows = MQRows(List<string>.From(move result), List<string>.From(move issues));
+    return MQPage(options, snapshot, string.From(move header), rows, status);
+}
+
+NativeResult MWhyBlocked(World w, NativeOptions options) {
+    return MQRead(w, List<MirBody>(), None, options, true);
+}
+
+NativeResult MWhy(World w, List<MirBody> bodies, AbiPlan abi, NativeOptions options) {
+    return MQRead(w, bodies, Some(abi), options, false);
+}
+
+string MQuery(World w, List<MirBody> bodies, AbiPlan abi, NativeOptions options) {
+    if (options.File != "") { return MWhy(w, bodies, abi, options).Mir; }
+    let snapshot = MQInputs(w, options);
+    if (snapshot.Key == "" || !snapshot.Complete) { return ""; }
+    return MQDump(w, bodies, abi, options, snapshot.Key);
+}

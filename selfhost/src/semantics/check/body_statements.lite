@@ -34,11 +34,46 @@ ValueInfo BodyResult(mut World w, int body, ast.Node expr, Ty expected) {
         // CheckFlow diagnoses each reachable normal exit without a value.
         // Even a block that always returns must have a reachable yield.
         if (!scope.HasResult) {
-            w.Error(at, "E0704", "missing_yield", scope.First);
+            let last = BodyLastStatement(w.Project.Files[at.File].Tree, at, expr);
+            BodyMissingYield(mut w, at, last);
         }
     }
     if (scope.Conflict) { return BodyValue(Unknown()); }
     return BodyValue(scope.Joined);
+}
+
+Site BodyLastStatement(ast.Tree tree, Site block, ast.Node node) {
+    var i = node.Children.Count;
+    while (i > 0) {
+        i -= 1;
+        let edge = node.Children[i];
+        if (edge.Role == "stmt") { return At(block.File, Child(tree, edge.Child)); }
+    }
+    return Absent();
+}
+
+// The normal exit violates the rule. Its consumer still has a candidate
+// type when another branch yields, but no usable value on every path.
+void BodyMissingYield(mut World w, Site block, Site last) {
+    var end = block;
+    if (block.End > block.Start) { end = Site(block.File, block.End - 1, block.End); }
+    let tree = w.Project.Files[block.File].Tree;
+    let src = tree.Source;
+    if (end.Start < block.End && src.ByteAt(end.Start) != b'}') {
+        var i = block.Start;
+        if (last.File >= 0) { i = last.End; }
+        while (i < block.End) {
+            let c = src.ByteAt(i);
+            if (c == b'}') { end = Site(block.File, i, i + 1); break; }
+            if (c == b'/' && i + 1 < block.End && src.ByteAt(i + 1) == b'/') {
+                while (i < block.End && src.ByteAt(i) != b'\r' && src.ByteAt(i) != b'\n') { i += 1; }
+            } else { i += 1; }
+        }
+    }
+    w.Error(end, "E0704", "missing_yield", block);
+    if (let expr = w.Expressions.TryGet(block)) {
+        if (expr.Status == "known") { w.Expressions.Upsert(block, expr with { Status = "blocked" }); }
+    }
 }
 
 void BodyJoin(mut World w, mut BodyScope scope, ast.Node expr, bool reachable) {

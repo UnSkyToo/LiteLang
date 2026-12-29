@@ -1,0 +1,115 @@
+import std.io;
+
+string Quote(string value) {
+    var result = StringBuilder();
+    result.Append("\"");
+    var start = 0;
+    var i = 0;
+    while (i < value.ByteLength) {
+        let ch = value.ByteAt(i);
+        if (ch < 32 || ch == b'"' || ch == b'\\') {
+            result.Append(value.SliceBytes(start, i));
+            if (ch == b'"') { result.Append("\\\""); }
+            else if (ch == b'\\') { result.Append("\\\\"); }
+            else {
+                let digits = "0123456789abcdef";
+                result.Append($"\\u00{digits.CharAtByte(ch / 16)}{digits.CharAtByte(ch % 16)}");
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    result.Append(value.SliceBytes(start, i));
+    result.Append("\"");
+    return string.From(move result);
+}
+
+string JsonArgs(List<string> args) {
+    var result = StringBuilder();
+    result.Append("[");
+    var first = true;
+    foreach (let value in args) {
+        if (!first) { result.Append(","); }
+        first = false;
+        result.Append(Quote(value));
+    }
+    result.Append("]");
+    return string.From(move result);
+}
+
+string ConfigJson(Build build, bool gc) {
+    let c = build.Config;
+    let r = build.Args;
+    let linker = r.Value("--linker", "msvc");
+    let debug = r.Value("--debug", "none");
+    let probe = r.Has("--test-runtime");
+    let repro = r.Has("--reproducible");
+    let mir = r.Value("--mir-opt", "on");
+    let locked = r.Has("--locked");
+    let config = $"\"profile\":\"{c.Profile}\",\"optimize\":\"{c.Optimize}\",\"platform\":\"{c.Platform}\"";
+    let modes = $"\"no_gc\":{c.NoGc},\"gc\":{gc},\"test_runtime\":{probe},\"reproducible\":{repro}";
+    return $"{{{config},{modes},\"debug\":\"{debug}\",\"mir_opt\":\"{mir}\",\"linker\":\"{linker}\",\"locked\":{locked},\"emit\":\"{r.Emit()}\"}}";
+}
+
+unique mutable type Report {
+    mut int Code;
+    mut string Status;
+    mut string Stage;
+    mut string Target;
+    mut string Snapshot;
+    mut string Config;
+    mut string Output;
+    mut string Pointer;
+    mut string Generation;
+    mut string Artifacts;
+    mut string Hashes;
+    mut string Publication;
+    mut string Cleanup;
+    mut string Diagnostics;
+    mut string Message;
+    mut string Page;
+    mut string Tools;
+    mut string Phases;
+    mut bool Keep;
+
+    mut void Phase(string detail) {
+        if (this.Phases == "") { this.Phases = detail; }
+        else { this.Phases = $"{this.Phases},{detail}"; }
+    }
+
+    string Record() {
+        let item = $"\"target\":{Quote(this.Target)},\"snapshot\":{Quote(this.Snapshot)},\"config\":{this.Config}";
+        let files = $"\"output\":{Quote(this.Output)},\"artifacts\":{this.Artifacts},\"sha256\":{this.Hashes}";
+        let id = $"\"generation\":{Quote(this.Generation)},\"manifest\":{Quote(this.Pointer)}";
+        return $"{item},{files},{id},\"cache\":\"disabled\",\"toolchain\":{this.Tools},\"phases\":[{this.Phases}]";
+    }
+
+    string Json() {
+        let ok = this.Code == 0;
+        let status = $"\"ok\":{ok},\"status\":\"{this.Status}\",\"stage\":{Quote(this.Stage)}";
+        let state = $"\"publication\":\"{this.Publication}\",\"cleanup\":{Quote(this.Cleanup)}";
+        let message = Quote(this.Message);
+        var diagnostics = this.Diagnostics;
+        if (!ok && diagnostics == "[]") {
+            diagnostics = $"[{{\"code\":\"native.{this.Stage}\",\"message\":{message},\"primary\":null,\"related\":[]}}]";
+        }
+        let result = $"\"message\":{message},\"diagnostics\":{diagnostics}";
+        return $"{{\"version\":2,\"backend\":\"selfhost\",{status},{state},{result},{this.Record()}}}";
+    }
+}
+
+Report NewReport() {
+    return Report(2, "failed", "arguments", "", "", "{}", "", "", "", "{}", "{}",
+        "not_published", "none", "[]", "", "", "{}", "", false);
+}
+
+int Print(string text, int status) {
+    return match (io.WriteLine(text)) {
+        Ok => match (io.FlushStdout()) { Ok => status, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+int Error(string text, int status) {
+    return match (io.WriteErrorLine($"native: {text}")) { Ok => status, Err(_) => 2 };
+}

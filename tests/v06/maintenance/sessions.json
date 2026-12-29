@@ -1,0 +1,290 @@
+[
+  {
+    "number": 1,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c042-6f5f-79c1-828a-267f4437ea3a",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/lab/1/plain/input.json",
+    "input": {
+      "length": 751,
+      "sha256": "7412fb5743342294ab70392a616e535e1121388e0c10b9c2c3aa90d821c44edf"
+    },
+    "answer": {
+      "length": 546,
+      "sha256": "cb8b471452cb1a0e9d40339ae21041e719fe8deca9f7b908ba9dcb92534dd70e"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 1,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c042-8130-7f31-9ba2-6a811df61a91",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/lab/1/why/input.json",
+    "input": {
+      "length": 4679,
+      "sha256": "d0b9c1413be376cb2602e417d6735b9674a3e251de3f90ad342451ed86f98a24"
+    },
+    "answer": {
+      "length": 650,
+      "sha256": "ad2e16693e0d695e997a8388d045248f90bfbdadf03b9d67fc2b62ed4d5aa6bd"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 2,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-84ed-7680-9444-4ab16fecc5ac",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/2/plain/input.json",
+    "input": {
+      "length": 1433,
+      "sha256": "a15b9f1ee7914e4652c93cc276dc8448ea2744eb3420b803c329913e6925a7ac"
+    },
+    "answer": {
+      "length": 840,
+      "sha256": "5ea6313c6eb94afe87526226326e32ad4d348fe004a625b2bf51219d2b87c558"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 2,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-95cb-7ea0-8f47-a3c10d3235e4",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/2/why/input.json",
+    "input": {
+      "length": 5578,
+      "sha256": "860614f741b98328491e2601d236f9f0600853d85bd6a26176eb17d4546e94b2"
+    },
+    "answer": {
+      "length": 939,
+      "sha256": "7f432befe01e98165cd492cabf912f97a5e0e2cc53ab10eb756c6121a474f335"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 3,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-a561-7ba3-8aa4-732d1815f605",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/3/plain/input.json",
+    "input": {
+      "length": 1855,
+      "sha256": "31f30a26bf858d6e8ac005ca54eaad2c736c4203a7e54119380d3d47242daee1"
+    },
+    "answer": {
+      "length": 951,
+      "sha256": "b260647eef16441eb1ee81f1d787bd8097859b68064697b075821aea45a1c8c6"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 3,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-c3f5-75b0-954f-1d5c607a6ec4",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/3/why/input.json",
+    "input": {
+      "length": 5801,
+      "sha256": "d3805abe2ce75213183c47bdaf698c6ff8ee7673802d12cea6d9993efa7275be"
+    },
+    "answer": {
+      "length": 982,
+      "sha256": "d6262a5ede3495162f0ac6cd460ae425bdd9aaedaeb8689463db1d31b4a85fa4"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 4,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-d422-7613-95e9-8d9c04348c03",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/4/plain/input.json",
+    "input": {
+      "length": 1991,
+      "sha256": "c05a187699c22377facaeee336a488e6c89e1fe49891d4c6ad1dcdc534653d38"
+    },
+    "answer": {
+      "length": 1296,
+      "sha256": "ecba1ca1bdd8f570c8a811c1fa38c8b64c3d53f9b9eadd55ec1a5b3b7bc11c2a"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 4,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-e2c2-79f0-9436-2359668d0669",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/4/why/input.json",
+    "input": {
+      "length": 6105,
+      "sha256": "b6a5073c5a94917d6660da070127cb62e859832cc0a58b6fcee2e438fd1d0a31"
+    },
+    "answer": {
+      "length": 1239,
+      "sha256": "3aa46e319ca7118a76c8b6c112c62ccea7afd7c0b947c53c5d2b79db46a27948"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 5,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c044-0352-7f20-bac3-8d7b3a498b87",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/5/plain/input.json",
+    "input": {
+      "length": 1309,
+      "sha256": "9f0ea995b67c97de5f3d9f7ade099b84d6d9477b57780835f15685fdbfe03017"
+    },
+    "answer": {
+      "length": 907,
+      "sha256": "c8c30744bdb94b5693d19f755ee4ef5c57a03af1535a5967f8f03ca2a650a9aa"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 5,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c043-f4b0-7e62-96f0-6bec071d7354",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labmir/5/why/input.json",
+    "input": {
+      "length": 5274,
+      "sha256": "416f9f020aaab26addbe4f5c2317fe3c28f16b40e8b8c2cf7553e42d1985324b"
+    },
+    "answer": {
+      "length": 971,
+      "sha256": "369bff1a26dd41909c978deb5307f1ee84b0de85663f9e9d4bfdf953859188b5"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 6,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c044-1b14-7062-b551-d25cf2dbccec",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labrust/6/plain/input.json",
+    "input": {
+      "length": 1634,
+      "sha256": "2d31a305501d70d4a2a5de72ed9983b428acd8155905d8a344d4008a7d8a6ac6"
+    },
+    "answer": {
+      "length": 995,
+      "sha256": "1a107b1fe29b3bc682c0c021c5dae61742f86a877b78342bfc40dfd6afd254ae"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 6,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c044-2caa-7861-83f2-420047bcfed0",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labrust/6/why/input.json",
+    "input": {
+      "length": 3319,
+      "sha256": "02fd32fa1e3307a6dbf8536728737c1e80d24f2df4450413588b5fc15517210f"
+    },
+    "answer": {
+      "length": 1397,
+      "sha256": "7068ccc4cf6c0e8e7d2694b62ddaab0b4aa12e954d89e4bff32e03489556d2ad"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 7,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c042-9397-7051-b84a-ba0cfee91a5c",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/lab/7/plain/input.json",
+    "input": {
+      "length": 1343,
+      "sha256": "9889f8780098cccf2e86b7ef29684c7da1b3d7c502211921ec7fe7b753a7dc80"
+    },
+    "answer": {
+      "length": 1048,
+      "sha256": "69997c83d31b96f15b60e8704b0c83bc0eb5879341ad92c9651c3f2b360d1628"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 7,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c042-a2ec-7f23-954c-cbc833418286",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/lab/7/why/input.json",
+    "input": {
+      "length": 1765,
+      "sha256": "173bf2ee7fa5a2915131982798e59cdd8c248a632bda5ee2bc1e00dd6664eb92"
+    },
+    "answer": {
+      "length": 1161,
+      "sha256": "21ab5229eefada470679b8ae0c13a392b94acc0b1dc303b17906739c98d11e3c"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 8,
+    "group": "plain",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c044-4950-7891-9040-959e31c3f017",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labrust/8/plain/input.json",
+    "input": {
+      "length": 2513,
+      "sha256": "a821cb51c9a74555ab42967089e99bff736fa6cf8a90d43689dd165b8018145e"
+    },
+    "answer": {
+      "length": 2071,
+      "sha256": "e59c3c0ab15efdf9539dd36df9f7f63ca6a8a9d0714ee5bf744e11534c47f463"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  },
+  {
+    "number": 8,
+    "group": "why",
+    "model": "gpt-6.3-astra",
+    "thinking": "high",
+    "session": "01a2c044-5a99-7270-b399-e1739736a4d8",
+    "read": "Get-Content -Raw -Encoding UTF8 -LiteralPath target/v06/labrust/8/why/input.json",
+    "input": {
+      "length": 3084,
+      "sha256": "74426608f0f6689b7e4de6104e7d4361610d7835460d5b65f64beecf86f368b3"
+    },
+    "answer": {
+      "length": 2148,
+      "sha256": "a84df0b03f2dbf53b844f653e12e72192fdabaad722db2b0da79841fb30fc2e9"
+    },
+    "extra_reads": 0,
+    "attempts": 1
+  }
+]

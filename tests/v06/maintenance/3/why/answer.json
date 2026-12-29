@@ -1,0 +1,6 @@
+{
+  "diagnosis": "MExprResult 将 move b 的所有权移到 pending（local 4）并登记到 b.Live 尾部。紧接着的 RemoveLast 提前删掉了这条清理记录。此时 Take 尚未进入，若 Step(mode)? 失败，调用方仍拥有 local 4，却在块 4 退出时漏掉了它。",
+  "before": "            b.Live.RemoveLast();\n",
+  "after": "",
+  "proof": "给定的正常 MIR 显示，Step 失败时块 4 在 Throw 前由调用方 Release local 4，成功时块 3 将 local 4 作为 move 实参传给 Take。按题述规则，删除这一行后，Step 失败时 pending 仍存活，调用方按 Live 逆序清理它一次。若 Step 成功，Take 在入口即消耗 pending。Take 正常返回时由 Take 清理 b，进入后抛错时也由 Take 在错误退出路径清理 b。两条路径上调用方都跳过已移交的值。原值已移入 pending，全程无需复制或额外释放。以上是根据所给 MIR 和规则推断的修复效果，未运行测试。"
+}

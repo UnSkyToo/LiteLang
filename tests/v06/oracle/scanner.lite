@@ -1,0 +1,32 @@
+import syntax.scanner;
+
+void Read(string source, bool body) {
+    var cursor = scanner.CreateCursor();
+    match (scanner.Next(source, mut cursor)) {
+        Err(error) => { print($"{error.Code}:{scanner.Offset(cursor)}"); }
+        Ok(step) => {
+            match (step) {
+                scanner.LexStep.End(at) => { print($"end:{at.Start}:{scanner.Offset(cursor)}"); }
+                scanner.LexStep.Found(token) => {
+                    print($"found:{token.Location.Start}:{scanner.Offset(cursor)}");
+                    if (body) {
+                        match (scanner.NextStringPart(source, mut cursor, token)) {
+                            Ok(part) => { print($"text:{part.Value.ByteLength}:{scanner.Offset(cursor)}"); }
+                            Err(diag) => { print($"{diag.Code}:{diag.Location.Start}:{diag.Location.End}:{scanner.Offset(cursor)}"); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+int Main() {
+    Read(" abc7", false);
+    Read("  ", false);
+    Read(" @", false);
+    Read("\"中文\"", true);
+    Read("\"a\\n\"", true);
+    Read("\"a\\q\"", true);
+    return 42;
+}

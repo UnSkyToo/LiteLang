@@ -1,0 +1,57 @@
+import std.process;
+import std.env;
+import std.io;
+
+enum Failure { Environment(env.EnvError), Run(process.ProcessError) }
+
+int Child(List<string> args) throws io.OutputError {
+    if (args[0] == "slow") {
+        io.WriteErrorLine("ready")?;
+        var count = 0;
+        while (count < 10000000) {
+            match (env.Get("MISSING_ORACLE_KEY")) {
+                Ok(_) => { count += 1; }
+                Err(_) => { return 1; }
+            }
+        }
+        return 2;
+    }
+    foreach (let arg in args) { io.WriteLine(arg)?; }
+    io.FlushStdout()?;
+    io.WriteErrorLine("err")?;
+    return 19;
+}
+
+int Parent() throws Failure {
+    let exe = env.ExecutablePath()?(Failure.Environment);
+    let cwd = env.CurrentDirectory()?(Failure.Environment);
+    let args = ["", "a b", "\"", "中文", "\\"];
+    let echo = process.Run(process.RunSpec(exe, args, cwd, process.Environment.Explicit,
+        [], [], 64, 64, 5000))?(Failure.Run);
+    match (echo.Termination) {
+        process.Termination.Exited(code) => { print($"exit {code}"); }
+        process.Termination.TimedOut => { return 1; }
+    }
+    if (echo.Stdout.Truncated || echo.Stderr.Truncated) { return 2; }
+    print($"bytes {echo.Stdout.Total} {echo.Stderr.Total}");
+    foreach (let b in echo.Stdout.Bytes) { print($"out {b.ToInt()}"); }
+    foreach (let b in echo.Stderr.Bytes) { print($"err {b.ToInt()}"); }
+    let slow = process.Run(process.RunSpec(exe, ["slow"], cwd, process.Environment.Explicit,
+        [], [], 64, 64, 300))?(Failure.Run);
+    match (slow.Termination) {
+        process.Termination.Exited(_) => { return 3; }
+        process.Termination.TimedOut => {
+            if (slow.Stderr.Total != 6 || slow.Stderr.Truncated || slow.Stdout.Total != 0) { return 4; }
+            foreach (let b in slow.Stderr.Bytes) { print($"ready {b.ToInt()}"); }
+            print("timeout");
+        }
+    }
+    return 42;
+}
+
+int Main(List<string> args) {
+    if (args.Count > 0) {
+        return match (Child(args)) { Ok(n) => n, Err(_) => 5 };
+    }
+    return match (Parent()) { Ok(n) => n, Err(_) => 6 };
+}

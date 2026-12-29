@@ -1,0 +1,27 @@
+type Box<T> {
+    T? Item;
+
+    T? Pick(int n) {
+        if (n == 0) { return None; }
+        return this.Item;
+    }
+}
+
+int Mark(int n) {
+    print($"mark {n}");
+    return n;
+}
+
+int Main() {
+    let empty: Box<int>? = None;
+    let full = Some(Box<int>(Some(20)));
+    let outer: Option<int?> = Some(None);
+    if (empty?.Pick(Mark(9)) != None) { return 1; }
+    if (outer == None) { return 2; }
+    let a = full?.Item ?? Mark(7);
+    let b = full?.Pick(Mark(0)) ?? Mark(22);
+    let c = full?.Pick(Mark(1)) ?? Mark(8);
+    let d = Some([a, b])?.TryGet(1) ?? Mark(11);
+    if (c != a || b != d) { return 3; }
+    return a + b;
+}

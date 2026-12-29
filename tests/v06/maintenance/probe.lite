@@ -1,0 +1,14 @@
+bool Read(string s) {
+    print("read");
+    return s.ByteAt(0) == b'A';
+}
+
+int Main(List<string> args) {
+    let text = args[0];
+    print("start");
+    if (Read(text) && text.ByteLength > 0) {
+        print("match");
+    }
+    print("end");
+    return 42;
+}

@@ -1,0 +1,24 @@
+key enum Part { End, Text(string), Number(int) }
+key type Label { byte Tag; Part Item; }
+key type Marker {}
+
+int Main() {
+    let first = Label(b'A', Part.Text("a" + "b"));
+    let other = Label(b'A', Part.Text("xab".SliceBytes(1, 3)));
+    let numbers = Label(b'A', Part.Number(0));
+    let end = Label(b'A', Part.End);
+    let table = Dictionary { first: 20, numbers: 2, end: 22 };
+    if (first != other || numbers == end || table[numbers] != 2) { return 1; }
+
+    var tags = ListBuilder<Marker>();
+    tags.Add(Marker());
+    let empty = tags.RemoveLast();
+    let both = Dictionary { empty: Marker() };
+    if (both[Marker()] != Marker() || both.Count != 1) { return 2; }
+
+    let absent = Option<Option<int>>.None;
+    let present = Some(Option<int>.None);
+    let states = Set { absent, present, Some(Some(0)), absent };
+    if (states.Count != 3 || !states.Contains(present)) { return 3; }
+    return table[other] + table[end];
+}

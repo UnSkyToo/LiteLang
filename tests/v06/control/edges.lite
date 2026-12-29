@@ -1,0 +1,52 @@
+enum Inner { Bad(int) }
+enum Outer { Wrapped(Inner) }
+
+mutable type Counter {
+    mut int Value;
+
+    mut void Add(int x) throws Inner {
+        print($"add {x}");
+        this.Value += x;
+        if (x == 2) { throw Inner.Bad(2); }
+    }
+}
+
+int Step(int mode) throws Inner {
+    print($"step {mode}");
+    if (mode == 1) { throw Inner.Bad(1); }
+    return mode;
+}
+
+int Compute(mut Counter sum, int mode) throws Outer {
+    foreach (let marker in [1, 2]) {
+        sum.Add({
+            foreach (let n in [0, 1, 2]) {
+                if (n == 0) { continue; }
+                if (n == 1) { yield Step(mode)?(Outer.Wrapped); }
+                print("unreachable");
+            }
+            yield 99;
+        })?(Outer.Wrapped);
+        break;
+    }
+    return sum.Value;
+}
+
+int Main() {
+    var sum = Counter(37);
+    foreach (let mode in [1, 2, 3]) {
+        match (Compute(mut sum, mode)) {
+            Err(reason) => {
+                match (reason) {
+                    Outer.Wrapped(problem) => {
+                        match (problem) {
+                            Inner.Bad(x) => { print($"bad {x} at {sum.Value}"); }
+                        }
+                    }
+                }
+            }
+            Ok(value) => { print($"ok {value}"); }
+        }
+    }
+    return sum.Value;
+}

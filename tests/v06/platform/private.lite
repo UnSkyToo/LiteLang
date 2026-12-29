@@ -1,0 +1,7 @@
+import std.fs;
+
+void Unwrap(move fs.TempDir work) {
+    let fs.TempDir { Handle: handle } = move work;
+}
+
+int Main() { return 0; }

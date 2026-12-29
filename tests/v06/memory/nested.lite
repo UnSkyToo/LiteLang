@@ -1,0 +1,22 @@
+enum Text { Label(string), Empty, Count(int) }
+
+mutable type Leaf {
+    int Value;
+    Text Choice;
+    List<int> Items;
+    mut Shared<Leaf>? Next;
+}
+
+mutable type Pair {
+    bool Flag;
+    Shared<Leaf> Left;
+    Shared<Leaf> Right;
+}
+
+int Main() {
+    let pair = shared Pair(true,
+        shared Leaf(20, Text.Label("L" + "!"), [20], null),
+        shared Leaf(22, Text.Count(123), [22], null));
+    let force = shared Leaf(0, Text.Empty, [], null);
+    return pair.Left.Items[0] + pair.Right.Items[0] + force.Value;
+}

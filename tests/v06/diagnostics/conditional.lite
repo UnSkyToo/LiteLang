@@ -1,0 +1,7 @@
+mutable type Node { Shared<Node>? Next; }
+int Main(List<string> args) {
+    if (args.Count > 0) {
+        let tree = shared Node(shared Node(shared Node(null)));
+    }
+    return 0;
+}

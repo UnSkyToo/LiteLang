@@ -1,6 +1,6 @@
 # 在 LiteLang 中协作
 
-LiteLang v0.5.0 已有 Windows x64 原生编译器、独立词法器、解析器、名称解析器、类型与所有权检查器，以及语义查询和受限源码修改工具。目标是兼顾执行速度和部署体积。开发以 AI 为主，人通过接口、示例和验证结果审查行为。
+LiteLang v0.6.0 有 Windows x64 原生编译器、独立词法器、解析器、名称解析器、类型与所有权检查器、原生构建驱动，以及语义查询和受限源码修改工具。目标是兼顾执行速度和部署体积。开发以 AI 为主，人通过接口、示例和验证结果审查行为。
 
 ## 按任务读取上下文
 
@@ -14,12 +14,16 @@ LiteLang v0.5.0 已有 Windows x64 原生编译器、独立词法器、解析器
 
 目录模块、名称和集合从 [v0.4.0](docs/design/v0.4.0/README.md) 和[上版迁移清单](docs/design/v0.4.0/migration.md)进入。`tests/fixtures/v04` 固定 `dd9983c` 的三目标工程、标准库、旧断言和对照输入。保留旧包、报告和评审材料，历史 2,407 处延后使用只适用于这份冻结工程。
 
-本轮按 [v0.5.0](docs/design/v0.5.0/README.md) 的决策 0033–0040 及补充选择开发。先查[语言规则](docs/design/v0.5.0/language.md)与[迁移清单](docs/design/v0.5.0/migration.md)，再按[实施计划](docs/design/v0.5.0/implementation.md)和[验收清单](docs/design/v0.5.0/acceptance.md)定位任务。类型与实例身份限于同一快照。分别验证所属类型和方法实参、全部契约来源、具体调用边、捕获权限、循环回边与退出清理。用 [batch.lite 的完整示例](docs/design/v0.5.0/README.md)核对调用、反例与原生行为。
+[v0.5.0](docs/design/v0.5.0/README.md) 的决策 0033–0040、[语言规则](docs/design/v0.5.0/language.md)与[迁移清单](docs/design/v0.5.0/migration.md)是现有语言基线。类型与实例身份限于同一快照。分别验证所属类型和方法实参、全部契约来源、具体调用边、捕获权限、循环回边与退出清理。用 [batch.lite 的完整示例](docs/design/v0.5.0/README.md)核对调用、反例与原生行为。
 
-自举清单 `selfhost/lite.toml` 包含 lexer、parser、resolver、checker。修改可导入的 `std/*.lite` 后运行 `python -I tools/embed_std.py` 同步标准库原文。语法、绑定或检查改动要同时复核 Rust、LiteLang 和独立手写期望。
+本轮按 [v0.6.0 开工方案](docs/design/v0.6.0/README.md)、决策 0041–0050 和[整合范围](docs/design/v0.6.0/integration.md)实施。先按 [M0–M7 分工](docs/design/v0.6.0/implementation.md)和 [A01–A36 验收](docs/design/v0.6.0/acceptance.md)定位任务，再读对应专题。`2bbf492` 是四目标历史基线，9,747 处补全只对应这份冻结输入。当前工程包含 `native = "cmd.native"` 后重新核对全部目标，区分规划、实现和实测结果。
+
+修改可导入的 `std/*.lite` 后运行 `python -I tools/embed_std.py` 同步标准库原文。语法、绑定或检查改动要同时复核 Rust、LiteLang 和独立手写期望。
 
 - 对照词法 v1、[语法事件约定](docs/design/v0.3.0/protocol.md)的 [v2](tests/v03_protocol/nodes-v2.txt) 历史投影和 [v3](tests/v03_protocol/nodes-v3.txt) 新节点、[名称事件 v1](docs/design/v0.4.0/events.md) 与[类型事件 v1](tests/checker/protocol.md)。保持原始 UTF-8 字节半开区间，名称阶段的 `deferred` 成员留给检查阶段补全。
-- [独立 checker](docs/design/v0.5.0/checker.md) 直接读清单、源码和同版内嵌标准库。分别检查四个目标及其合并结果，核对明细和 `--count-only` 汇总。不可调用其他前端或载入预生成答案。`checker-reference.exe` 仅作测试对照。默认检查、查询、重构和原生生成由 Rust 种子承担。
+- [独立 checker](docs/design/v0.5.0/checker.md) 直接读清单、源码和同版内嵌标准库。分别检查各目标及其合并结果，核对明细和 `--count-only` 汇总。不可调用其他前端或载入预生成答案。`checker-reference.exe` 仅作测试对照。默认检查、查询、重构和原生生成由 Rust 种子承担。
+- [独立 native](docs/design/v0.6.0/backend.md) 直接使用进程内的语义事实。按[验证契约](docs/design/v0.6.0/verification.md)核对控制流、移交、清理、根、ABI 和原生副作用。显式选新后端时不能回退。A32 必须移走种子、其他前端、Python、预生成输入及缓存，由 LiteLang 驱动独立从源码构建词法器，再用[扫描规则改动](docs/experiments/lexer-rebuild-v0.5.0.md)复核。完整自举后续单独验收。
+- 失败要保留可重放输入、独立预期与首次可见差异。不得只为匹配新实现刷新预期或移除语料。区分编译器内部错误、源码错误、尚未支持、分歧与未完成验证。
 
 检查改名、影响分析或修复行为时，复核[查询契约](docs/design/v0.4.0/queries.md)、[类型解释与诊断引用](docs/design/v0.5.0/type-queries.md)、[多目标覆盖和写入保护](docs/design/v0.4.0/context.md)以及[修复与回滚](docs/design/v0.3.0/fix.md)。旧命令默认 JSON v1，另测显式 v2。新入口 `type`、`ownership`、`explain` 和 `context --intent fix` 用 v2。分开核对可靠事实、受阻范围和分页，预算包含末尾 LF。单个目标的完整结果不能代替项目覆盖。陈旧引用、游标、分页结果和外部候选均不能授权写入。`impact --patch` 的检查结论与实际运行验证分开报告。
 
@@ -39,7 +43,7 @@ LiteLang v0.5.0 已有 Windows x64 原生编译器、独立词法器、解析器
 
 ## 交付前
 
-- 运行 `cargo test --locked`。原生验证和发布检查见[项目首页](README.md)。并行任务共用默认 `target` 与 `target/llvm`，可设 `CARGO_BUILD_JOBS=2`、`RUST_TEST_THREADS=2`，临时产物分放 `target/v05/<任务名>`。分工验证时由集成负责人统一跑全套并生成发布报告。
+- 运行 `cargo test --locked`。原生验证和发布检查见[项目首页](README.md)和[当版验收清单](docs/design/v0.6.0/acceptance.md)。原生工具在 `target/toolchain`，修改运行库后用 `tools/setup-runtime.ps1` 重建四份归档。保留 `target/llvm` 作旧版对照。并行任务共用默认 `target`，可设 `CARGO_BUILD_JOBS=2`、`RUST_TEST_THREADS=2`，临时产物分放 `target/v06/<任务名>`。分工验证时由集成负责人统一跑全套并生成发布报告。
 - 文档变更检查源码和解压目录两处的相对链接、示例字节、命令坐标及状态标注。`cargo test --locked --test docs` 定向核对示例，`python -I tools/check_delivery.py` 检查工作区，最终包再加 `--packages`。
 - 用 `git status --short --untracked-files=all` 清点文件，逐份审查 `git diff`、`git diff --cached` 和未跟踪文件。运行 `git diff --check` 和 `git diff --cached --check`。这两条命令都不覆盖未跟踪文件。保留他人改动，提交、打标签和推送分别按授权执行。
 - 说明实际做过的检查、没有验证的假设和剩余风险。实验计划与实测结果分开写。

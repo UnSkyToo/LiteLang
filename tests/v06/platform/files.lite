@@ -1,0 +1,114 @@
+import std.fs;
+import std.env;
+import std.path;
+
+int Write(path.Path file, ListView<byte> data) throws fs.WriteError {
+    let guard = fs.Lock(file)?;
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?;
+    writer.WriteUtf8("a")?;
+    writer.WriteBytes(data)?;
+    fs.Commit(move writer)?;
+    fs.Unlock(move guard)?;
+    let next = fs.Lock(file)?;
+    match (fs.Lock(file)) {
+        Ok(_) => { return 15; }
+        Err(_) => {}
+    }
+    fs.Unlock(move next)?;
+    match (fs.WriteUtf8(file, "bad", fs.WriteMode.CreateNew)) {
+        Ok => { return 1; }
+        Err(error) => {
+            match (error) {
+                fs.WriteError.Failed(info) => { if (info.State != 0 || info.Code == 0) { return 2; } }
+            }
+        }
+    }
+    let cancelled = fs.BeginWrite(file, fs.WriteMode.CreateOrReplace)?;
+    fs.Abort(move cancelled)?;
+    var abandoned = fs.BeginWrite(file, fs.WriteMode.CreateOrReplace)?;
+    abandoned.WriteUtf8("never installed")?;
+    return 0;
+}
+
+int Read(path.Path file) throws fs.FsError {
+    let bytes = fs.ReadPrefix(file, 100)?;
+    if (bytes.Count != 3 || bytes[0] != b'a' || bytes[1] != 0 || bytes[2] != 255) { return 3; }
+    let first = fs.ReadPrefix(file, 1)?;
+    if (first.Count != 1) { return 4; }
+    match (fs.ReadUtf8(file, 3)) {
+        Ok(_) => { return 5; }
+        Err(_) => {}
+    }
+    let before = fs.Generation(file)?;
+    if (before == "") { return 6; }
+    match (fs.WriteUtf8(file, "abc", fs.WriteMode.CreateOrReplace)) {
+        Err(_) => { return 7; }
+        Ok => {}
+    }
+    let digest = fs.FileDigest(file)?;
+    if (before == fs.Generation(file)? || digest != fs.TextDigest("abc")? ||
+        digest != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { return 8; }
+    return 0;
+}
+
+int Probe(path.Path parent) throws fs.TempError {
+    let work = fs.CreateTempDirIn(parent, "lite-")?;
+    let root = work.Path();
+    // Transfer responsibility for a nested directory to its parent.
+    let nested = fs.CreateTempDirIn(root, "kept-")?;
+    let nestedPath = fs.KeepTempDir(move nested)?;
+    match (fs.EnsureDirectory(nestedPath)) {
+        Err(_) => { return 16; }
+        Ok => {}
+    }
+    match (path.Join(root, "样例.bin")) {
+        Err(_) => { return 9; }
+        Ok(file) => {
+            let data = [b'\0', b'\xFF'];
+            match (Write(file, data[..])) {
+                Err(error) => {
+                    match (error) {
+                        fs.WriteError.Failed(info) => { print($"write {info.Stage} {info.Code} {info.State}"); }
+                    }
+                    return 10;
+                }
+                Ok(status) => { if (status != 0) { return status; } }
+            }
+            match (Read(file)) {
+                Err(_) => { return 11; }
+                Ok(status) => { if (status != 0) { return status; } }
+            }
+            match (fs.WriteBytes(file, data[..], fs.WriteMode.CreateOrReplace)) {
+                Err(_) => { return 17; }
+                Ok => {}
+            }
+            match (fs.ReadBytes(file, 2)) {
+                Err(_) => { return 18; }
+                Ok(raw) => {
+                    if (raw.Count != 2 || raw[0] != 0 || raw[1] != 255) { return 19; }
+                }
+            }
+        }
+    }
+    fs.CloseTempDir(move work)?;
+    match (fs.ReadDir(root)) {
+        Ok(_) => { return 12; }
+        Err(_) => {}
+    }
+    return 0;
+}
+
+int Main() {
+    return match (env.CurrentDirectory()) {
+        Ok(parent) => match (Probe(parent)) {
+            Ok(code) => code,
+            Err(error) => match (error) {
+                fs.TempError.Failed(info) => {
+                    print($"temp {info.Stage} {info.Code} {info.State}");
+                    yield 13;
+                }
+            }
+        },
+        Err(_) => 14
+    };
+}

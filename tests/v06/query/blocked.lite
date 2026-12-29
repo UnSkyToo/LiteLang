@@ -1,0 +1,11 @@
+int Take(move ListBuilder<int> data) { return data.Count; }
+
+int Broken(bool flag) {
+    var b = ListBuilder<int>();
+    if (flag) { let taken = Take(move b); }
+    return b.Count;
+}
+
+int Main() {
+    return 6 * 7;
+}

@@ -84,7 +84,20 @@ impl<'a> Checker<'a, '_> {
             } else {
                 "块表达式至少需要一个可达的 yield"
             };
-            let end = Span::at(span.file, span.end.saturating_sub(1), span.end);
+            // Parentheses widen the expression span. Only scan the gap
+            // after the final statement, where a comment can also contain }.
+            let mut end = Span::at(span.file, span.end.saturating_sub(1), span.end);
+            if let Some(file) = self.symbols.sources.and_then(|s| s.files.get(span.file))
+                && file.text.as_bytes().get(end.start) != Some(&b'}')
+            {
+                let start = block.last().map_or(span.start, |stmt| stmt.span.end);
+                let tail = Span { start, ..span };
+                if let Some(brace) = crate::project::tokens::Tokens::new(&file.text, tail, &[])
+                    .find(|token| token.text == "}")
+                {
+                    end = brace.span;
+                }
+            }
             self.errors
                 .push(Diagnostic::new("E0704", end, message).related(span, "block_expression"));
         }

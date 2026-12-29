@@ -1,0 +1,10 @@
+int Take(move ListBuilder<int> b) { return b[0]; }
+
+int Run(bool give) {
+    var b = ListBuilder<int>();
+    b.Add(20);
+    if (give) { let n = Take(move b); }
+    return 21;
+}
+
+int Main() { return Run(true) + Run(false); }

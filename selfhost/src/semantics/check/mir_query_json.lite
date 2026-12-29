@@ -1,0 +1,268 @@
+// Wire identities are scoped to the snapshot and concrete instance. Never
+// expose identity.Next() tokens, which cannot be reused by a later process.
+string MQSite(World w, Site at) {
+    if (!ReportSite(w, at)) { return "null"; }
+    return MSource(w, at);
+}
+
+string MQText(World w, Site at) {
+    if (!ReportSite(w, at) || at.End - at.Start > 256) { return "null"; }
+    let text = w.Project.Files[at.File].Text;
+    if (at.End > text.ByteLength) { return "null"; }
+    return MJson(text.SliceBytes(at.Start, at.End));
+}
+
+string MQType(World w, Ty t) {
+    if (!w.Types.Valid(t)) { return "null"; }
+    return $"{{\"id\":{t.Row},\"name\":{MJson(Display(w, t))}}}";
+}
+
+string MQTypes(World w, List<Ty> types) {
+    var text = StringBuilder();
+    text.Append("[");
+    var first = true;
+    foreach (let ty in types) {
+        if (!first) { text.Append(","); }
+        text.Append(MQType(w, ty));
+        first = false;
+    }
+    text.Append("]");
+    return string.From(move text);
+}
+
+string MQStage(MStage stage) {
+    return match (stage) {
+        MStage.Built => "built", MStage.Checked => "checked",
+        MStage.Cleaned => "cleaned", MStage.Concrete => "concrete"
+    };
+}
+
+string MQInstance(World w, int index) {
+    let item = w.Instances[index];
+    let body = w.Bodies[item.Body];
+    var at = w.Location(body.Def);
+    var name = w.Name(body.Def);
+    if (body.Def < 0) { at = body.At; name = "<lambda>"; }
+    let owner = MQTypes(w, item.OwnerArgs);
+    let args = MQTypes(w, item.Args);
+    return $"{{\"instance\":{index},\"body\":{item.Body},\"function\":{MJson(name)},\"declaration\":{MQSite(w, at)},\"owner_arguments\":{owner},\"type_arguments\":{args}}}";
+}
+
+string MQMode(MMode mode) {
+    return match (mode) {
+        MMode.Read => "read", MMode.Mut => "mut", MMode.Copy => "copy", MMode.Move => "move"
+    };
+}
+
+string MQPlace(World w, MPlace p) {
+    if (!MPresent(p)) { return "null"; }
+    var text = StringBuilder();
+    text.Append($"{{\"local\":{p.Root.Row},\"type\":{MQType(w, p.Type)},\"path\":[");
+    var first = true;
+    foreach (let step in p.Path) {
+        if (!first) { text.Append(","); }
+        let kind = match (step.Kind) {
+            MProjection.Field(n) => $"\"field\":{n}",
+            MProjection.Payload(tag) => $"\"payload\":{tag}",
+            MProjection.Deref => "\"deref\":true"
+        };
+        text.Append($"{{{kind},\"type\":{MQType(w, step.Type)}}}");
+        first = false;
+    }
+    text.Append("]}");
+    return string.From(move text);
+}
+
+string MQArgs(World w, List<MArg> args) {
+    var text = StringBuilder();
+    text.Append("[");
+    var first = true;
+    foreach (let arg in args) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"mode\":\"{MQMode(arg.Mode)}\",\"place\":{MQPlace(w, arg.Place)}}}");
+        first = false;
+    }
+    text.Append("]");
+    return string.From(move text);
+}
+
+string MQLocal(World w, MirBody body, int row) {
+    let slot = body.Locals[row];
+    let kind = match (slot.Kind) {
+        MStorage.Input(n) => $"\"input\",\"index\":{n}",
+        MStorage.Capture(n) => $"\"capture\",\"index\":{n}",
+        MStorage.Binding => "\"binding\"", MStorage.Temp => "\"temp\"",
+        MStorage.Value(id) => $"\"value\",\"index\":{id.Row}"
+    };
+    let name = MJson(w.Name(slot.Def));
+    let decl = MQSite(w, w.Location(slot.Def));
+    return $"{{\"local\":{row},\"type\":{MQType(w, slot.Type)},\"storage\":{kind},\"mode\":{MJson(slot.Mode)},\"name\":{name},\"declaration\":{decl},\"source\":{MQSite(w, slot.At)}}}";
+}
+
+string MQCallee(World w, MCallee target) {
+    return match (target) {
+        MCallee.Direct(n) => $"{{\"direct\":{n},\"name\":{MJson(w.Name(w.Bodies[w.Instances[n].Body].Def))}}}",
+        MCallee.Indirect(t) => $"{{\"indirect\":{MQType(w, t)}}}",
+        MCallee.Builtin(name) => $"{{\"builtin\":{MJson(name)}}}"
+    };
+}
+
+// Exhaustive matches keep the query and the graph vocabulary in sync.
+string MQOp(World w, MOp op) {
+    return match (op) {
+        MOp.Integer(n) => $"\"Integer\",\"value\":{n}",
+        MOp.Text(s) => $"\"Text\",\"value\":{MJson(s)}",
+        MOp.Unary(s) => $"\"Unary\",\"operator\":{MJson(s)}",
+        MOp.Binary(s) => $"\"Binary\",\"operator\":{MJson(s)}",
+        MOp.Convert => "\"Convert\"", MOp.Assign => "\"Assign\"",
+        MOp.Replace => "\"Replace\"", MOp.Record => "\"Record\"",
+        MOp.Variant(tag) => $"\"Variant\",\"tag\":{tag}",
+        MOp.Allocate => "\"Allocate\"",
+        MOp.Address(n) => $"\"Address\",\"instance_ref\":{n}",
+        MOp.Invoke(target) => $"\"Invoke\",\"callee\":{MQCallee(w, target)}",
+        MOp.Tag => "\"Tag\"",
+        MOp.Reserve(id) => $"\"Reserve\",\"loan\":{id.Row}",
+        MOp.Activate(id) => $"\"Activate\",\"loan\":{id.Row}",
+        MOp.Cancel(id) => $"\"Cancel\",\"loan\":{id.Row}",
+        MOp.EndLoan(id) => $"\"EndLoan\",\"loan\":{id.Row}",
+        MOp.End => "\"End\"", MOp.Retain => "\"Retain\"",
+        MOp.Release => "\"Release\"", MOp.ReleaseIfLive => "\"ReleaseIfLive\"",
+        MOp.Root => "\"Root\"", MOp.Unroot => "\"Unroot\""
+    };
+}
+
+string MQInstruction(World w, MirBody body, int row) {
+    let item = body.Code[row];
+    let source = MQSite(w, item.At);
+    let op = MQOp(w, item.Op);
+    return $"{{\"instruction\":{row},\"op\":{op},\"role\":{MJson(item.Role)},\"source\":{source},\"out\":{MQPlace(w, item.Out)},\"args\":{MQArgs(w, item.Args)}}}";
+}
+
+string MQSwitch(World w, MSwitch table) {
+    var text = StringBuilder();
+    text.Append($"\"Switch\",\"place\":{MQPlace(w, table.Place)},\"arms\":[");
+    var first = true;
+    foreach (let arm in table.Arms) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"tag\":{arm.Tag},\"target\":{arm.Target.Row}}}");
+        first = false;
+    }
+    text.Append("]");
+    return string.From(move text);
+}
+
+string MQTerm(World w, MBlock block) {
+    let op = match (block.Term) {
+        MTerm.Open => "\"Open\"",
+        MTerm.Goto(id) => $"\"Goto\",\"target\":{id.Row}",
+        MTerm.Branch(b) => $"\"Branch\",\"test\":{MQPlace(w, b.Test)},\"yes\":{b.Yes.Row},\"no\":{b.No.Row}",
+        MTerm.Switch(s) => MQSwitch(w, s),
+        MTerm.TryCall(t) => {
+            let call = t.Call;
+            let callee = MQCallee(w, call.Target);
+            let args = MQArgs(w, call.Args);
+            yield $"\"TryCall\",\"callee\":{callee},\"args\":{args},\"out\":{MQPlace(w, call.Out)},\"error\":{MQPlace(w, t.Error)},\"ok\":{t.Ok.Row},\"err\":{t.Err.Row}";
+        },
+        MTerm.Return(p) => $"\"Return\",\"place\":{MQPlace(w, p)}",
+        MTerm.Throw(p) => $"\"Throw\",\"place\":{MQPlace(w, p)}",
+        MTerm.Unreachable => "\"Unreachable\""
+    };
+    return $"{{\"op\":{op},\"source\":{MQSite(w, block.At)}}}";
+}
+
+string MQLayout(World w, TypeLayout layout) {
+    var text = StringBuilder();
+    text.Append($"{{\"type\":{MQType(w, layout.Type)},\"kind\":{MJson(layout.Kind)},\"llvm\":{MJson(layout.Ll)},\"platform\":{layout.Platform}");
+    text.Append($",\"size\":{layout.Size},\"align\":{layout.Align},\"stride\":{layout.Stride},\"payload\":{layout.Payload}");
+    text.Append($",\"drop\":{layout.Drop},\"trace\":{layout.Trace},\"variants\":{MQTypes(w, layout.Variants)},\"fields\":[");
+    var first = true;
+    foreach (let field in layout.Fields) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"name\":{MJson(w.Name(field.Def))},\"type\":{MQType(w, field.Type)},\"offset\":{field.Offset}}}");
+        first = false;
+    }
+    text.Append("]}");
+    return string.From(move text);
+}
+
+string MQAbi(World w, FnAbi plan) {
+    var text = StringBuilder();
+    text.Append($"{{\"symbol\":{MJson(plan.Symbol)},\"result\":{MQType(w, plan.Result)},\"throws\":{MQType(w, plan.Throws)},\"ret\":{MJson(plan.Ret)}");
+    text.Append($",\"out\":{plan.Out},\"env\":{plan.Env},\"external\":{plan.External},\"params\":[");
+    var first = true;
+    foreach (let p in plan.Params) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"role\":{MJson(p.Role)},\"input\":{p.Input},\"mode\":{MJson(p.Mode)},\"type\":{MQType(w, p.Type)},\"llvm\":{MJson(p.Ll)},\"align\":{p.Align}}}");
+        first = false;
+    }
+    text.Append("]}");
+    return string.From(move text);
+}
+
+void MQBody(World w, MirBody body, mut StringBuilder text) {
+    text.Append($"{{\"instance\":{body.Instance},\"body\":{body.Body.Row},\"stage\":\"{MQStage(body.Stage)}\",\"entry\":{body.Entry.Row}");
+    let sig = body.Sig;
+    text.Append($",\"signature\":{{\"receiver\":{MQType(w, sig.Receiver)},\"result\":{MQType(w, sig.Result)},\"throws\":{MQType(w, sig.Throws)},\"inputs\":[");
+    var comma = false;
+    foreach (let input in sig.Inputs) {
+        if (comma) { text.Append(","); }
+        text.Append($"{{\"type\":{MQType(w, input.Type)},\"mode\":{MJson(input.Mode)},\"source\":{MQSite(w, w.Location(input.Def))}}}");
+        comma = true;
+    }
+    text.Append("]},\"locals\":[");
+    var i = 0;
+    while (i < body.Locals.Count) {
+        if (i > 0) { text.Append(","); }
+        text.Append(MQLocal(w, body, i));
+        i += 1;
+    }
+    text.Append("],\"blocks\":[");
+    var first = true;
+    foreach (let block in body.Blocks) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"block\":{block.Id.Row},\"first\":{block.First},\"end\":{block.End},\"term\":{MQTerm(w, block)}}}");
+        first = false;
+    }
+    text.Append("],\"code\":[");
+    i = 0;
+    while (i < body.Code.Count) {
+        if (i > 0) { text.Append(","); }
+        text.Append(MQInstruction(w, body, i));
+        i += 1;
+    }
+    text.Append("]}");
+}
+
+string MQDump(World w, List<MirBody> bodies, AbiPlan abi, NativeOptions options, string snapshot) {
+    var text = StringBuilder();
+    text.Append($"{{\"version\":2,\"command\":\"emit_mir\",\"snapshot\":{MJson(snapshot)},\"target\":{MJson(MQTarget(w))},\"mir_opt\":{options.Optimize},\"instances\":[");
+    var i = 0;
+    while (i < w.Instances.Count) {
+        if (i > 0) { text.Append(","); }
+        text.Append($"{{\"identity\":{MQInstance(w, i)},\"abi\":{MQAbi(w, abi.Functions[i])}}}");
+        i += 1;
+    }
+    text.Append("],\"layouts\":[");
+    var first = true;
+    foreach (let entry in abi.Layouts) {
+        if (!first) { text.Append(","); }
+        text.Append(MQLayout(w, entry.Value));
+        first = false;
+    }
+    text.Append("],\"callbacks\":[");
+    first = true;
+    foreach (let entry in abi.Callbacks) {
+        if (!first) { text.Append(","); }
+        text.Append($"{{\"type\":{MQType(w, entry.Key)},\"abi\":{MQAbi(w, entry.Value)}}}");
+        first = false;
+    }
+    text.Append("],\"bodies\":[");
+    first = true;
+    foreach (let body in bodies) {
+        if (!first) { text.Append(","); }
+        MQBody(w, body, mut text);
+        first = false;
+    }
+    text.Append("]}");
+    return string.From(move text);
+}

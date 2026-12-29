@@ -1,0 +1,8 @@
+int Pick(bool flag) {
+    let x = {
+        if (flag) { yield 42; }
+    };
+    return x;
+}
+
+int Main() { return Pick(true); }

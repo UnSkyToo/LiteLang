@@ -1,0 +1,39 @@
+import std.ascii;
+import std.identity;
+import std.io;
+
+int Echo(string input) throws io.OutputError {
+    let before = identity.Next();
+    let after = identity.Next();
+    if (before == after) { return 3; }
+    let n = input.ByteLength;
+    if (n == 0) {
+        io.WriteErrorLine("empty")?;
+        return 4;
+    }
+    let first = input.ByteAt(0);
+    let scalar = input.CharAtByte(0);
+    let rest = input.ViewBytes(scalar.Utf8Length, n);
+    let hex = ascii.IsHexDigit(first);
+    var output = StringBuilder();
+    output.Append($"[{n}/{input.RuneCount()} {first} {hex}] ");
+    output.AppendChar(scalar);
+    output.Append(rest.ToOwned());
+    io.Write(string.From(move output))?;
+    io.FlushStdout()?;
+    return 42;
+}
+
+int Main() {
+    return match (io.ReadStdinUtf8()) {
+        Ok(text) => match (Echo(text)) { Ok(status) => status, Err(_) => 5 },
+        Err(error) => match (error) {
+            io.InputError.InvalidUtf8(at) => {
+                print($"bad {at.Start}..{at.End}/{at.InputLength}");
+                yield 6;
+            },
+            io.InputError.IoError(_) => 7,
+            io.InputError.TooLarge(_) => 8
+        }
+    };
+}

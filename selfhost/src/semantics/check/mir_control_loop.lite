@@ -1,0 +1,142 @@
+import syntax.ast;
+
+void MCJump(mut MBuilder b, bool stop, Site at) {
+    let top = b.Loops.Count - 1;
+    if (top < 0) { b.Fail(at, "missing loop target"); return; }
+    let loop = b.Loops[top];
+    MCUnwind(mut b, loop.Depth, loop.Loans, at);
+    if (stop) {
+        b.Loops[top] = loop with { Breaks = true };
+        b.Seal(MTerm.Goto(loop.Stop), at);
+    } else {
+        b.Loops[top] = loop with { Continues = true };
+        b.Seal(MTerm.Goto(loop.Next), at);
+    }
+}
+
+MLoop MCLoopBody(mut World w, mut MBuilder b, ast.Node body, MBlockId done, MBlockId next, bool iterates) {
+    let at = At(b.File, body);
+    let depth = b.Live.Count;
+    let loans = b.Loans.Count;
+    b.Loops.Add(MLoop(done, next, depth, loans, iterates, false, false));
+    MCStatements(mut w, mut b, body);
+    if (b.Current >= 0) { MCJump(mut b, false, at); }
+    b.Forget(depth);
+    return b.Loops.RemoveLast();
+}
+
+void MCWhile(mut World w, mut MBuilder b, ast.Node node) {
+    let at = At(b.File, node);
+    let test = b.Block();
+    let enter = b.Block();
+    let done = b.Block();
+    b.Seal(MTerm.Goto(test), at);
+    b.Start(test);
+    let condition = Part(b.Tree, node, "condition");
+    let paths = MCCondition(mut w, mut b, condition, enter, done);
+    var exits = paths.No;
+    b.Start(enter);
+    if (paths.Yes) {
+        let body = Part(b.Tree, node, "body");
+        let loop = MCLoopBody(mut w, mut b, body, done, test, false);
+        exits = exits || loop.Breaks;
+    } else { b.Seal(MTerm.Unreachable, at); }
+    b.Start(done);
+    if (!exits) { b.Seal(MTerm.Unreachable, at); }
+}
+
+// Same categories as FlowLength: unknown, empty, singleton, at least two.
+// In particular a var is never inferred to retain its initializer's length.
+int MCLength(World w, MBuilder b, ast.Node source) {
+    if (source.Kind == "Name") {
+        let def = w.Lookup(BodyIdentifier(b.Tree, b.File, source));
+        return b.Lengths.TryGet(def) ?? -1;
+    }
+    if (source.Kind == "Call" && w.Types.Get(w.TypeOf(At(b.File, source))).Name == "List") {
+        let target = Part(b.Tree, source, "target");
+        if (target.Kind == "Name" && target.Data == "List") { return 0; }
+    }
+    if (source.Kind != "List") { return -1; }
+    var count = 0;
+    foreach (let edge in source.Children) {
+        if (edge.Role != "item") { continue; }
+        let item = Child(b.Tree, edge.Child);
+        if (item.Kind == "Spread") {
+            let n = MCLength(w, b, Part(b.Tree, item, "value"));
+            if (n < 0) { return -1; }
+            count += n;
+        } else { count += 1; }
+        if (count >= 2) { return 2; }
+    }
+    return count;
+}
+
+void MCFor(mut World w, mut MBuilder b, ast.Node node) {
+    let tree = b.Tree;
+    let at = At(b.File, node);
+    let source = Part(tree, node, "source");
+    let site = At(at.File, source);
+    let depth = b.Live.Count;
+    let length = MCLength(w, b, source);
+    let collection = MExpr(mut w, mut b, source);
+    if (length == 0) {
+        MCFinishScope(mut b, depth, site);
+        return;
+    }
+    let loan = MLoanId(b.Owner, b.NextLoan);
+    b.NextLoan += 1;
+    b.Loans.Add(loan);
+    b.Emit(MOp.Reserve(loan), MNone(), [MRead(collection)], site, "borrow_read");
+    let integer = w.Types.Basic("int");
+    let index = b.Temp(integer, at);
+    b.Emit(MOp.Integer(0), index, [], at, "iteration_start");
+    let enter = b.Block();
+    let advance = b.Block();
+    let done = b.Block();
+    var test = done;
+    var count = MNone();
+    if (length == 1) { b.Seal(MTerm.Goto(enter), at); }
+    else {
+        count = b.Temp(integer, site);
+        b.Emit(MOp.Invoke(MCallee.Builtin("Count")), count, [MRead(collection)], site, "iteration_count");
+        test = b.Block();
+        if (length < 0) { b.Seal(MTerm.Goto(test), at); }
+        else { b.Seal(MTerm.Goto(enter), at); }
+    }
+    b.Start(enter);
+    let name = Part(tree, node, "binding");
+    if (name.Data != "_") {
+        let item = MCLocal(mut w, mut b, name, "read");
+        b.Emit(MOp.Invoke(MCallee.Builtin("EntryAt")), item, [MRead(collection), MRead(index)],
+               At(at.File, name), "borrow_element");
+    }
+    let loop = MCLoopBody(mut w, mut b, Part(tree, node, "body"), done, advance, true);
+    b.Start(advance);
+    if (!loop.Continues) { b.Seal(MTerm.Unreachable, at); }
+    else {
+        if (length != 1) {
+            let one = b.Value(integer, at);
+            b.Emit(MOp.Integer(1), one, [], at, "stride");
+            let next = b.Value(integer, at);
+            b.Emit(MOp.Binary("+"), next, [MRead(index), MRead(one)], at, "advance");
+            b.Emit(MOp.Replace, index, [MCopy(next)], at, "iteration_index");
+        }
+        b.Seal(MTerm.Goto(test), at);
+    }
+    // For a known nonempty collection the initial edge bypasses the
+    // test. A body that always exits cannot reach it even once.
+    if (length != 1) {
+        b.Start(test);
+        if (length < 0 || loop.Continues) {
+            let flag = b.Value(w.Types.Basic("bool"), at);
+            b.Emit(MOp.Binary("<"), flag, [MRead(index), MRead(count)], at, "iteration_test");
+            b.Seal(MTerm.Branch(MBranch(flag, enter, done)), at);
+        } else { b.Seal(MTerm.Unreachable, at); }
+    }
+    b.Start(done);
+    b.Loans.RemoveLast();
+    if (length > 0 && !loop.Breaks && !loop.Continues) {
+        b.Seal(MTerm.Unreachable, at);
+    } else { b.Emit(MOp.EndLoan(loan), MNone(), [], at, "end_iteration"); }
+    MCFinishScope(mut b, depth, at);
+}

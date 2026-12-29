@@ -225,13 +225,10 @@ void DeclValidate(mut World w, int def, Decl d) {
         let related = w.Location(d.Owner);
         w.Error(at, "E0202", "immutable_owner", related);
     }
-    if (d.Node.Kind == "Function" && d.Owner < 0 && Part(tree, d.Node, "body").Kind == "Invalid") {
-        // Only the loader can introduce a trusted standard module.
-        let path = unit.Module;
-        if (path.ByteLength < 4 || !path.ViewBytes(0, 4).Equals("std.") ||
-            unit.Path != path || visible) {
-            w.Error(at, "E0104", "missing_body", Absent());
-        }
+    if (d.Node.Kind == "Function" && w.Kind(d.Owner) != "interface" &&
+        Part(tree, d.Node, "body").Kind == "Invalid" &&
+        (d.Owner >= 0 || visible || !PlatformSource(w, file))) {
+        w.Error(at, "E0604", "untrusted_platform", Absent());
     }
     var i = 0;
     foreach (let edge in d.Node.Children) {

@@ -37,11 +37,19 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
 /// Keep trustworthy sub-results even when a sibling declaration is broken.
 /// A caller that needs an executable must check the diagnostic list first.
 pub(crate) fn analyze(program: &Program) -> (Facts, Vec<Diagnostic>) {
+    analyze_loaded(program, &crate::project::Sources::default())
+}
+
+pub(crate) fn analyze_loaded<'a>(
+    program: &'a Program,
+    sources: &'a crate::project::Sources,
+) -> (Facts, Vec<Diagnostic>) {
     let (mut symbols, mut errors) = match Symbols::collect(program) {
         Ok(table) => (table, vec![]),
         Err(errors) => (Symbols::index(program), errors),
     };
     let mut facts = Facts::default();
+    symbols.sources = Some(sources);
     for f in &program.functions {
         symbols.scope(&f.type_params, &f.constraints, &f.borrowed);
         Checker::function(&symbols, &mut facts, &mut errors, None, f);
@@ -69,6 +77,7 @@ pub(crate) fn analyze(program: &Program) -> (Facts, Vec<Diagnostic>) {
 
 #[derive(Default)]
 struct Symbols<'a> {
+    sources: Option<&'a crate::project::Sources>,
     modules: Option<&'a std::collections::BTreeMap<FileId, String>>,
     interfaces: HashMap<&'a str, &'a Interface>,
     params: Vec<&'a Name>,

@@ -1,0 +1,35 @@
+enum Fault { Stop }
+mutable type Cell { int Value; }
+mutable type Pair { Shared<Cell> Left; Shared<Cell> Right; }
+
+int Step(int n) throws Fault {
+    if (n == 0) { throw Fault.Stop; }
+    return n;
+}
+
+int Take(move ListBuilder<int> data, int extra) {
+    return data[0] + extra;
+}
+
+int Compute(int n, borrow fn(int) -> int throws Fault read) throws Fault {
+    var b = ListBuilder<int>();
+    b.Add(Step(n)?);
+    let x = Take(move b, read(n)?);
+    return x;
+}
+
+T First<T>(T x, T y) { return x; }
+
+int Main(List<string> args) {
+    let label = First("甲🙂", "乙");
+    print($"[{label}]");
+    let pair = shared Pair(shared Cell(10), shared Cell(20));
+    let n = First(pair.Left.Value, pair.Right.Value);
+    return match (Compute(args.Count, [n] x => {
+        if (x == n) { throw Fault.Stop; }
+        return 32;
+    })) {
+        Ok(v) => v,
+        Err(_) => 1
+    };
+}

@@ -137,6 +137,10 @@ fn parse(kind: &str, args: &[String], v2: bool) -> Result<(Request, Query, bool)
     if q.diagnostic.is_some() && kind != "explain" && q.intent.as_deref() != Some("fix") {
         return Err("--diagnostic 仅用于 explain 或 context --intent fix".into());
     }
+    if kind == "build" && request.project {
+        let snapshot = lite::workspace::snapshot(&request, &Overlay::new())?;
+        request.no_gc |= snapshot.build_options()?.gc.as_deref() == Some("forbid");
+    }
     Ok((request, q, probe))
 }
 
@@ -152,7 +156,7 @@ fn legacy(request: &Request, q: &Query, probe: bool, as_json: bool) -> Result<Ex
         _ => lite::query::run(&a, q)?,
     };
     if kind == "build" && status == 0 {
-        build(&a, probe, &result)?;
+        build(&a, probe)?;
     }
     if as_json || q.max_bytes.is_some() {
         println!("{result}");
@@ -272,8 +276,11 @@ fn project(kind: &str, a: &Analysis) -> Result<(u8, Value), String> {
 }
 
 // The report can be sized and validated before creating any output directory.
-fn build(a: &Analysis, probe: bool, result: &Value) -> Result<(), String> {
+fn build(a: &Analysis, probe: bool) -> Result<(), String> {
     let s = &a.snapshot;
+    if !s.request.no_gc && s.build_options()?.gc.as_deref() == Some("forbid") {
+        return Err("构建过程中清单的 GC 约束已改变，请重新检查".into());
+    }
     let target = &s.selected[0];
     let checked = &a.checked[target];
     let gc = checked.deps.requires_gc("Main");
@@ -287,18 +294,21 @@ fn build(a: &Analysis, probe: bool, result: &Value) -> Result<(), String> {
         probe,
         io,
     )?;
-    let dir = if s.request.project {
+    let instances = plan.manifest(&checked.sources).to_string();
+    if s.request.project {
         let dir = s.root.join(".lite").join(target);
-        native::build_target(&dir, target, &ir, gc, probe, io)?;
-        dir
+        native::build_target_with_instances(&dir, target, &ir, gc, probe, io, &instances)?;
     } else {
         let path = Path::new(&s.request.entry);
-        native::build(path, &ir, gc, probe, io, ir.contains("@lite_list_"))?;
-        path.parent()
-            .unwrap()
-            .join(".lite")
-            .join(path.file_stem().unwrap())
-    };
-    std::fs::write(dir.join("instances.json"), result["instances"].to_string())
-        .map_err(|e| e.to_string())
+        native::build_with_instances(
+            path,
+            &ir,
+            gc,
+            probe,
+            io,
+            ir.contains("@lite_list_"),
+            &instances,
+        )?;
+    }
+    Ok(())
 }

@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures/v04"
 DIST = ROOT / "dist"
 HISTORY = DIST / "history-0.4.0"
-WORK = ROOT / "target/v05/history"
-OLD = WORK.parent / "old"
+WORK = ROOT / "target/v06/events/history-v04"
+OLD = ROOT / "target/v05/old"
 REV = "dd9983c5db0e8f173e668d0f8cc413d4d13be99b"
 TARGETS = ["lexer", "parser", "resolver"]
 PROJECT = ["--project", "selfhost/lite.toml"]
@@ -351,6 +351,31 @@ def expand(rows, target):
             if target is None or t == target}
 
 
+def standard_extensions():
+    """Only resolver imports env and fs in dd9983c. Check every appended member independently."""
+    for name, receiver, member, declaration, kind in (
+            ("env", "result", "Present", "int Present;", "field"),
+            ("env", "result", "Value", "string Value;", "field"),
+            ("fs", "writer", "WriteUtf8", "pub mut void WriteUtf8(", "method"),
+            ("fs", "writer", "WriteBytes", "pub mut void WriteBytes(", "method")):
+        path = Path("std") / (name + ".lite")
+        data = (ROOT / path).read_bytes()
+        original = (FIX / path).read_bytes()
+        require(data.startswith(original), f"changed historical prefix of {path}")
+        module = "std." + name
+
+        def spot(text):
+            needle = text.encode()
+            require(data.count(needle) == 1, f"ambiguous {path}: {text}")
+            start = data.index(needle) + text.index(member)
+            require(start >= len(original), f"not an extension: {text}")
+            return dict(file=module, start=start, end=start + len(member))
+
+        yield dict(**spot(receiver + "." + member), module=module, targets=["resolver"],
+                   role="call" if kind == "method" else "read",
+                   definition=dict(**spot(declaration), kind=kind, module=module))
+
+
 def check_events(events, rows, case, target):
     """Compare the historical projection of tests/checker/protocol.md, separately per target."""
     expected = expand(rows, target)
@@ -473,9 +498,10 @@ def main():
                 verify_definitions(rows, work, target, run=True)
             print("Merged and per-target historical queries passed")
         if args.reference:
-            compare(work / "new", rows, args.reference.resolve(), args.checker.resolve(),
+            compare(work / "new", rows + list(standard_extensions()), args.reference.resolve(), args.checker.resolve(),
                     args.lite.resolve() if args.lite else None)
-            print("Both checker projections passed the clean, unrelated and signature cases")
+            print("Both checker projections passed the clean, unrelated and signature cases "
+                  "(2407 frozen bindings and 4 additional standard library bindings)")
             if not args.lite:
                 print("Skipped the damaged build check (no --lite)")
 

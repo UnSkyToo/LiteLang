@@ -1,0 +1,243 @@
+// Entry zeroing, move consumption and both releases all preserve the
+// ABI invariant: an empty physical owner can be scanned and dropped.
+// This never makes an empty logical owner readable.
+void MFDrop(mut MFPass s, MPlace p, MFSlot slot, string reason) {
+    if (!s.Final || !slot.Live || !s.NeedsEnd(p.Type)) { return; }
+    if (slot.Empty) { s.Action(MOp.ReleaseIfLive, p, reason); }
+    else { s.Action(MOp.Release, p, reason); }
+}
+
+void MFEnd(mut MFPass s, MInst inst) {
+    if (inst.Args.Count != 1) { s.Fail("missing scope exit owner", Absent()); return; }
+    let p = inst.Args[0].Place;
+    if (!s.Valid(p)) { return; }
+    let row = p.Root.Row;
+    let local = s.Body.Locals[row];
+    if (!MFOwn(local) || p.Path.Count != 0) {
+        s.Fail($"invalid scope exit of local {row}", local.At);
+        return;
+    }
+    MFCheckLoans(mut s, p, MMode.Move, false);
+    let slot = s.Slots[row];
+    MFDrop(mut s, p, slot, inst.Role);
+    MFInvalidate(mut s, p);
+    s.Slots.Set(row, MFDead(s.At));
+}
+
+void MFInitialize(mut MFPass s, MPlace p, int tag) {
+    if (!MPresent(p) || !s.Valid(p)) { return; }
+    let row = p.Root.Row;
+    let local = s.Body.Locals[row];
+    if (p.Path.Count != 0 || MFParameter(local)) {
+        s.Fail($"invalid initialization of local {row}", local.At);
+        return;
+    }
+    // A read alias (e.g. EntryAt) can be rebound on each iteration.
+    if (s.Final && s.Slots[row].Live && local.Mode != "read") {
+        s.Fail($"local {row} initialized twice without End or Replace", local.At);
+        return;
+    }
+    MFInvalidate(mut s, p);
+    s.Slots.Set(row, MFHeld() with { Tag = tag });
+}
+
+void MFReplace(mut MFPass s, World w, MInst inst) {
+    let dest = inst.Out;
+    if (!s.Valid(dest)) { return; }
+    if (inst.Args.Count != 1 || (inst.Args[0].Mode != MMode.Move && inst.Args[0].Mode != MMode.Copy)) {
+        s.Fail("replacement requires copy or transfer", Absent());
+        return;
+    }
+    let arg = inst.Args[0];
+    if (arg.Mode == MMode.Move && MFOverlap(arg.Place, dest)) {
+        s.Fail("replacement would clear its own result", s.Body.Locals[dest.Root.Row].At);
+        return;
+    }
+    let origins = MFOrigins(mut s, w, inst, false);
+    MFArguments(mut s, w, inst.Args, false, false);
+    MFWritable(mut s, w, dest, true, inst.Role == "field_update");
+    MFCheckLoans(mut s, dest, MMode.Mut, false);
+    let row = dest.Root.Row;
+    var old = s.Slots[row];
+    if (dest.Path.Count > 0) {
+        MFRequire(mut s, dest, false);
+        old = MFHeld();
+    } else {
+        s.Slots.Set(row, MFHeld());
+    }
+    MFInvalidate(mut s, dest);
+    foreach (let origin in origins) { s.Relations.Add(origin); }
+    if (!s.Final) { return; }
+    var store = inst;
+    if (let temp = s.Scratch.TryGet(s.Pc)) {
+        // Retain alone is insufficient: releasing dest zeros its bytes.
+        // Take a physical snapshot before that can invalidate the source.
+        s.Code.Add(MInst(MOp.Assign, temp, inst.Args, inst.At, "replacement_value"));
+        store = inst with { Args = [MMove(temp)] };
+    }
+    MFDrop(mut s, dest, old, "overwrite");
+    s.Code.Add(store);
+}
+
+void MFInstruction(mut MFPass s, World w, MInst inst) {
+    var ordinary = true;
+    var address = false;
+    var literal = false;
+    var invoke = false;
+    var tag = -1;
+    match (inst.Op) {
+        MOp.Reserve(id) => { MFReserve(mut s, w, inst, id); ordinary = false; }
+        MOp.Activate(id) => { MFChangeLoan(mut s, id, "activate"); ordinary = false; }
+        MOp.Cancel(id) => { MFChangeLoan(mut s, id, "cancel"); ordinary = false; }
+        MOp.EndLoan(id) => { MFChangeLoan(mut s, id, "end"); ordinary = false; }
+        MOp.End => { MFEnd(mut s, inst); return; }
+        MOp.Replace => { MFReplace(mut s, w, inst); return; }
+        MOp.Retain => { s.Fail("unexpected retain before expansion", inst.At); }
+        MOp.Release => { s.Fail("unexpected release before expansion", inst.At); }
+        MOp.ReleaseIfLive => { s.Fail("unexpected conditional release before expansion", inst.At); }
+        MOp.Root => { s.Fail("unexpected root before expansion", inst.At); }
+        MOp.Unroot => { s.Fail("unexpected unroot before expansion", inst.At); }
+        MOp.Invoke(_) => { invoke = true; }
+        MOp.Variant(n) => { tag = n; }
+        MOp.Allocate => {
+            if (!s.Gc) { s.Fail("shared allocation requires tracing", inst.At); }
+        }
+        MOp.Assign => {
+            if (inst.Args.Count != 1) { s.Fail("assignment needs one value", inst.At); return; }
+            let arg = inst.Args[0];
+            if (!s.Valid(arg.Place) || !s.Valid(inst.Out)) { return; }
+            let alias = s.Body.Locals[inst.Out.Root.Row].Mode == "read";
+            if (arg.Mode == MMode.Mut || (arg.Mode == MMode.Read) != alias) {
+                s.Fail("borrow cannot initialize owner", inst.At);
+            }
+            if (arg.Place.Path.Count == 0) {
+                tag = s.Slots[arg.Place.Root.Row].Tag;
+                literal = s.Slots[arg.Place.Root.Row].Literal;
+            }
+        }
+        MOp.Address(_) => { address = true; }
+        MOp.Record => {}
+        MOp.Tag => {}
+        MOp.Convert => {}
+        MOp.Integer(_) => {}
+        // String literals have static storage and may back longer views.
+        MOp.Text(_) => { literal = true; }
+        MOp.Unary(_) => {}
+        MOp.Binary(_) => {}
+    }
+    if (ordinary) {
+        foreach (let arg in inst.Args) {
+            if (arg.Mode == MMode.Move && arg.Place.Root == inst.Out.Root) {
+                s.Fail("move would clear its own destination", inst.At);
+                return;
+            }
+        }
+        let origins = MFOrigins(mut s, w, inst, address);
+        let unpack = inst.Op == MOp.Assign && inst.Role == "destructure";
+        MFArguments(mut s, w, inst.Args, invoke, unpack);
+        MFInitialize(mut s, inst.Out, tag);
+        if (literal && MPresent(inst.Out) && s.Failure == "") {
+            let row = inst.Out.Root.Row;
+            s.Slots.Set(row, s.Slots[row] with { Literal = true });
+        }
+        foreach (let origin in origins) { s.Relations.Add(origin); }
+    }
+    if (s.Final) { s.Code.Add(inst); }
+}
+
+void MFExit(mut MFPass s, World w, MPlace result) {
+    if (MPresent(result)) {
+        if (!s.Valid(result)) { return; }
+        let local = s.Body.Locals[result.Root.Row];
+        MFRequire(mut s, result, false);
+        if (FlowIsView(w, result.Type) || (w.Types.Get(result.Type).Name == "fn" &&
+            w.Types.Get(result.Type).Mode != "plain")) {
+            s.Fail("borrowed result escapes", local.At);
+            return;
+        }
+        if (MFOwn(local)) { MFMove(mut s, w, result, false); }
+        else if (s.NeedsEnd(result.Type) || Unique(w, result.Type)) {
+            s.Fail("returning borrowed owner", local.At);
+            return;
+        }
+    }
+    if (!s.Final) { return; }
+    if (s.Loans.Count > 0) {
+        let pending = s.Loans[s.Loans.Count - 1];
+        s.Fail($"outstanding {pending.Phase} loan {pending.Id.Row} at exit", pending.At);
+        return;
+    }
+    var i = 0;
+    while (i < s.Slots.Count) {
+        let local = s.Body.Locals[i];
+        if (s.Slots[i].Live && MFOwn(local) && s.NeedsEnd(local.Type)) {
+            s.Fail($"missing cleanup for local {i}", local.At);
+            return;
+        }
+        i += 1;
+    }
+    i = s.Roots.Count;
+    while (i > 0) {
+        i -= 1;
+        let root = s.Roots[i];
+        s.Action(MOp.Unroot, root, "unroot");
+    }
+}
+
+void MFTryEdges(mut MFPass s, World w, MTry item) {
+    let ok = item.Call.Out;
+    let err = item.Error;
+    if (!s.Valid(err) || (MPresent(ok) && !s.Valid(ok))) { return; }
+    if (ok.Root == err.Root || item.Ok == item.Err) {
+        s.Fail("aliased success and failure continuations", Absent());
+        return;
+    }
+    // The callee takes ownership before either successor. A failed
+    // argument expression, by contrast, never reaches this terminator.
+    foreach (let arg in item.Call.Args) {
+        if (arg.Place.Root == ok.Root || arg.Place.Root == err.Root) {
+            s.Fail("argument aliases a call result slot", Absent());
+            return;
+        }
+    }
+    MFArguments(mut s, w, item.Call.Args, true, false);
+    if (s.Final && s.Slots[err.Root.Row].Live) {
+        s.Fail($"error slot {err.Root.Row} still live at call", s.Body.Locals[err.Root.Row].At);
+        return;
+    }
+    s.Slots.Set(err.Root.Row, MFDead(s.At));
+    if (MPresent(ok)) { MFInitialize(mut s, ok, -1); }
+    s.Link(item.Ok);
+    if (MPresent(ok)) { s.Slots.Set(ok.Root.Row, MFDead(s.At)); }
+    MFInitialize(mut s, err, -1);
+    s.Link(item.Err);
+}
+
+void MFTerminator(mut MFPass s, World w, MTerm term) {
+    match (term) {
+        MTerm.Open => { s.Fail("open block", Absent()); }
+        MTerm.Goto(to) => { s.Link(to); }
+        MTerm.Branch(br) => {
+            MFArguments(mut s, w, [MRead(br.Test)], false, false);
+            s.Link(br.Yes);
+            s.Link(br.No);
+        }
+        MTerm.Switch(sw) => {
+            MFArguments(mut s, w, [MRead(sw.Place)], false, false);
+            if (s.Failure != "") { return; }
+            let row = sw.Place.Root.Row;
+            let slot = s.Slots[row];
+            MFRefine(mut s, sw.Place);
+            foreach (let arm in sw.Arms) {
+                if (sw.Place.Path.Count == 0) { s.Slots.Set(row, slot with { Tag = arm.Tag }); }
+                else { s.Relations.Add(MFRelation(row, sw.Place, "tag", arm.Tag, s.At)); }
+                s.Link(arm.Target);
+                if (sw.Place.Path.Count != 0) { s.Relations.RemoveLast(); }
+            }
+        }
+        MTerm.TryCall(item) => { MFTryEdges(mut s, w, item); }
+        MTerm.Return(result) => { MFExit(mut s, w, result); }
+        MTerm.Throw(error) => { MFExit(mut s, w, error); }
+        MTerm.Unreachable => {}
+    }
+}

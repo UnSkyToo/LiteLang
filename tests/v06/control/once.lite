@@ -1,0 +1,43 @@
+unique mutable type Pair {
+    mut ListBuilder<int> Left;
+    mut ListBuilder<int> Right;
+}
+
+int Take(move Pair pair) {
+    let Pair { Right: _, Left: data } = move pair;
+    let items = List<int>.From(move data);
+    return items[0];
+}
+
+bool Visit(int x) { print($"visit {x}"); return x == 1; }
+
+int Unwrap(int value) {
+    if (let x = Some(value)) { return x; }
+}
+
+int Main() {
+    var left = ListBuilder<int>();
+    left.Add(1);
+    left[^1] = 40;
+    var right = ListBuilder<int>();
+    right.Add(99);
+    let pair = Pair(move left, move right);
+    let empty: List<int> = [];
+    let once = [..empty, 1];
+    var result = 0;
+    foreach (let _ in empty) { print("empty"); }
+    foreach (let n in once) {
+        let ok = !(Visit(n) || Visit(2)) && Visit(3);
+        if (!ok) { result = Take(move pair); }
+        continue;
+    }
+    let extra = {
+        if (result == 40) { yield b'\x02'; }
+        yield 0;
+    };
+    let _ = Visit(4);
+    if (let _ = Some(result)) {
+        foreach (let _ in [1]) { return Unwrap(result) + extra; }
+    }
+    return 0;
+}

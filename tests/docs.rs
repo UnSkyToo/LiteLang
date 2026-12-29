@@ -21,8 +21,34 @@ fn lookup_example_and_selfhost_manifest_match_the_documented_bytes() {
         include_str!("fixtures/v04/selfhost/lite.toml")
     );
     assert_eq!(
-        format!("{}checker = \"cmd.checker\"\n", blocks(layout, "toml")[0]),
+        format!(
+            "{}checker = \"cmd.checker\"\nnative = \"cmd.native\"\n",
+            blocks(layout, "toml")[0]
+        ),
         include_str!("../selfhost/lite.toml")
+    );
+}
+
+#[test]
+fn native_boundary_and_move_witnesses_match_the_documented_bytes() {
+    let doc = include_str!("../docs/design/v0.6.0/README.md");
+    let example = blocks(doc, "csharp")[0];
+    assert_eq!(example.len(), 591);
+    assert_eq!(example, include_str!("v06/diff/boundary.lite"));
+    lite::check(example, true).unwrap();
+    lite::check(&example.replace("n > 0", "n >= 0"), true).unwrap();
+    let moved = example.replace("return values[0];", "return b.Count;");
+    let errors = lite::check(&moved, true).unwrap_err();
+    let diagnostic = errors.iter().find(|d| d.code == "E0205").unwrap();
+    assert_eq!(
+        (diagnostic.primary.start, diagnostic.primary.end),
+        (390, 391)
+    );
+    assert!(
+        diagnostic
+            .related
+            .iter()
+            .any(|(s, _)| (s.start, s.end) == (334, 335))
     );
 }
 

@@ -1,0 +1,179 @@
+import std.env;
+import std.path;
+import std.process;
+import std.ascii;
+
+bool Absolute(string text) {
+    return text.ByteLength >= 3 && ascii.IsLetter(text.ByteAt(0)) && text.ByteAt(1) == b':' &&
+        (text.ByteAt(2) == b'/' || text.ByteAt(2) == b'\\');
+}
+
+path.Path Configured(string key, string text) throws Fault {
+    if (!Absolute(text)) { throw Fault.Invalid($"expected absolute Windows path for {key}"); }
+    return path.Parse(text)?(Fault.Path);
+}
+
+path.Path ToolsRoot() throws Fault {
+    if (let explicit = env.Get("LITE_TOOLCHAIN")?(Fault.Environment)) {
+        return Configured("LITE_TOOLCHAIN", explicit)?;
+    }
+    let base = Parent(env.ExecutablePath()?(Fault.Environment))?;
+    let adjacent = Join(base, "toolchain")?;
+    if (Exists(adjacent)?) { return adjacent; }
+    if (path.FileName(base) == "debug" || path.FileName(base) == "release") {
+        return Join(Parent(base)?, "toolchain")?;
+    }
+    return adjacent;
+}
+
+path.Path Find(string key, string list, string name) throws Fault {
+    var start = 0;
+    var i = 0;
+    while (i <= list.ByteLength) {
+        if (i == list.ByteLength || list.ByteAt(i) == b';') {
+            if (i > start) {
+                let directory = list.SliceBytes(start, i);
+                if (Absolute(directory)) {
+                    let file = Join(Configured(key, directory)?, name)?;
+                    if (Exists(file)?) { return file; }
+                } else if (key == "LIB") {
+                    throw Fault.Invalid("relative LIB entry");
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    throw Fault.Invalid($"cannot find {name} in {key}");
+}
+
+type Tool {
+    path.Path File;
+    string Digest;
+}
+
+type Tools {
+    Dictionary<string, Tool> Files;
+    List<process.Variable> Environment;
+    string Identity;
+}
+
+unique mutable type Discovery {
+    Dictionary<string, string> Lock;
+    mut DictionaryBuilder<string, Tool> Files;
+    mut StringBuilder Evidence;
+
+    mut void Register(string key, path.Path file, string digest) throws Fault {
+        if (this.Lock.Count > 0) { Require(this.Lock, key, digest)?; }
+        if (Starts(key, "lib.") || Starts(key, "rt") || Starts(key, "gc")) {
+            CheckArchive(file)?;
+        } else {
+            CheckImage(file, Starts(key, "dep.") && key != "dep.link.mspdbsrv.exe")?;
+        }
+        this.Files.Add(key, Tool(file, digest));
+        this.Evidence.Append($"{key}={digest}\n");
+    }
+
+    mut void Executable(string key, string variable, path.Path bin, string name) throws Fault {
+        var file = Join(bin, name)?;
+        if (let text = env.Get(variable)?(Fault.Environment)) {
+            file = Configured(variable, text)?;
+        } else if (variable == "LITE_LINK") {
+            file = Find("PATH", env.Get("PATH")?(Fault.Environment) ?? "", name)?;
+        }
+        let digest = Digest(file)?;
+        let parent = Parent(file)?;
+        if (variable != "LITE_LINK") {
+            var metadataFile = Join(parent, "llvm.txt")?;
+            if (!Exists(metadataFile)?) { metadataFile = Join(bin, "llvm.txt")?; }
+            let metadata = Records(metadataFile)?;
+            Require(metadata, "version", "20.1.8")?;
+            Require(metadata, "target", "x86_64-pc-windows-msvc")?;
+            Require(metadata, $"sha256.{name}", digest)?;
+            var imports = "advapi32.dll,kernel32.dll,ntdll.dll,ole32.dll,shell32.dll";
+            if (name == "lld-link.exe") {
+                imports = "advapi32.dll,kernel32.dll,ntdll.dll,ole32.dll,oleaut32.dll,shell32.dll";
+            }
+            Require(metadata, $"imports.{name}", imports)?;
+        }
+        this.Register(key, file, digest)?;
+        let prefix = $"dep.{key}.";
+        if (variable == "LITE_LINK") {
+            CheckLinker(file)?;
+            let dependencies = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll",
+                "msvcp140_atomic_wait.dll", "tbbmalloc.dll", "msobj140.dll", "mspdb140.dll", "mspdbcore.dll",
+                "mspdbsrv.exe", "mspdbst.dll", "msvcdis140.dll", "pgodb140.dll"];
+            foreach (let leaf in dependencies) {
+                let dep = Join(parent, leaf)?;
+                if (leaf == "vcruntime140.dll" || leaf == "msvcp140.dll" || Exists(dep)?) {
+                    this.Register($"dep.link.{leaf}", dep, Digest(dep)?)?;
+                }
+            }
+        }
+        foreach (let item in this.Lock) {
+            if (Starts(item.Key, prefix) && !this.Files.ContainsKey(item.Key)) {
+                throw Fault.Invalid($"unconfirmed dependency {item.Key}");
+            }
+        }
+    }
+
+    mut void Runtime(string key, path.Path lib, Dictionary<string, string> metadata) throws Fault {
+        let name = $"lite_{key}.lib";
+        let file = Join(lib, name)?;
+        let digest = Digest(file)?;
+        Require(metadata, $"sha256.{name}", digest)?;
+        this.Register(key, file, digest)?;
+    }
+}
+
+string Suffix(Request r) {
+    if (r.Has("--test-runtime")) { return "_test"; }
+    return "";
+}
+
+// Lookup is read-only. No probing subprocesses, no shell startup, no PATH
+// search for LLVM, no inheriting LINK, CL or a caller's response-file flags.
+Tools Discover(Build build, bool gc) throws Fault {
+    let r = build.Args;
+    let lock = ReadLock(build)?;
+    var state = Discovery(lock, DictionaryBuilder<string, Tool>(), StringBuilder());
+    var variables = ListBuilder<process.Variable>();
+    if (r.Has("--locked")) {
+        state.Evidence.Append(Digest(Join(build.Root, "lite.toolchain.lock")?)?);
+    }
+    if (r.Emit() != "mir") {
+        let root = ToolsRoot()?;
+        let bin = Join(root, "bin")?;
+        state.Executable("opt", "LITE_OPT", bin, "opt.exe")?;
+        if (r.Emit() != "llvm-ir") { state.Executable("llc", "LITE_LLC", bin, "llc.exe")?; }
+        let names = ["SystemRoot", "TEMP", "TMP"];
+        foreach (let name in names) {
+            if (let value = env.Get(name)?(Fault.Environment)) {
+                variables.Add(process.Variable(name, value));
+            }
+        }
+        if (r.Emit() == "exe") {
+            if (r.Value("--linker", "msvc") == "lld") {
+                state.Executable("link", "LITE_LLD", bin, "lld-link.exe")?;
+            } else {
+                state.Executable("link", "LITE_LINK", bin, "link.exe")?;
+            }
+            let lib = Join(root, "lib")?;
+            let meta = Records(Join(lib, "runtime.txt")?)?;
+            Require(meta, "target", "x86_64-pc-windows-msvc")?;
+            Require(meta, "abi", "lite-win64-6")?;
+            let suffix = Suffix(r);
+            state.Runtime($"rt{suffix}", lib, meta)?;
+            if (gc) { state.Runtime($"gc{suffix}", lib, meta)?; }
+            let dirs = env.Get("LIB")?(Fault.Environment) ?? "";
+            foreach (let name in SystemLibraries()) {
+                let file = Find("LIB", dirs, name)?;
+                state.Register($"lib.{name}", file, Digest(file)?)?;
+            }
+            variables.Add(process.Variable("LIB", dirs));
+        }
+    }
+    let Discovery { Lock: _, Files: files, Evidence: evidence } = move state;
+    return Tools(Dictionary<string, Tool>.From(move files), List<process.Variable>.From(move variables),
+        Hash(string.From(move evidence))?);
+}

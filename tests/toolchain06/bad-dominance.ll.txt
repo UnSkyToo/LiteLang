@@ -1,0 +1,11 @@
+target triple = "x86_64-pc-windows-msvc"
+
+define i32 @bad(i1 %condition) {
+entry:
+  br i1 %condition, label %left, label %join
+left:
+  %partial = add i32 40, 2
+  br label %join
+join:
+  ret i32 %partial
+}

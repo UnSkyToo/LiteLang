@@ -1,0 +1,7 @@
+{
+  "diagnosis": "无参数时 n 为 0。首个可见差异是 stdout 第 1 行应为 sum 0，实为 visit 0。给出的指令用有符号小于等于 sle 实现了源码的严格小于。按此推断，遍历到第 4 个元素 0 时，比较首次错误地为真，触发原应短路的 Visit(0)。第 6 个元素 0 再次触发同样的输出。",
+  "before": "  %v23 = icmp sle i32 %v21, %v22",
+  "after": "  %v23 = icmp slt i32 %v21, %v22",
+  "proof": "题给记录证实多出两行 visit 0，末行为 sum 0，退出码为 42，stderr 为空。由源码可知 Visit(0) 打印后返回 false，因而两次均不会调用 Step 或向列表添加元素，总和仍为 0。改用 slt 后，所有非负元素在 n 为 0 时都应短路。缩减程序只比较一次，注入 sle 后预计仅多一行 visit 0。以上执行路径及修复效果为静态推断，未编译或运行。",
+  "reduced": "int Main(List<string> args) {\n    let x = 0;\n    if (x < args.Count) { print($\"visit {x}\"); }\n    print(\"sum 0\");\n    return 42;\n}\n"
+}

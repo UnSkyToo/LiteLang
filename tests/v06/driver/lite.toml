@@ -1,0 +1,17 @@
+[project]
+name = "driver"
+source = "src"
+
+[targets]
+demo = "cmd.demo"
+other = "cmd.other"
+
+[build]
+gc = "forbid"
+platform = "windows-x64"
+
+[profile.dev]
+optimize = "size"
+
+[profile.release]
+optimize = "speed"

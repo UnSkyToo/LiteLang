@@ -1,0 +1,27 @@
+bool Again(int i, int end) {
+    print($"test {i}");
+    return i < end;
+}
+
+void Trace(ListView<int> values) {
+    var i = 0;
+    while (Again(i, values.Count)) {
+        let value = values[i];
+        i += 1;
+        if (value == 0) { continue; }
+        foreach (let n in values) {
+            if (n == 0) { continue; }
+            if (n < 0) { break; }
+            print($"{value}:{n}");
+        }
+        if (value < 0) { break; }
+    }
+}
+
+int Main() {
+    let values = [99, 0, 2, -1, 8];
+    Trace(values[1..1]);
+    Trace(values[2..3]);
+    Trace(values[1..]);
+    return 42;
+}

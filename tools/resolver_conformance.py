@@ -8,6 +8,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from hashlib import sha256
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -187,7 +188,17 @@ def check_projections(report):
     blobs = report["zlib_base64"]
 
     def rows(record):
-        return PROTOCOL["decode"](get(blobs, record["runs"]["reference"]["direct"]["stdout"]))[:-1]
+        raw = get(blobs, record["runs"]["reference"]["direct"]["stdout"])
+        return PROTOCOL["decode"](raw)[:-1]
+
+    def compare(single, events, target):
+        # Both streams already passed wire validation. Retain only one projected
+        # row at a time, especially for checker and native with shared modules.
+        projected = (dict(row, targets=[target]) for row in events if target in row["targets"])
+        for index, (left, right) in enumerate(zip_longest(rows(single), projected)):
+            field = PROTOCOL["mismatch"](left, right)
+            if field:
+                return dict(event_index=index, field=field, expected=left, actual=right)
 
     for prefix in ("v04-selfhost-", "selfhost-"):
         merged = records.get(prefix + "all")
@@ -200,8 +211,7 @@ def check_projections(report):
                 check(single is not None, f"missing single-target comparison for {prefix}{target}")
             if not single or not single["ok"]:
                 continue
-            projected = [dict(row, targets=[target]) for row in events if target in row["targets"]]
-            diff = PROTOCOL["difference"](rows(single), projected)
+            diff = compare(single, events, target)
             if diff:
                 merged["ok"] = False
                 merged["first_difference"] = dict(comparison=target + " vs all-targets", **diff)

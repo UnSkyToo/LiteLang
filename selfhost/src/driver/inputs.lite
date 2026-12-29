@@ -1,0 +1,164 @@
+import std.path;
+import std.env;
+import std.fs;
+import semantics.source;
+
+enum Fault {
+    Invalid(string),
+    Path(path.PathError),
+    Read(fs.FsError),
+    Write(fs.WriteError),
+    Temp(fs.TempError),
+    Environment(env.EnvError),
+    Source(source.SourceError)
+}
+
+string FailureInfo(fs.Failure f) {
+    return $"stage={f.Stage} system={f.Code} state={f.State}";
+}
+
+string Describe(Fault error) {
+    return match (error) {
+        Fault.Invalid(message) => message,
+        Fault.Path(_) => "invalid Windows path",
+        Fault.Read(e) => match (e) {
+            fs.FsError.NotFound(c) => $"file not found ({c})",
+            fs.FsError.Denied(c) => $"access denied ({c})",
+            fs.FsError.WrongKind(c) => $"unexpected file kind ({c})",
+            fs.FsError.InvalidUtf8(at) => $"invalid UTF-8 [{at.Start},{at.End})",
+            fs.FsError.TooLarge(limit) => $"file exceeds {limit} bytes",
+            fs.FsError.InvalidLimit(limit) => $"invalid limit {limit}",
+            fs.FsError.System(c) => $"file system error {c}",
+            fs.FsError.InvalidName => "invalid name"
+        },
+        Fault.Write(e) => match (e) { fs.WriteError.Failed(f) => $"write: {FailureInfo(f)}" },
+        Fault.Temp(e) => match (e) { fs.TempError.Failed(f) => $"temporary directory: {FailureInfo(f)}" },
+        Fault.Environment(e) => match (e) {
+            env.EnvError.System(c) => $"environment error {c}",
+            env.EnvError.InvalidName => "invalid name"
+        },
+        Fault.Source(e) => match (e) {
+            source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 [{at.Start},{at.End})",
+            source.SourceError.Failure(message) => message
+        }
+    };
+}
+
+path.Path Parent(path.Path file) throws Fault {
+    if (let parent = path.Parent(file)) { return parent; }
+    throw Fault.Invalid($"expected parent of {path.ToString(file)}");
+}
+
+path.Path Join(path.Path root, string name) throws Fault {
+    return path.Join(root, name)?(Fault.Path);
+}
+
+path.Path Resolve(path.Path root, string text) throws Fault {
+    let file = path.Parse(text)?(Fault.Path);
+    return path.Resolve(root, file)?(Fault.Path);
+}
+
+bool Exists(path.Path file) throws Fault {
+    match (fs.IsReparsePoint(file)) {
+        Ok(link) => {
+            if (link) { throw Fault.Invalid($"refusing reparse point {path.ToString(file)}"); }
+            return true;
+        }
+        Err(error) => {
+            match (error) {
+                fs.FsError.NotFound(_) => { return false; }
+                fs.FsError.Denied(_) => { throw Fault.Read(error); }
+                fs.FsError.WrongKind(_) => { throw Fault.Read(error); }
+                fs.FsError.InvalidUtf8(_) => { throw Fault.Read(error); }
+                fs.FsError.TooLarge(_) => { throw Fault.Read(error); }
+                fs.FsError.InvalidLimit(_) => { throw Fault.Read(error); }
+                fs.FsError.System(_) => { throw Fault.Read(error); }
+                fs.FsError.InvalidName => { throw Fault.Read(error); }
+            }
+        }
+    }
+}
+
+string Digest(path.Path file) throws Fault {
+    match (fs.FileDigest(file)) {
+        Ok(value) => { return value; }
+        Err(e) => { throw Fault.Invalid($"{path.ToString(file)}: {Describe(Fault.Read(e))}"); }
+    }
+}
+
+string Hash(string text) throws Fault {
+    return fs.TextDigest(text)?(Fault.Read);
+}
+
+string Read(path.Path file) throws Fault {
+    return ReadLimited(file, 67108864)?;
+}
+
+string ReadLimited(path.Path file, int limit) throws Fault {
+    match (fs.ReadUtf8(file, limit)) {
+        Ok(value) => { return value; }
+        Err(e) => { throw Fault.Invalid($"{path.ToString(file)}: {Describe(Fault.Read(e))}"); }
+    }
+}
+
+type Build {
+    Request Args;
+    path.Path Root;
+    string Target;
+    string Manifest;
+    source.BuildConfig Config;
+    path.Path Directory;
+    path.Path Pointer;
+
+    source.Project Load() throws Fault {
+        if (this.Args.Target == "") { return source.Load(this.Args.Inputs())?(Fault.Source); }
+        return source.LoadWithManifest(this.Args.Inputs(), this.Manifest)?(Fault.Source);
+    }
+}
+
+Build Configure(Request r) throws Fault {
+    let entry = Resolve(env.CurrentDirectory()?(Fault.Environment), r.Entry)?;
+    let root = Parent(entry)?;
+    var target = r.Target;
+    var text = "";
+    var options = source.DefaultBuildOptions();
+    if (target == "") {
+        let file = path.FileName(entry);
+        let n = file.ByteLength;
+        if (n <= 5 || !file.IsBoundary(n - 5) || !file.ViewBytes(n - 5, n).Equals(".lite")) {
+            throw Fault.Invalid("expected .lite file");
+        }
+        target = file.SliceBytes(0, n - 5);
+    } else {
+        if (!Exists(entry)?) { throw Fault.Invalid($"missing manifest {r.Entry}"); }
+        text = Read(entry)?;
+        let selection = source.ParseManifest(path.FileName(entry), text)?(Fault.Source);
+        if (!selection.Entries.ContainsKey(target)) { throw Fault.Invalid($"unknown target {target}"); }
+        options = selection.Build;
+    }
+    let config = source.ResolveBuild(options, r.Value("--platform", ""), r.Value("--profile", ""),
+        r.Value("--optimize", ""), r.Has("--no-gc"))?(Fault.Source);
+    let base = Join(Join(root, ".lite")?, "selfhost")?;
+    let folder = Join(Join(base, target)?, $"{config.Profile}-{config.Optimize}-{r.Emit()}")?;
+    return Build(r, root, target, text, config, folder, Join(folder, "current.json")?);
+}
+
+// Rediscovery also checks new directory members and previously missing modules.
+// Include live file identities to distinguish replacement with identical bytes.
+string Snapshot(Build build, source.Project project) throws Fault {
+    var data = StringBuilder();
+    data.Append(fs.FileIdentity(build.Root)?(Fault.Read));
+    if (project.Manifest) {
+        let actual = Resolve(env.CurrentDirectory()?(Fault.Environment), build.Args.Entry)?;
+        data.Append(fs.FileIdentity(actual)?(Fault.Read));
+        data.Append(Hash(build.Manifest)?);
+    }
+    foreach (let item in project.Files) {
+        if (!Starts(item.Path, "std.") || item.Path == path.FileName(path.Parse(build.Args.Entry)?(Fault.Path))) {
+            data.Append(fs.FileIdentity(Resolve(build.Root, item.Path)?)?(Fault.Read));
+        }
+        data.Append($"{item.Path.ByteLength}:{item.Path}");
+        data.Append(Hash(item.Text)?);
+    }
+    return Hash(string.From(move data))?;
+}

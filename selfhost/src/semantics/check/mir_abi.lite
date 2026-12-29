@@ -1,0 +1,131 @@
+// One physical signature for definitions, direct calls and function values.
+// Input indexes are logical (including the receiver), not LLVM positions.
+AbiParam AbiInput(AbiPlan abi, string role, int input, Ty t, string mode, bool external) {
+    let shape = abi.Get(t);
+    var ll = "ptr";
+    if (!external && mode == "read" && shape.Kind == "scalar") { ll = shape.Ll; }
+    return AbiParam(role, input, t, mode, ll, shape.Align);
+}
+
+FnAbi AbiFunction(AbiPlan abi, InstSignature sig, string receiver, bool env, bool external, string symbol) {
+    let shape = abi.Get(sig.Result);
+    let throwsValue = Known(sig.Throws);
+    let out = shape.Kind != "void" && (throwsValue || (shape.Kind != "scalar" && shape.Kind != "handle"));
+    var ret = shape.Ll;
+    var params = ListBuilder<AbiParam>();
+    if (out) {
+        ret = "void";
+        params.Add(AbiParam("out", -1, sig.Result, "out", "ptr", shape.Align));
+    }
+    if (throwsValue) {
+        ret = "i32";
+        params.Add(AbiParam("error", -1, sig.Throws, "error", "ptr", abi.Get(sig.Throws).Align));
+    }
+    if (env) { params.Add(AbiParam("env", -1, Unknown(), "env", "ptr", 8)); }
+    var input = 0;
+    if (receiver != "") {
+        params.Add(AbiInput(abi, "receiver", 0, sig.Receiver, receiver, external));
+        input += 1;
+    }
+    foreach (let p in sig.Inputs) {
+        params.Add(AbiInput(abi, "arg", input, p.Type, p.Mode, external));
+        input += 1;
+    }
+    return FnAbi(sig.Result, sig.Throws, ret, List<AbiParam>.From(move params), out, env, external, symbol);
+}
+
+InstSignature AbiCallback(TypeInfo info) {
+    var inputs = ListBuilder<ParamInfo>();
+    var i = 0;
+    foreach (let mode in info.Modes) {
+        inputs.Add(ParamInfo(-1, info.Args[i], mode));
+        i += 1;
+    }
+    return InstSignature(Unknown(), List<ParamInfo>.From(move inputs), info.Args[i], info.Args[i + 1],
+                         InstMap(List<int>(), List<Ty>()));
+}
+
+string AbiReceiver(World w, Body body) {
+    // A lambda inside a method inherits its owner's type arguments only.
+    if (w.Kind(body.Def) == "method") { return w.Get(body.Def).Mode; }
+    return "";
+}
+
+AbiPlan AbiFailure(string message) {
+    return AbiPlan(message, Dictionary<Ty, TypeLayout>(), List<FnAbi>(), Dictionary<Ty, FnAbi>());
+}
+
+void AbiTermRoots(mut AbiRoots roots, MTerm term) {
+    match (term) {
+        MTerm.Open => {}
+        MTerm.Goto(_) => {}
+        MTerm.Branch(branch) => { roots.Place(branch.Test); }
+        MTerm.Switch(test) => { roots.Place(test.Place); }
+        MTerm.TryCall(call) => {
+            roots.Place(call.Error);
+            roots.Place(call.Call.Out);
+            foreach (let arg in call.Call.Args) { roots.Place(arg.Place); }
+        }
+        MTerm.Return(value) => { roots.Place(value); }
+        MTerm.Throw(value) => { roots.Place(value); }
+        MTerm.Unreachable => {}
+    }
+}
+
+AbiPlan MAbi(mut World w, List<InstSignature> signatures, List<MirBody> bodies) {
+    if (signatures.Count != w.Instances.Count) { return AbiFailure("missing instance signature"); }
+    var roots = AbiRoots(ListBuilder<Ty>(), SetBuilder<Ty>());
+    var addresses = SetBuilder<int>();
+    foreach (let edge in w.Edges) {
+        if (edge.Kind == "address") { addresses.Add(edge.Callee); }
+    }
+    var row = 0;
+    foreach (let sig in signatures) {
+        let item = w.Instances[row];
+        if (item.Body < 0 || item.Body >= w.Bodies.Count) {
+            return AbiFailure($"instance {row} has no source body");
+        }
+        if (AbiReceiver(w, w.Bodies[item.Body]) != "") { roots.Need(sig.Receiver); }
+        foreach (let input in sig.Inputs) { roots.Need(input.Type); }
+        roots.Need(sig.Result);
+        if (Known(sig.Throws)) { roots.Need(sig.Throws); }
+        row += 1;
+    }
+    foreach (let body in bodies) {
+        foreach (let local in body.Locals) { roots.Need(local.Type); }
+        foreach (let inst in body.Code) {
+            roots.Place(inst.Out);
+            foreach (let arg in inst.Args) { roots.Place(arg.Place); }
+        }
+        foreach (let block in body.Blocks) { AbiTermRoots(mut roots, block.Term); }
+    }
+    var layouts = DictionaryBuilder<Ty, TypeLayout>();
+    let failure = AbiSolve(mut w, mut roots, mut layouts);
+    if (failure != "") { return AbiFailure(failure); }
+    let abi = AbiPlan("", Dictionary<Ty, TypeLayout>.From(move layouts), List<FnAbi>(), Dictionary<Ty, FnAbi>());
+    var functions = ListBuilder<FnAbi>();
+    var callbacks = DictionaryBuilder<Ty, FnAbi>();
+    foreach (let item in abi.Layouts) {
+        if (item.Value.Kind != "fn") { continue; }
+        let sig = AbiCallback(w.Types.Get(item.Key));
+        callbacks.Add(item.Key, AbiFunction(abi, sig, "", true, false, ""));
+    }
+    row = 0;
+    foreach (let sig in signatures) {
+        let body = w.Bodies[w.Instances[row].Body];
+        let receiver = AbiReceiver(w, body);
+        let external = body.Node.Kind == "External";
+        let env = body.Parent >= 0 || addresses.Contains(row);
+        var symbol = $"F.{row}";
+        if (external) {
+            symbol = PlatformSymbol(w, body.Def);
+            if (symbol == "" || env) { return AbiFailure($"invalid platform entry {row}"); }
+        }
+        functions.Add(AbiFunction(abi, sig, receiver, env, external, symbol));
+        row += 1;
+    }
+    let result = abi with {
+        Functions = List<FnAbi>.From(move functions), Callbacks = Dictionary<Ty, FnAbi>.From(move callbacks)
+    };
+    return result with { Failure = MAbiVerify(w, result, signatures, bodies) };
+}

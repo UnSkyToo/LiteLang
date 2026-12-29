@@ -1,0 +1,18 @@
+type Loose { byte Code; int Count; bool Valid; }
+type Tight { int Count; byte Code; bool Valid; }
+type Empty {}
+enum State { Ready, End }
+enum Value { Small(byte), Wide(int) }
+
+Loose Build(int x) { return Loose(b'A', x, true); }
+
+int Read(Loose a, Tight b, int? maybe) {
+    return a.Count + b.Count + (maybe ?? 0);
+}
+
+int Main() {
+    let xs = [Empty(), Empty()];
+    let s = State.Ready;
+    let v = Value.Wide(0);
+    return Read(Build(20), Tight(20, b'B', false), Some(xs.Count));
+}

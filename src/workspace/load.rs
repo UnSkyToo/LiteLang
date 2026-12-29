@@ -9,6 +9,7 @@ use std::path::Path;
 mod disk;
 mod locate;
 mod manifest;
+pub use manifest::{BuildConfig, BuildOptions, Manifest, parse as parse_manifest};
 #[cfg(test)]
 mod tests;
 

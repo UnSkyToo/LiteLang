@@ -1,0 +1,58 @@
+// Run with the absolute path to the independent worker built by process.ps1.
+import std.env;
+import std.path;
+import std.process;
+
+int Check(path.Path tool, path.Path cwd) throws process.ProcessError {
+    let args = ["echo", "", "A B", "x\"y", "C:\\A B\\", "Q&R", "%TEMP%", "中😀", "--flag"];
+    let variables = [process.Variable("A21_EMPTY", "")];
+    let echo = process.Run(process.RunSpec(tool, args, cwd,
+        process.Environment.Explicit, variables, List<byte>(), 4096, 5, 10000))?;
+    match (echo.Termination) {
+        process.Termination.Exited(code) => { if (code != 7) { return 10; } }
+        process.Termination.TimedOut => { return 11; }
+    }
+    if (echo.Stdout.Total != 69691 || !echo.Stdout.Truncated || echo.Stdout.Bytes.Count != 4096 ||
+        echo.Stdout.Bytes[0] != b'0' || echo.Stdout.Bytes[59] != b'0') { return 12; }
+    if (echo.Stderr.Total != 69632 || !echo.Stderr.Truncated || echo.Stderr.Bytes.Count != 5 ||
+        echo.Stderr.Bytes[0] != b'f' || echo.Stderr.Bytes[4] != b'b') { return 13; }
+
+    let tree = process.Run(process.RunSpec(tool, ["tree"], cwd,
+        process.Environment.Inherit, List<process.Variable>(), List<byte>(), 4, 0, 1000))?;
+    match (tree.Termination) {
+        process.Termination.Exited(_) => { return 14; }
+        process.Termination.TimedOut => {
+            if (tree.Stdout.Total != 4 || tree.Stdout.Truncated || tree.Stderr.Total != 0) {
+                return 15;
+            }
+        }
+    }
+
+    let duplicate = [process.Variable("X", ""), process.Variable("x", "other")];
+    match (process.Run(process.RunSpec(tool, ["wide"], cwd,
+        process.Environment.Explicit, duplicate, List<byte>(), 0, 0, 1000))) {
+        Ok(_) => { return 16; }
+        Err(error) => {
+            match (error) {
+                process.ProcessError.Failed(failure) => {
+                    if (failure.Stage != 1 || failure.Code != 87) { return 17; }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int Main(List<string> args) {
+    if (args.Count != 1) { return 1; }
+    return match (path.Parse(args[0])) {
+        Err(_) => 2,
+        Ok(tool) => match (env.CurrentDirectory()) {
+            Err(_) => 3,
+            Ok(cwd) => match (Check(tool, cwd)) {
+                Err(_) => 4,
+                Ok(status) => status
+            }
+        }
+    };
+}

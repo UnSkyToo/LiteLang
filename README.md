@@ -6,14 +6,15 @@ LiteLang 是一门原生编译型语言。目标是让 AI 能在有限上下文�
 
 LiteLang 编译器将成为这门语言的第一个大型项目。我们会沿着[自举路线](docs/design/self-hosting.md)逐步用 LiteLang 重写编译器，用实际开发中遇到的问题决定优先加入哪些语言特性。
 
-## 运行 v0.5.0
+## 运行 v0.6.0
 
-[v0.5.0](docs/design/v0.5.0/README.md) 已实现。见[验收与复测记录](docs/experiments/v0.5.0-windows-x64.md)。本版给 [v0.4.0](docs/design/v0.4.0/README.md) 的独立词法器、解析器和名称解析器增加第四个自举目标 `checker`，用 LiteLang 检查包括自身在内的四个入口。Rust 种子 `lite.exe` 继续负责默认检查、语义查询、源码修改和 LLVM 原生生成。
+[v0.6.0](docs/design/v0.6.0/README.md) 增加第五个自举目标 `native`。它直接读工程源码，用 LiteLang 实现的检查器、MIR 和 LLVM 文本生成器构建独立程序。第一个重建目标是本项目的词法器。Rust 种子继续承担默认检查、查询、修改、完整语言构建和多目标调度。见[原生验收与复测](docs/experiments/v0.6.0-windows-x64.md)和[上版四目标记录](docs/experiments/v0.5.0-windows-x64.md)。
 
-从源码构建时，在 Windows x64 上准备 PowerShell 7、Rust MSVC 工具链、x64 CPython 3.11 和 pip、MSVC x64 Build Tools 和 Windows SDK。以下命令从仓库根目录执行。第一条将固定版本的 LLVM 安装在 `target/llvm`。使用开发包时，改从解压根目录按[包内 README](tools/USAGE.md) 操作，无需 Cargo。
+从源码构建时，在 Windows x64 准备 PowerShell 7、Rust MSVC 工具链、MSVC x64 Build Tools 和 Windows SDK。在 x64 开发者 PowerShell 中，从仓库根目录运行以下命令。前两步在 `target/toolchain` 安装经校验的 LLVM 20.1.8 原生工具，生成基础、追踪 GC 及其探针库。修改运行库后重跑第二步。使用开发包时，按[包内说明](tools/USAGE.md)操作，日常构建无需 Python、Rust 或 Cargo。
 
 ```powershell
 .\tools\setup-llvm.ps1
+.\tools\setup-runtime.ps1
 cargo build --locked --release --bins
 if ($LASTEXITCODE) { throw "seed build failed" }
 $lite = ".\target\release\lite.exe"
@@ -76,12 +77,12 @@ int Main() {
 2. `ownership` 选中 `mut total` 中的名字。调用期间 `total` 独占可写，`limit` 只读借用，回调不得保存或返回。列表可分配内存，借用环境本身无需堆分配。将 `var total` 改成 `let total` 会触发 `E0201`，漏写 `[limit]` 会触发 `E1702`。
 3. `rename` 预览阈值改名，需同时覆盖声明、捕获列表和回调体。
 
-### 构建四个自举目标
+### 构建五个自举目标
 
 ```powershell
 & $lite check --project selfhost/lite.toml --all-targets --no-gc --json
 if ($LASTEXITCODE) { throw "project check failed" }
-foreach ($name in "lexer","parser","resolver","checker") {
+foreach ($name in "lexer","parser","resolver","checker","native") {
     & $lite build --project selfhost/lite.toml --target $name --no-gc
     if ($LASTEXITCODE) { throw "$name build failed" }
 }
@@ -95,6 +96,26 @@ $checker = ".\selfhost\.lite\checker\checker.exe"
 [自举清单](selfhost/lite.toml) 按目标单独构建。`resolver` 输出[名称事件 v1](docs/design/v0.4.0/events.md)，需要类型才能确定的成员保留为 `deferred`。`checker` 从原始文件或清单、可达源码及内嵌的同版标准库直接分析类型、调用、借用、控制流和实例，输出[类型事件 v1](tests/checker/protocol.md)。两者默认输出 UTF-8 JSON Lines，`--count-only` 只保留末行 `Summary`，不减少检查。检查器本身用 `--no-gc` 构建，执行时再加此选项才要求被检查的目标也不依赖追踪 GC。无 GC 程序仍会为列表、字典和字符串分配内存。
 
 [独立检查器](docs/design/v0.5.0/checker.md) 无需其他前端、预生成分析结果或开发工具。`lite check` 和查询共用 Rust 分析，运行时无需 `checker.exe`。`checker-reference.exe` 仅用于开发对照，两端分别读取同一批源码。
+
+### 用 LiteLang 独立构建词法器
+
+在同一个 x64 开发者 PowerShell 中设置下面两个绝对路径。显式锁定命令会写入工程旁的工具链锁。更换编译器、标准库、运行库、链接器或 SDK 后，先核对变化再更新锁。
+
+```powershell
+$env:LITE_NATIVE = (Resolve-Path selfhost/.lite/native/native.exe).Path
+$env:LITE_TOOLCHAIN = (Resolve-Path target/toolchain).Path
+& $lite toolchain show --json
+& $lite toolchain lock --project selfhost/lite.toml
+if ($LASTEXITCODE) { throw "lock failed" }
+$built = & $env:LITE_NATIVE build --project selfhost/lite.toml --target lexer --no-gc --profile release --locked --reproducible --no-cache --json --json-version 2 | ConvertFrom-Json
+if ($LASTEXITCODE -or !$built.ok) { throw $built.message }
+$built.output
+& $lite mir --project selfhost/lite.toml --target lexer --file src/cmd/lexer/main.lite --offset 2305 --why --max-bytes 4096 --json
+& $lite build --project selfhost/lite.toml --all-targets --jobs 2 --profile dev --plan --why --json
+& $lite verify --mir --json
+```
+
+用返回的 `output` 运行新程序。旧兼容路径不会随配置构建更新。首个查询解释 `ByteAt` 的短路条件，换成偏移 2750 可查看写入失败后的临时字符串清理。选择 `--backend selfhost` 会委托同版 `native.exe`。缺失、版本或能力不符会停止构建。新端处理单目标，支持范围见[调用契约](docs/design/v0.6.0/integration.md)。编译器自身仍由种子生成。
 
 ### 从诊断查到原因
 
@@ -121,7 +142,7 @@ $ref = $report.diagnostics[0].diagnostic_ref
 & $lite rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
 ```
 
-`--file` 相对于清单所在目录。第一条从词法器的调用找到[扫描器声明](selfhost/src/syntax/scanner/scan.lite)。四目标合并后有三个不同的源码调用点，分别负责词法错误映射、语法错误区间和损坏插值的关联位置。仅选 lexer 会遗漏后两处。以上命令可只用 `lite.exe` 离线运行。更多用法见[原有九个语义命令](docs/design/v0.4.0/queries.md)。
+`--file` 相对于清单所在目录。第一条从词法器的调用找到[扫描器声明](selfhost/src/syntax/scanner/scan.lite)。五目标合并后有四个不同的调用点，分别负责词法错误映射、语法错误区间、损坏插值的关联位置和 MIR 查询定位。仅选 lexer 会遗漏后三处。以上命令可只用 `lite.exe` 离线运行。更多用法见[原有九个语义命令](docs/design/v0.4.0/queries.md)。
 
 改名默认预览。先复核 `coverage`、完整编辑列表和仓库外的公开调用者，再用同一组选项加上 `--apply --plan-id <预览标识>`。改公开函数还需 `--allow-public`。依赖、目录成员、清单或协议版本改变后必须重新预览。将新名换成已占用的 `Offset` 会报错并保留原文件。项目 `fix --apply` 写入前也会复查全部目标。`impact --patch` 只在内存中对比 ChangeSet v1 前后的检查状态、类型、权限、成本和未知差异。候选通过检查后仍需运行行为测试。分页结果与外部补丁均无写权限。见[写入保护与边界](docs/design/v0.4.0/context.md)。
 
@@ -162,7 +183,7 @@ $LASTEXITCODE
 
 首版将单个 UTF-8 `.lite` 文件编译成独立的 Windows x64 程序。检查和接口查询只需要编译器。原生构建使用 LLVM 和 MSVC，程序运行时不需要安装 LiteLang、Rust、Python 或 LLVM。
 
-从源码构建时，在 Windows x64 的 PowerShell 7 中准备 Rust MSVC 工具链、MSVC x64 Build Tools 和 Windows SDK。下面的 LLVM 安装步骤使用 x64 CPython 3.11 和 pip，只写入项目的 `target/llvm`。已解压编译器包的用户可以直接按包内 README 操作。
+从源码构建时，先按上文准备原生工具和预编译库。已解压编译器包的用户可以直接按包内 README 操作。
 
 ```powershell
 cargo build --locked --release
@@ -170,7 +191,6 @@ if ($LASTEXITCODE) { throw "seed build failed" }
 $lite = "$PWD\target\release\lite.exe"
 & $lite check examples\player.lite --json
 & $lite api examples\player.lite --json
-.\tools\setup-llvm.ps1
 & $lite build examples\player.lite --no-gc
 if ($LASTEXITCODE) { throw "player build failed" }
 .\examples\player.exe
@@ -199,9 +219,9 @@ cargo test --locked --all-targets -- --include-ignored
 python -I tools/check_delivery.py --packages
 ```
 
-常规测试无需 LLVM。第二条 Cargo 命令单跑首版 Windows 原生测试，第三条包含全部原生测试。发布验证脚本会重跑测试，需要 rustfmt、Clippy、rust-docs、已缓存的 Cargo 依赖、已安装的 LLVM、本地 Git 历史中的 `df1bae6` 和 `dd9983c`、历史包与基线，以及创建临时硬链接和目录连接的权限。
+第二条 Cargo 命令单跑首版 Windows 原生测试，第三条包含全部原生测试。发布验证会重跑测试，需要 Python 3.11、rustfmt、Clippy、rust-docs、已缓存的 Cargo 依赖、已准备的原生工具链、本地历史 `df1bae6`、`dd9983c`、`2bbf492`、旧包与版本化报告，以及创建临时硬链接和目录连接的权限。请在没有设置个人工具覆盖变量的新开发者 PowerShell 中运行。
 
-v0.5.0 验收包括故障注入、四组独立协议、历史重放、干净构建和两个包的解压复测。发布脚本生成 `dist/lite-0.5.0-windows-x64.zip` 和 `dist/lite-samples-0.5.0-windows-x64.zip`。后者包含 add、player、builder、cycle 和四个自举程序。`check_delivery.py --packages` 核对源码、链接、包内校验单和报告副本。旧工具包、七个原生样例及三组独立协议的结果见 [v0.4.0 实测](docs/experiments/v0.4.0-windows-x64.md)。原来的性能数据见 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
+发布脚本在暂存目录重建和复验九个程序，收齐[全部证据](docs/design/v0.6.0/acceptance.md)后才可安装 `dist/lite-0.6.0-windows-x64.zip`、`dist/lite-samples-0.6.0-windows-x64.zip` 和 `dist/reports-0.6.0/`。第二个包包含 add、player、builder、cycle 和五个自举程序。完整步骤见[候选复核](docs/experiments/v0.6.0-windows-x64.md)。更早的历史见 [v0.4.0 实测](docs/experiments/v0.4.0-windows-x64.md)与 [v0.1.0 验收记录](docs/experiments/v0.1.0-windows-x64.md)。
 
 审查前用 `git status --short --untracked-files=all` 清点新增文件，分别查看 `git diff` 与 `git diff --cached`，运行 `git diff --check`、`git diff --cached --check` 和 `python -I tools/check_delivery.py`。两次 Git 检查均不覆盖未跟踪文件。按[提交规范](docs/git-commit-convention.md)准备英文主题与正文，提交、标签和推送另行安排。
 

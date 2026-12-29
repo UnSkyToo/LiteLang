@@ -1,0 +1,33 @@
+enum Fault { Argument, Callee }
+unique type Packet { ListBuilder<int> Values; StringBuilder Note; }
+
+int Prepare(int mode) throws Fault {
+    if (mode == 1) { throw Fault.Argument; }
+    return mode;
+}
+
+void Take(move Packet packet, int mode) throws Fault {
+    if (mode == 2) { throw Fault.Callee; }
+}
+
+int Work(int mode) throws Fault {
+    var values = ListBuilder<int>();
+    values.Add(42);
+    let packet = Packet(move values, StringBuilder());
+    if (mode != 0) { Take(move packet, Prepare(mode)?)?; }
+    return 10;
+}
+
+int Score(int mode) {
+    return match (Work(mode)) {
+        Ok(n) => n,
+        Err(fault) => match (fault) {
+            Fault.Argument => 8,
+            Fault.Callee => 14
+        }
+    };
+}
+
+int Main() {
+    return Score(0) + Score(1) + Score(2) + Score(3);
+}

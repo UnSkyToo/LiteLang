@@ -647,7 +647,9 @@ def source_cases(version):
     functions = examples | {"std/ascii.lite", "std/io.lite"}
     if version >= 2:
         folders.extend(["selfhost/src", "std"])
-        targets = ("lexer", "parser", "resolver") if version == 2 else ("lexer", "parser", "resolver", "checker")
+        targets = ("lexer", "parser", "resolver")
+        if version == 3:
+            targets += ("checker", "native")
         drivers = {f"selfhost/src/cmd/{target}/main.lite" for target in targets}
         required.update(drivers)
         functions.update(drivers)

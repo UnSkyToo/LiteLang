@@ -85,7 +85,7 @@ string InstPlatform(World w, int def) {
     if (module == "std.identity" && name == "RawNext") {
         return InstPlatformSignature(w, d, List<string>(), "int", "", "");
     }
-    return "unknown";
+    return PlatformEffect(w, d, module, name);
 }
 
 bool InstIncludes(List<string> items, string name) {
@@ -177,7 +177,8 @@ void InstEffects(mut World w, mut InstGraph g, bool noGc) {
         let effect = w.Effects[i];
         if (effect.Operations.Count > 1) {
             var sorted = ListBuilder<string>();
-            foreach (let name in ["env.args", "env.cwd", "fs.list", "fs.read", "stderr", "stdin", "stdout"]) {
+            foreach (let name in ["env.args", "env.cwd", "env.read", "fs.list", "fs.publish",
+                                 "fs.read", "fs.remove", "fs.write", "process.run", "stderr", "stdin", "stdout"]) {
                 if (InstIncludes(effect.Operations, name)) { sorted.Add(name); }
             }
             w.Effects[i] = effect with { Operations = List<string>.From(move sorted) };

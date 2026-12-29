@@ -1,0 +1,18 @@
+mutable type Node {
+    mut string Name;
+    mut Shared<Node>? Next;
+}
+
+int Main() {
+    var a = shared Node("A" + "!", null);
+    var i = 0;
+    while (i < 41) {
+        a.Next = shared Node("B" + "!", a);
+        if (let child = a.Next) {
+            a.Name = child.Name;
+        }
+        a.Next = null;
+        i += 1;
+    }
+    return 40 + a.Name.ByteLength;
+}

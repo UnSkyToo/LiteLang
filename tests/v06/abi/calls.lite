@@ -1,0 +1,28 @@
+enum Fault { Bad }
+mutable type Acc { mut int Total; }
+int Step(int n) throws Fault {
+    if (n < 0) { throw Fault.Bad; }
+    return n + 1;
+}
+
+int Invoke(borrow fn(int) -> int throws Fault f, int n) throws Fault {
+    return f(n)?;
+}
+
+int Read(mut Acc acc, move ListBuilder<int> items, int n) throws Fault {
+    acc.Total += items[0];
+    let a = Step(n)?;
+    return Invoke(Step, a)?;
+}
+
+int Main(List<string> args) {
+    var acc = Acc(0);
+    var items = ListBuilder<int>();
+    items.Add(20);
+    var n = 20;
+    if (args.Count > 0) { n = -1; }
+    return match (Read(mut acc, move items, n)) {
+        Ok(v) => acc.Total + v,
+        Err(_) => acc.Total + 2
+    };
+}

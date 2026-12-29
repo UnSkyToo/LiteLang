@@ -1,0 +1,245 @@
+bool MFIndirect(MPlace p) {
+    foreach (let step in p.Path) {
+        if (step.Kind == MProjection.Deref) { return true; }
+    }
+    return false;
+}
+
+bool MFPrefix(MPlace a, MPlace b) {
+    if (a.Root != b.Root || a.Path.Count > b.Path.Count) { return false; }
+    var i = 0;
+    while (i < a.Path.Count) {
+        if (a.Path[i].Kind != b.Path[i].Kind) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool MFSame(MPlace a, MPlace b) {
+    return a.Path.Count == b.Path.Count && MFPrefix(a, b);
+}
+
+bool MFOverlap(MPlace a, MPlace b) {
+    return MFPrefix(a, b) || MFPrefix(b, a) || (MFIndirect(a) && MFIndirect(b));
+}
+
+bool MFEqualLoans(List<MFLoan> left, List<MFLoan> right) {
+    if (left.Count != right.Count) { return false; }
+    var i = 0;
+    while (i < left.Count) {
+        let a = left[i];
+        let b = right[i];
+        if (a.Id != b.Id || a.Phase != b.Phase || !MFSame(a.Place, b.Place)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// A projected write inherits every restriction on the path. Functional
+// update writes the compiler's private snapshot, never the source record.
+void MFWritable(mut MFPass s, World w, MPlace p, bool replace, bool snapshot) {
+    let row = p.Root.Row;
+    let local = s.Body.Locals[row];
+    // A writable capture points at the caller's binding. It can be
+    // replaced in place but still cannot be moved out of the closure.
+    let input = match (local.Kind) {
+        MStorage.Capture(_) => false,
+        MStorage.Input(_) => true,
+        MStorage.Value(_) => false,
+        MStorage.Binding => false,
+        MStorage.Temp => false
+    };
+    if (local.Mode == "read" || local.Mode == "value" ||
+        (replace && p.Path.Count == 0 && input)) {
+        s.Fail($"write to borrowed or read-only local {row}", local.At);
+        return;
+    }
+    if (let binding = w.Locals.TryGet(local.Def)) {
+        if (!binding.Writable && local.Mode != "mut") {
+            s.Fail($"write to immutable binding {row}", local.At);
+            return;
+        }
+    }
+    var t = local.Type;
+    foreach (let step in p.Path) {
+        match (step.Kind) {
+            MProjection.Field(n) => {
+                let fields = s.Abi.Get(t).Fields;
+                if (!fields.IsValidIndex(n)) { s.Fail("invalid field", local.At); return; }
+                let def = fields[n].Def;
+                if (def >= 0 && !w.Get(def).Mutable && !(snapshot && local.Kind == MStorage.Temp)) {
+                    s.Fail($"immutable field {n} of local {row}", w.Location(def));
+                    return;
+                }
+            }
+            MProjection.Payload(_) => { s.Fail("write through borrowed payload", local.At); return; }
+            MProjection.Deref => {
+                if (!replace) { s.Fail("mutable borrow through shared handle", local.At); return; }
+            }
+        }
+        t = step.Type;
+    }
+}
+
+void MFRequire(mut MFPass s, MPlace p, bool destructure) {
+    if (!s.Final) { return; }
+    let row = p.Root.Row;
+    let slot = s.Slots[row];
+    if (slot.Empty) {
+        var reason = $"uninitialized or moved local {row}";
+        if (slot.Live) { reason = $"possibly uninitialized or moved local {row}"; }
+        if (slot.Edge.File >= 0) { reason = reason + $" on incoming edge [{slot.Edge.Start},{slot.Edge.End})"; }
+        s.Fail(reason, slot.Loss);
+        return;
+    }
+    if (slot.LastField >= 0 && !destructure) {
+        s.Fail($"read of partially consumed local {row}", slot.Loss);
+        return;
+    }
+    if (p.Path.Count > 0) { MFCheckPayloads(mut s, p); }
+}
+
+bool MFReading(MMode mode) { return mode == MMode.Read || mode == MMode.Copy; }
+
+// A receiver reservation admits transient reads. Activation authorizes
+// precisely the matching mutable operand of one invocation.
+void MFCheckLoans(mut MFPass s, MPlace p, MMode mode, bool call) {
+    MFProtect(mut s, p, mode);
+    var i = 0;
+    while (i < s.Loans.Count) {
+        let loan = s.Loans[i];
+        if (MFOverlap(p, loan.Place)) {
+            if (call && mode == MMode.Mut && loan.Phase == "active" && MFSame(p, loan.Place)) {
+                s.Loans.Set(i, loan with { Phase = "used" });
+            } else if (!(MFReading(mode) && (loan.Phase == "read" || loan.Phase == "reserved"))) {
+                s.Fail($"access to local {p.Root.Row} conflicts with loan {loan.Id.Row}", loan.At);
+                return;
+            }
+        }
+        i += 1;
+    }
+}
+
+void MFReserve(mut MFPass s, World w, MInst inst, MLoanId id) {
+    if (id.Owner != s.Body.Owner || id.Row < 0 || inst.Args.Count != 1) {
+        s.Fail("invalid reservation", Absent());
+        return;
+    }
+    let p = inst.Args[0].Place;
+    if (!s.Valid(p)) { return; }
+    MFRequire(mut s, p, false);
+    var phase = "reserved";
+    if (inst.Role == "borrow_read") {
+        phase = "read";
+        MFProtect(mut s, p, MMode.Read);
+    }
+    else {
+        MFProtect(mut s, p, MMode.Mut);
+        MFWritable(mut s, w, p, false, false);
+        if (inst.Role == "borrow_mut") { phase = "active"; }
+    }
+    var i = 0;
+    while (i < s.Loans.Count) {
+        let loan = s.Loans[i];
+        if (id == loan.Id || (MFOverlap(p, loan.Place) &&
+            !(phase == "read" && (loan.Phase == "read" || loan.Phase == "reserved")))) {
+            s.Fail($"conflicting reservation {id.Row}", loan.At);
+            return;
+        }
+        i += 1;
+    }
+    s.Loans.Add(MFLoan(id, p, phase, inst.At));
+}
+
+void MFChangeLoan(mut MFPass s, MLoanId id, string action) {
+    var i = s.Loans.Count;
+    while (i > 0) {
+        i -= 1;
+        let loan = s.Loans[i];
+        if (loan.Id != id) { continue; }
+        if (action == "activate" && loan.Phase == "reserved") {
+            MFProtect(mut s, loan.Place, MMode.Mut);
+            var j = i + 1;
+            while (j < s.Loans.Count) {
+                if (MFOverlap(s.Loans[j].Place, loan.Place)) {
+                    s.Fail($"activation conflicts with loan {s.Loans[j].Id.Row}", s.Loans[j].At);
+                    return;
+                }
+                j += 1;
+            }
+            s.Loans.Set(i, loan with { Phase = "active" });
+            return;
+        }
+        if (i != s.Loans.Count - 1 ||
+            (action == "cancel" && loan.Phase != "reserved") ||
+            (action == "end" && loan.Phase != "used" && loan.Phase != "read") ||
+            action == "activate") {
+            s.Fail($"invalid {action} of {loan.Phase} loan {id.Row}", loan.At);
+            return;
+        }
+        if (loan.Phase == "read") { MFEndIteration(mut s, id); }
+        s.Loans.RemoveLast();
+        return;
+    }
+    s.Fail($"unknown loan {id.Row} at {action}", Absent());
+}
+
+void MFMove(mut MFPass s, World w, MPlace p, bool destructure) {
+    let row = p.Root.Row;
+    let local = s.Body.Locals[row];
+    if (!MFOwn(local)) { s.Fail($"move from borrowed local {row}", local.At); return; }
+    if (p.Path.Count == 0) {
+        MFInvalidate(mut s, p);
+        s.Slots.Set(row, MFDead(s.At));
+        return;
+    }
+    // Only the compiler-generated exhaustive unpack may drain fields.
+    // The move zeros the field. End still drops the remaining aggregate.
+    if (destructure && p.Path.Count == 1 && local.Kind == MStorage.Temp && Unique(w, local.Type)) {
+        let slot = s.Slots[row];
+        match (p.Path[0].Kind) {
+            MProjection.Field(n) => {
+                if (n > slot.LastField) {
+                    s.Slots.Set(row, slot with { LastField = n, Loss = s.At });
+                    return;
+                }
+            }
+            MProjection.Payload(_) => {}
+            MProjection.Deref => {}
+        }
+    }
+    s.Fail($"partial or repeated move from local {row}", local.At);
+}
+
+void MFArguments(mut MFPass s, World w, List<MArg> args, bool call, bool destructure) {
+    var i = 0;
+    foreach (let arg in args) {
+        let p = arg.Place;
+        if (!s.Valid(p)) { return; }
+        MFRequire(mut s, p, destructure);
+        MFCheckLoans(mut s, p, arg.Mode, call);
+        var j = 0;
+        while (j < i) {
+            let other = args[j];
+            if ((!MFReading(arg.Mode) || !MFReading(other.Mode)) && MFOverlap(p, other.Place)) {
+                s.Fail($"overlapping arguments {j} and {i} at local {p.Root.Row}", s.Body.Locals[p.Root.Row].At);
+                return;
+            }
+            j += 1;
+        }
+        if (arg.Mode == MMode.Move) { MFMove(mut s, w, p, destructure); }
+        if (arg.Mode == MMode.Mut) {
+            MFWritable(mut s, w, p, false, false);
+            MFInvalidate(mut s, p);
+            if (p.Path.Count == 0) { s.Slots.Set(p.Root.Row, MFHeld()); }
+        }
+        if (arg.Mode == MMode.Copy) {
+            if (Unique(w, p.Type)) {
+                s.Fail($"copy of unique local {p.Root.Row}", s.Body.Locals[p.Root.Row].At);
+                return;
+            }
+            if (s.Final && s.Abi.Get(p.Type).Drop) { s.Action(MOp.Retain, p, "copy"); }
+        }
+        i += 1;
+    }
+}

@@ -107,7 +107,12 @@ impl Case {
                 String::from_utf8_lossy(&stdout)
             )
         });
-        assert_eq!(v["version"], 1, "{v}");
+        let version = if verb == "build" && args.contains(&"--all-targets") {
+            2
+        } else {
+            1
+        };
+        assert_eq!(v["version"], version, "{v}");
         if matches!(verb, "check" | "api" | "build" | "fix") {
             assert_eq!(v["ok"], code == 0, "{v}");
             assert_eq!(array(&v["diagnostics"]).is_empty(), code == 0, "{v}");

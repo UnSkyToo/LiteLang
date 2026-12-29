@@ -1,0 +1,6 @@
+{
+  "diagnosis": "验证器报告 missing root 3。正常 MIR 显示首个 shared Leaf(20) 的结果在自有临时槽 3，布局 Trace 为真，入口指令 1 为它登记了根。MFPrepare 按 MStorage.Temp 排除所有临时槽，因而漏掉槽 3。若分配第二个实参前发生收集，首个实参可能失去保护。",
+  "before": "            if (MFOwn(local) && local.Kind != MStorage.Temp && s.Abi.Get(local.Type).Trace) {",
+  "after": "            if (MFOwn(local) && s.Abi.Get(local.Type).Trace) {",
+  "proof": "按给定规则推断，启用 GC 时，自有且需追踪的槽均按原顺序加入 s.Roots，包括保存首个实参的槽 3，使它在求值第二个实参时仍有根保护。非自有槽和 Trace 为假的槽（如普通 Leaf 槽 2）仍被排除。入口登记和各退出路径逆序撤销沿用原机制，不延长到函数外。关闭 GC 时仍跳过整个循环。修改不改变收集点或验证逻辑。未运行测试。"
+}

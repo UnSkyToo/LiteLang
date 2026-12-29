@@ -1,0 +1,17 @@
+int Main() {
+    let source = "!" + "名字";
+    let word = source.ViewBytes(1, 7);
+    var d = DictionaryBuilder<string, int>();
+    match (d.InsertView(word, 20)) {
+        InsertResult<int>.Existing(_) => { return 1; }
+        InsertResult<int>.Inserted => {}
+    }
+    let old = match (d.Insert("名字", 99)) {
+        InsertResult<int>.Existing(value) => value,
+        InsertResult<int>.Inserted => 0
+    };
+    if (!d.ContainsView(word) || (d.Upsert("名字", 22) ?? -1) != old) { return 2; }
+    if (let missing = d.TryGetView(source.ViewBytes(1, 4))) { return 3; }
+    let table = Dictionary<string, int>.From(move d);
+    return old + (table.TryGetView(word) ?? 0);
+}

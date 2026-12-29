@@ -1,0 +1,4 @@
+pub int Step(int n) {
+    print("right");
+    return n - 1;
+}

@@ -1,0 +1,37 @@
+import std.env;
+import std.process;
+
+int Child(List<string> args) throws env.EnvError {
+    if (args.Count != 4 || args[0] != "" || args[1] != "中 文" || args[2] != "\"" ||
+        args[3] != "end \\") { return 8; }
+    if (let missing = env.Get("LITE_TEST_ABSENT")?) { return 9; }
+    if ((env.Get("LITE_TEST_EMPTY")? ?? "missing") != "") { return 10; }
+    print("abcd");
+    return 37;
+}
+
+int Parent() throws env.EnvError {
+    let spec = process.RunSpec(env.ExecutablePath()?, ["", "中 文", "\"", "end \\"],
+        env.CurrentDirectory()?, process.Environment.Explicit,
+        [process.Variable("LITE_TEST_EMPTY", "")], List<byte>(), 2, 32, 10000);
+    match (process.Run(spec)) {
+        Err(_) => { return 1; }
+        Ok(result) => {
+            match (result.Termination) {
+                process.Termination.TimedOut => { return 2; }
+                process.Termination.Exited(code) => { if (code != 37) { return 3; } }
+            }
+            let stream = result.Stdout;
+            if (!stream.Truncated || stream.Total < 4 || stream.Bytes.Count != 2 ||
+                stream.Bytes[0] != b'a' || stream.Bytes[1] != b'b') { return 4; }
+        }
+    }
+    return 0;
+}
+
+int Main(List<string> args) {
+    if (args.Count == 0) {
+        return match (Parent()) { Ok(code) => code, Err(_) => 5 };
+    }
+    return match (Child(args)) { Ok(code) => code, Err(_) => 6 };
+}

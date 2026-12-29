@@ -202,7 +202,12 @@ impl Module<'_> {
                 "\ndefine internal void @{op}.{name}(ptr %obj) {{\nentry:"
             )
             .unwrap();
-            if let Some(&e) = self.enums.get(name.as_str()) {
+            if let Some(drop) = crate::platform::resource_drop(&name) {
+                // An opaque platform slot is transferred as one word. The
+                // runtime handles null after move and never publishes on drop.
+                assert_eq!(op, "release");
+                writeln!(self.globals, "  call void @{drop}(ptr %obj)").unwrap();
+            } else if let Some(&e) = self.enums.get(name.as_str()) {
                 let cases: Vec<_> = e
                     .variants
                     .iter()

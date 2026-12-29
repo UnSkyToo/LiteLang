@@ -1,0 +1,7 @@
+mutable type Leaf { int Value; }
+mutable type Pair { Shared<Leaf> Left; Shared<Leaf> Right; }
+
+int Main() {
+    let pair = shared Pair(shared Leaf(20), shared Leaf(22));
+    return pair.Left.Value + pair.Right.Value;
+}

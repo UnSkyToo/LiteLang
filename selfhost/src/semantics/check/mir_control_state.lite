@@ -1,0 +1,18 @@
+// A nonlocal jump unwinds only the scopes it crosses. In particular, a
+// yield inside an argument does not cancel the surrounding reservation.
+type MLoop {
+    MBlockId Stop;
+    MBlockId Next;
+    int Depth;
+    int Loans;
+    bool Iterates;
+    bool Breaks;
+    bool Continues;
+}
+
+type MYield {
+    MBlockId Done;
+    MPlace Out;
+    int Depth;
+    int Loans;
+}

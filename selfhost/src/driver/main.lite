@@ -1,0 +1,121 @@
+import semantics.check;
+import std.fs;
+import std.path;
+
+void Execute(mut Report report, Request r) throws Fault {
+    report.Stage = "configuration";
+    let build = Configure(r)?;
+    report.Target = build.Target;
+    let plan = r.Has("--plan");
+    var previous = "";
+    if (!r.Query) {
+        report.Pointer = path.ToString(build.Pointer);
+        if (!plan) { previous = fs.Generation(build.Pointer)?(Fault.Read); }
+    }
+    report.Stage = "source";
+    let project = build.Load()?;
+    var options = Options(r, build.Config)?;
+    if (r.Query && options.File == "") {
+        let entry = path.Parse(r.Entry)?(Fault.Path);
+        options = options with { File = path.FileName(entry) };
+    }
+    report.Snapshot = Snapshot(build, project)?;
+    if (r.Query) { options = options with { InputIdentity = report.Snapshot }; }
+    report.Stage = "generate";
+    let result = check.Generate(project, options);
+    report.Config = ConfigJson(build, result.Gc);
+    if (result.Diagnostics != "") { report.Diagnostics = result.Diagnostics; }
+    report.Message = result.Message;
+    if (r.Query) {
+        report.Page = result.Mir;
+        report.Code = result.Status;
+        if (report.Page != "" && report.Page.ByteLength >= options.Budget) {
+            report.Page = "";
+            throw Fault.Invalid("MIR result exceeds byte budget including LF");
+        }
+        return;
+    }
+    if (result.Status != 0) {
+        report.Code = result.Status;
+        report.Status = "internal_error";
+        if (result.Status == 1) { report.Status = "source_error"; }
+        if (Starts(result.Message, "unsupported")) { report.Status = "unsupported"; }
+        return;
+    }
+    report.Stage = "toolchain";
+    match (Discover(build, result.Gc)) {
+        Err(error) => {
+            if (!plan || r.Has("--locked")) { throw error; }
+            report.Message = Describe(error);
+            report.Status = "unknown";
+            report.Code = 0;
+        }
+        Ok(tools) => {
+            report.Tools = ToolsJson(tools, build, result.Gc);
+            if (plan) {
+                report.Status = "planned";
+            } else {
+                BuildOne(mut report, build, tools, previous, result)?;
+                report.Status = "passed";
+            }
+            report.Stage = "complete";
+            report.Code = 0;
+        }
+    }
+}
+
+int Verify(List<string> args, bool json) {
+    var selected = false;
+    var seenJson = false;
+    var version = false;
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "--mir" && !selected) { selected = true; }
+        else if (arg == "--json" && !seenJson) { seenJson = true; }
+        else if (arg == "--json-version" && !version && i < args.Count && args[i] == "2") {
+            version = true;
+            i += 1;
+        }
+        else { return Error("expected verify --mir", 2); }
+    }
+    if (!selected) { return Error("expected verify --mir", 2); }
+    let message = check.VerifyMir();
+    if (message == "") {
+        if (json) { return Print("{\"version\":2,\"backend\":\"selfhost\",\"ok\":true,\"status\":\"passed\"}", 0); }
+        return Print("MIR verification passed", 0);
+    }
+    if (json) {
+        return Print($"{{\"version\":2,\"backend\":\"selfhost\",\"ok\":false,\"status\":\"failed\",\"message\":{Quote(message)}}}", 1);
+    }
+    return Error(message, 1);
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 1 && args[0] == "--version") { return Print("native 0.6.0", 0); }
+    var json = false;
+    foreach (let arg in args) {
+        if (arg == "--json") { json = true; }
+    }
+    if (args.Count > 0 && args[0] == "verify") { return Verify(args, json); }
+    var report = NewReport();
+    match (Parse(args)) {
+        Err(e) => { report.Message = Describe(e); }
+        Ok(request) => {
+            match (Execute(mut report, request)) {
+                Ok => {}
+                Err(e) => { report.Code = 2; report.Message = Describe(e); }
+            }
+            if (request.Query) {
+                if (report.Page != "") { return Print(report.Page, report.Code); }
+                return Error(report.Message, 2);
+            }
+            if (request.Has("--plan") || request.Has("--why")) { json = true; }
+        }
+    }
+    if (json) { return Print(report.Json(), report.Code); }
+    if (report.Code == 0) { return Print(report.Output, 0); }
+    let state = $"publication={report.Publication} cleanup={report.Cleanup}";
+    return Error($"{report.Stage}: {report.Message} {report.Diagnostics} {state}", report.Code);
+}

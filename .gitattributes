@@ -1,5 +1,7 @@
 # Example offsets in the CLI contract are UTF-8 bytes with LF line endings.
 .gitattributes text eol=lf
+.gitignore text eol=lf
+*.ll.in text eol=lf
 *.lite text eol=lf
 *.rs text eol=lf
 *.c text eol=lf

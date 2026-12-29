@@ -1,0 +1,31 @@
+enum Failure { Before, After }
+
+int Step(int mode) throws Failure {
+    print("step");
+    if (mode == 1) { throw Failure.Before; }
+    return 2;
+}
+
+int Take(move ListBuilder<string> owned, int value, int mode) throws Failure {
+    print($"take {owned[0]}");
+    if (mode == 2) { throw Failure.After; }
+    return 40 + value;
+}
+
+int Run(int mode) throws Failure {
+    var pending = ListBuilder<string>();
+    pending.Add($"mode {mode}");
+    var result = ListBuilder<int>();
+    result.Add(Take(move pending, Step(mode)?, mode)?);
+    return result[0];
+}
+
+int Main(List<string> args) {
+    return match (Run(args.Count)) {
+        Ok(x) => x,
+        Err(reason) => match (reason) {
+            Failure.Before => 11,
+            Failure.After => 12
+        }
+    };
+}

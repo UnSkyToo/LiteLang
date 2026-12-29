@@ -1,0 +1,14 @@
+int Main() {
+    var edits = DictionaryBuilder { "a": 1, "b": 2, "c": 3 };
+    let old = edits.Remove("b") ?? 0;
+    edits.Add("b", 20);
+    edits["a"] = 4;
+    let table = Dictionary<string, int>.From(move edits);
+    foreach (let entry in table) { print($"{entry.Key}={entry.Value}"); }
+
+    var keys = SetBuilder { 3, 1, 2, 1 };
+    if (!keys.Remove(3) || !keys.Add(3) || keys.Add(1)) { return 1; }
+    let result = Set<int>.From(move keys);
+    foreach (let key in result) { print($"{key}"); }
+    return old + 2 * table["b"];
+}

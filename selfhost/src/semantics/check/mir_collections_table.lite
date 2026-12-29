@@ -1,0 +1,170 @@
+// Use the same checked layout operations as a KeyValuePair record. A
+// dictionary may never be iterated, so the pair itself need not be interned.
+type LlEntryLayout { int Stride; int Offset; int Size; }
+
+LlEntryLayout LlEntryShape(mut LlWriter e, AbiPlan abi, TypeInfo info) {
+    let key = abi.Get(info.Args[0]);
+    if (CallSet(info.Name)) { return LlEntryLayout(key.Stride, 0, 0); }
+    let value = abi.Get(info.Args[1]);
+    var alignment = key.Align;
+    if (value.Align > alignment) { alignment = value.Align; }
+    let offset = AbiRound(key.Size, value.Align);
+    let size = AbiRound(AbiAdd(offset, value.Size), alignment);
+    if (size < 0) { e.Fail("dictionary entry layout overflow"); }
+    return LlEntryLayout(AbiStride(size), offset, value.Size);
+}
+
+string LlTableLayout(mut LlWriter e, World w, AbiPlan abi, TypeInfo info) {
+    let key = info.Args[0];
+    var symbol = $"@table.set.{key.Row}";
+    if (CallMap(info.Name)) { symbol = $"@table.dict.{key.Row}.{info.Args[1].Row}"; }
+    if (!e.Once(symbol)) { return symbol; }
+
+    let shape = LlEntryShape(mut e, abi, info);
+    let keySize = abi.Get(key).Size;
+    var offset = shape.Offset;
+    var keep = "null";
+    var drop = "null";
+    if (CallMap(info.Name)) {
+        // C uses offset=size=0 for a set. For two empty fields it is
+        // safe to pass a one-past value offset with no bytes to copy.
+        if (offset == 0 && shape.Size == 0) { offset = 1; }
+        keep = LlElement(mut e, w, abi, info.Args[1], true);
+        drop = LlElement(mut e, w, abi, info.Args[1], false);
+    }
+    let keepKey = LlElement(mut e, w, abi, key, true);
+    let dropKey = LlElement(mut e, w, abi, key, false);
+    let hash = LlKeyOp(mut e, w, abi, key, true);
+    let equal = LlKeyOp(mut e, w, abi, key, false);
+    let ll = "{ i64, i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr }";
+    e.Global($"{symbol} = private unnamed_addr constant {ll} " + "{ " +
+             $"i64 {shape.Stride}, i64 {keySize}, i64 {offset}, i64 {shape.Size}, " +
+             $"ptr {hash}, ptr {equal}, ptr {keepKey}, ptr {dropKey}, ptr {keep}, ptr {drop}" + " }");
+    return symbol;
+}
+
+string LlTableEntry(mut LlWriter e, string handle, string index) {
+    e.Declare("declare ptr @lite_table_entry(ptr, i32)");
+    return e.Let($"call ptr @lite_table_entry(ptr {handle}, i32 {index})");
+}
+
+void LlTableBorrow(mut LlWriter e, AbiPlan abi, TypeInfo info, string handle,
+                   string index, MPlace dest) {
+    let layout = abi.Get(dest.Type);
+    let shape = LlEntryShape(mut e, abi, info);
+    if (layout.Stride != shape.Stride ||
+        (CallMap(info.Name) && (layout.Fields.Count != 2 || layout.Fields[0].Offset != 0 ||
+         layout.Fields[1].Offset != shape.Offset || layout.Fields[0].Type != info.Args[0] ||
+         layout.Fields[1].Type != info.Args[1])) ||
+        (CallSet(info.Name) && dest.Type != info.Args[0])) {
+        e.Fail("ordered entry does not match foreach element layout");
+        return;
+    }
+    let item = LlTableEntry(mut e, handle, index);
+    let value = e.Load(layout.Ll, item);
+    let ptr = e.Ptr(abi, dest);
+    e.Store(layout.Ll, value, ptr);
+}
+
+string LlTablePut(mut LlWriter e, string handle, string key, string value, string output,
+                  int mode, string site) {
+    e.Declare("declare i32 @lite_table_put(ptr, ptr, ptr, ptr, i32, ptr)");
+    return e.Let($"call i32 @lite_table_put(ptr {handle}, ptr {key}, ptr {value}, " +
+                 $"ptr {output}, i32 {mode}, ptr {site})");
+}
+
+string LlTableWrite(mut LlWriter e, World w, string name, string handle, string key,
+                    string value, string output) {
+    if (name == "InsertView") {
+        e.Declare("declare i32 @lite_table_put_view(ptr, ptr, ptr, ptr)");
+        return e.Let($"call i32 @lite_table_put_view(ptr {handle}, ptr {key}, ptr {value}, ptr {output})");
+    }
+    // Set insertion and TryAdd preserve an existing entry. Dictionary
+    // Add and indexed assignment must trap on duplicate and miss respectively.
+    var mode = 0;
+    if (name == "Add" && value != "null") { mode = 1; }
+    if (name == "Upsert") { mode = 2; }
+    if (name == "Set") { mode = 3; }
+    var site = "null";
+    if (mode == 1 || mode == 3) { site = LlSite(mut e, w); }
+    return LlTablePut(mut e, handle, key, value, output, mode, site);
+}
+
+string LlTableRead(mut LlWriter e, World w, string name, string handle, string key, string output) {
+    if (name == "Remove") {
+        e.Declare("declare i32 @lite_table_remove(ptr, ptr, ptr)");
+        return e.Let($"call i32 @lite_table_remove(ptr {handle}, ptr {key}, ptr {output})");
+    }
+    if (name == "TryGetView" || name == "ContainsView") {
+        e.Declare("declare i32 @lite_table_find_view(ptr, ptr, ptr)");
+        return e.Let($"call i32 @lite_table_find_view(ptr {handle}, ptr {key}, ptr {output})");
+    }
+    var required = 0;
+    var site = "null";
+    if (name == "Get") { required = 1; site = LlSite(mut e, w); }
+    e.Declare("declare i32 @lite_table_find(ptr, ptr, ptr, i32, ptr)");
+    return e.Let($"call i32 @lite_table_find(ptr {handle}, ptr {key}, ptr {output}, i32 {required}, ptr {site})");
+}
+
+bool LlTableCall(mut LlWriter e, World w, AbiPlan abi, string name, TypeInfo info,
+                 List<MArg> args, MPlace dest) {
+    let handle = e.Value(abi, args[0].Place);
+    if (name == "EntryAt" && args.Count == 2) {
+        let index = LlIndex(mut e, abi, args[1].Place);
+        LlTableBorrow(mut e, abi, info, handle, index, dest);
+        return true;
+    }
+    if ((name == "ToSet" || name == "ToDictionary") && args.Count == 1) {
+        e.Declare("declare ptr @lite_table_copy(ptr)");
+        let copy = e.Let($"call ptr @lite_table_copy(ptr {handle})");
+        let ptr = e.Ptr(abi, dest);
+        e.Store("ptr", copy, ptr);
+        return true;
+    }
+    let write = name == "Add" || name == "TryAdd" || name == "Insert" ||
+                name == "InsertView" || name == "Upsert" || name == "Set";
+    if (write) {
+        if (args.Count != info.Args.Count + 1) { return false; }
+    } else if (args.Count != 2 || (name != "Contains" && name != "ContainsKey" && name != "ContainsView" &&
+               name != "Get" && name != "TryGet" && name != "TryGetView" && name != "Remove")) {
+        return false;
+    }
+    let first = args[1].Place;
+    var key = e.Ptr(abi, first);
+    if (name != "TryGetView" && name != "ContainsView" && name != "InsertView") {
+        key = LlItemPtr(mut e, abi, key, first.Type, info.Args[0]);
+    }
+    var value = "null";
+    if (write && args.Count == 3) {
+        let second = args[2].Place;
+        let slot = e.Ptr(abi, second);
+        value = LlItemPtr(mut e, abi, slot, second.Type, info.Args[1]);
+    }
+
+    // On a hit the C function transfers exactly one owned result into
+    // the payload slot. Never inspect that slot to decide presence:
+    // e.g. Some(None) is distinct from a missing entry.
+    let tagged = CallMap(info.Name) && (name == "TryGet" || name == "TryGetView" ||
+                 name == "Remove" || name == "Insert" || name == "InsertView" || name == "Upsert");
+    var output = "null";
+    var dst = "null";
+    if (MPresent(dest)) { dst = e.Ptr(abi, dest); }
+    if (name == "Get") { output = dst; }
+    if (tagged) {
+        let layout = abi.Get(dest.Type);
+        e.Store(layout.Ll, "zeroinitializer", dst);
+        output = e.Gep(dst, layout.Payload);
+    }
+    var status = "";
+    if (write) { status = LlTableWrite(mut e, w, name, handle, key, value, output); }
+    else { status = LlTableRead(mut e, w, name, handle, key, output); }
+    if (tagged) {
+        // Inserted and None both have tag 0. put returns 1 on insertion.
+        if (write) { status = e.Let($"xor i32 {status}, 1"); }
+        e.Store("i32", status, dst);
+    } else if (name != "Get" && MPresent(dest) && abi.Get(dest.Type).Ll == "i1") {
+        let flag = e.Let($"icmp ne i32 {status}, 0");
+        e.Store("i1", flag, dst);
+    }
+    return true;
+}

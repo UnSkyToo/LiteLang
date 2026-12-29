@@ -1,0 +1,1 @@
+int Main(List<string> args) { return args.Count; }

@@ -1,0 +1,141 @@
+// The flow pass has already chosen the owner and the point of transfer.
+// Element callbacks and the collector receive slot addresses. Primitive C
+// reference-counting routines, in contrast, receive the handle itself.
+string LlHandleOp(mut LlWriter e, World w, Ty t, bool retain) {
+    let name = w.Types.Get(t).Name;
+    var op = "release";
+    if (retain) { op = "retain"; }
+    var symbol = "";
+    if (name == "string") { symbol = "lite_" + op; }
+    else if (name == "List" || name == "ListBuilder") { symbol = "lite_list_" + op; }
+    else if (name == "Dictionary" || name == "DictionaryBuilder" ||
+             name == "Set" || name == "SetBuilder") { symbol = "lite_table_" + op; }
+    else if (name == "StringBuilder" && !retain) { symbol = "lite_drop"; }
+    else {
+        e.Fail("invalid resource operation for " + name);
+        return "null";
+    }
+    e.Declare($"declare void @{symbol}(ptr)");
+    return symbol;
+}
+
+void LlRecordOps(mut LlWriter e, World w, AbiPlan abi, TypeLayout layout,
+                 bool retain, mut StringBuilder text) {
+    var i = 0;
+    while (i < layout.Fields.Count) {
+        var index = i;
+        if (!retain) { index = layout.Fields.Count - 1 - i; }
+        let field = layout.Fields[index];
+        let op = LlElement(mut e, w, abi, field.Type, retain);
+        if (op != "null") {
+            text.Append($"  %f{index} = getelementptr i8, ptr %slot, i64 {field.Offset}\n");
+            text.Append($"  call void {op}(ptr %f{index})\n");
+        }
+        i += 1;
+    }
+}
+
+void LlVariantOps(mut LlWriter e, World w, AbiPlan abi, TypeLayout layout,
+                  bool retain, mut StringBuilder text) {
+    // Even a zeroed (moved) slot can select variant zero. Its recursively
+    // zeroed payload is safe to drop, including a nested tag-zero payload.
+    text.Append("  %tag = load i32, ptr %slot\n  switch i32 %tag, label %done [\n");
+    var arms = StringBuilder();
+    var tag = 0;
+    foreach (let t in layout.Variants) {
+        if (Known(t)) {
+            let op = LlElement(mut e, w, abi, t, retain);
+            if (op != "null") {
+                text.Append($"    i32 {tag}, label %case{tag}\n");
+                arms.Append($"case{tag}:\n  %p{tag} = getelementptr i8, ptr %slot, i64 {layout.Payload}\n");
+                arms.Append($"  call void {op}(ptr %p{tag})\n  br label %done\n");
+            }
+        }
+        tag += 1;
+    }
+    text.Append("  ]\n");
+    text.Append(string.From(move arms));
+    text.Append("done:\n");
+}
+
+string LlElement(mut LlWriter e, World w, AbiPlan abi, Ty t, bool retain) {
+    if (!abi.Has(t)) {
+        e.Fail("missing element layout");
+        return "null";
+    }
+    let layout = abi.Get(t);
+    if (!layout.Drop) { return "null"; }
+    if (retain && Unique(w, t)) {
+        e.Fail("retain of unique element");
+        return "null";
+    }
+    if (layout.Kind == "handle") {
+        let op = LlHandleOp(mut e, w, t, retain);
+        let name = "@mem.slot." + op;
+        if (e.Once(name)) {
+            e.Helper($"define internal void {name}(ptr %slot) " + "{\n" +
+                     "  %value = load ptr, ptr %slot\n" +
+                     $"  call void @{op}(ptr %value)\n" + "  ret void\n}");
+        }
+        return name;
+    }
+    let drop = PlatformDrop(w, t);
+    if (drop != "") {
+        if (retain) { e.Fail("retain of platform resource"); return "null"; }
+        e.Declare($"declare void @{drop}(ptr)");
+        return "@" + drop;
+    }
+    var name = $"@mem.release.{t.Row}";
+    if (retain) { name = $"@mem.retain.{t.Row}"; }
+    if (e.Once(name)) {
+        var text = StringBuilder();
+        text.Append($"define internal void {name}(ptr %slot) ");
+        text.Append("{\n");
+        if (layout.Kind == "record") {
+            LlRecordOps(mut e, w, abi, layout, retain, mut text);
+        } else if (layout.Kind == "enum" && layout.Payload >= 0) {
+            LlVariantOps(mut e, w, abi, layout, retain, mut text);
+        } else {
+            e.Fail("missing resource operation for " + layout.Kind);
+        }
+        text.Append("  ret void\n}");
+        e.Helper(string.From(move text));
+    }
+    return name;
+}
+
+void LlResource(mut LlWriter e, World w, AbiPlan abi, Ty t, string ptr, bool retain) {
+    let layout = abi.Get(t);
+    if (!layout.Drop) { return; }
+    if (layout.Kind == "handle") {
+        if (retain && Unique(w, t)) { e.Fail("retain of unique handle"); return; }
+        let op = LlHandleOp(mut e, w, t, retain);
+        let value = e.Load("ptr", ptr);
+        e.Line($"call void @{op}(ptr {value})");
+    } else {
+        let op = LlElement(mut e, w, abi, t, retain);
+        e.Line($"call void {op}(ptr {ptr})");
+    }
+}
+
+void LlMemory(mut LlWriter e, World w, AbiPlan abi, MInst inst) {
+    if (inst.Args.Count != 1 || !abi.Has(inst.Args[0].Place.Type)) {
+        e.Fail("invalid memory operand");
+        return;
+    }
+    let p = inst.Args[0].Place;
+    if (inst.Op == MOp.Allocate) {
+        LlAllocate(mut e, w, abi, inst.Out, p);
+    } else if (inst.Op == MOp.Root || inst.Op == MOp.Unroot) {
+        LlRoots(mut e, abi, p, inst.Op == MOp.Root);
+    } else if (inst.Op == MOp.Retain || inst.Op == MOp.Release || inst.Op == MOp.ReleaseIfLive) {
+        let ptr = e.Ptr(abi, p);
+        let retain = inst.Op == MOp.Retain;
+        LlResource(mut e, w, abi, p.Type, ptr, retain);
+        // Empty handles are accepted by all drop routines. A tracked slot
+        // must also stop keeping the old object alive at the next safepoint.
+        if (!retain) { e.Store(abi.Get(p.Type).Ll, "zeroinitializer", ptr); }
+    } else {
+        e.Fail("unexpected memory operation");
+    }
+}

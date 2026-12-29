@@ -3,6 +3,7 @@ type Command {
     bool Manifest;
     string Target;
     bool All;
+    string? ExpectedManifest;
 }
 
 Command Arguments(List<string> args) throws SourceError {
@@ -39,7 +40,7 @@ Command Arguments(List<string> args) throws SourceError {
     if (entry == "" || (!manifest && (!LiteFile(entry) || entry.ByteLength == 5 || all || target != ""))) {
         throw SourceError.Failure("expected file.lite or --project manifest [--target name | --all-targets]");
     }
-    return Command(entry, manifest, target, all);
+    return Command(entry, manifest, target, all, None);
 }
 
 bool LiteFile(string name) {
@@ -75,10 +76,11 @@ bool Standard(string name) {
     return name == "std" || (name.ByteLength >= 4 && name.IsBoundary(4) && name.ViewBytes(0, 4).Equals("std."));
 }
 
-type Selection {
-    string Source;
-    List<string> Targets;
-    Dictionary<string, string> Entries;
+pub type Selection {
+    pub string Source;
+    pub List<string> Targets;
+    pub Dictionary<string, string> Entries;
+    pub BuildOptions Build;
 }
 
 int SkipSpace(string text, int start, int end) {
@@ -90,8 +92,9 @@ int SkipSpace(string text, int start, int end) {
 unique mutable type Manifest {
     string Name;
     mut string Section;
-    mut bool ProjectSeen;
-    mut bool TargetsSeen;
+    mut SetBuilder<string> Tables;
+    mut int EmptyTable;
+    mut BuildOptions Build;
     mut bool Named;
     mut string Source;
     mut DictionaryBuilder<string, string> Entries;
@@ -105,17 +108,17 @@ unique mutable type Manifest {
         if (begin == end || text.ByteAt(begin) == b'#') { return; }
         var i = begin;
         if (text.ByteAt(i) == b'[') {
+            if (this.EmptyTable >= 0) { throw this.Error(this.EmptyTable, "empty build configuration table"); }
             while (i < end && text.ByteAt(i) != b']') { i += 1; }
             if (i == end) { throw this.Error(begin, "unterminated table"); }
             i += 1;
             let table = text.SliceBytes(begin, i);
-            if (table == "[project]" && !this.ProjectSeen) {
-                this.ProjectSeen = true;
-            } else if (table == "[targets]" && !this.TargetsSeen) {
-                this.TargetsSeen = true;
-            } else {
+            if (table == "[build]" || table == "[profile.dev]" || table == "[profile.release]") {
+                this.EmptyTable = begin;
+            } else if (table != "[project]" && table != "[targets]") {
                 throw this.Error(begin, "unknown or repeated table");
             }
+            if (!this.Tables.Add(table)) { throw this.Error(begin, "unknown or repeated table"); }
             this.Section = table;
         } else {
             while (i < end && text.ByteAt(i) != b'=' && text.ByteAt(i) != b' ' && text.ByteAt(i) != b'\t') {
@@ -142,6 +145,9 @@ unique mutable type Manifest {
             } else if (this.Section == "[project]" && field == "source" && this.Source == "") {
                 if (!Segments(value, b'/')) { throw this.Error(valueStart, "invalid source directory"); }
                 this.Source = value;
+            } else if (this.Section != "" && this.Section != "[project]") {
+                this.Build = this.ConfigField(field, value, begin, valueStart)?;
+                this.EmptyTable = -1;
             } else {
                 throw this.Error(begin, "unexpected or repeated project field");
             }
@@ -149,10 +155,49 @@ unique mutable type Manifest {
         i = SkipSpace(text, i, end);
         if (i < end && text.ByteAt(i) != b'#') { throw this.Error(i, "unexpected trailing text"); }
     }
+
+    BuildOptions ConfigField(string key, string value, int at, int valueStart) throws SourceError {
+        let options = this.Build;
+        if (this.Section == "[build]") {
+            if (key == "platform" && options.Platform == "") {
+                if (value != "windows-x64") { throw this.Error(valueStart, "invalid build platform"); }
+                return options with { Platform = value };
+            }
+            if (key == "gc" && options.Gc == "") {
+                if (value != "auto" && value != "forbid") { throw this.Error(valueStart, "invalid gc policy"); }
+                return options with { Gc = value };
+            }
+        } else if (key == "optimize") {
+            if (!Optimization(value)) { throw this.Error(valueStart, "invalid optimization"); }
+            if (this.Section == "[profile.dev]" && options.Dev == "") {
+                return options with { Dev = value };
+            }
+            if (this.Section == "[profile.release]" && options.Release == "") {
+                return options with { Release = value };
+            }
+        }
+        throw this.Error(at, "unknown or repeated build configuration field");
+    }
+}
+
+pub Selection ParseManifest(string file, string text) throws SourceError {
+    return Select(Command(file, true, "", true, None), text)?;
+}
+
+// Check the exact bytes consumed by the loader, even if the manifest
+// changes and is restored between the driver's own reads.
+pub Project LoadWithManifest(List<string> args, string manifestText) throws SourceError {
+    let command = Arguments(args)?;
+    if (!command.Manifest) { throw SourceError.Failure("expected --project"); }
+    return LoadDisk(command with { ExpectedManifest = Some(manifestText) })?;
 }
 
 Selection Select(Command command, string text) throws SourceError {
-    var data = Manifest(command.Entry, "", false, false, false, "", DictionaryBuilder<string, string>());
+    if (let expected = command.ExpectedManifest) {
+        if (text != expected) { throw SourceError.Failure("manifest changed during build"); }
+    }
+    var data = Manifest(command.Entry, "", SetBuilder<string>(), -1, DefaultBuildOptions(),
+                        false, "", DictionaryBuilder<string, string>());
     let n = text.ByteLength;
     var start = 0;
     if (n >= 3 && text.ByteAt(0) == 239 && text.ByteAt(1) == 187 && text.ByteAt(2) == 191) { start = 3; }
@@ -170,6 +215,7 @@ Selection Select(Command command, string text) throws SourceError {
         }
         start = end + 1;
     }
+    if (data.EmptyTable >= 0) { throw data.Error(data.EmptyTable, "empty build configuration table"); }
     if (!data.Named || data.Source == "" || data.Entries.Count == 0) {
         throw data.Error(n, "expected project name, source and at least one target");
     }
@@ -181,7 +227,7 @@ Selection Select(Command command, string text) throws SourceError {
         if (command.Target == "" || item.Key == command.Target) { selected.Add(item.Key); }
     }
     if (selected.Count == 0) { throw SourceError.Failure("unknown target"); }
-    let Manifest { Name: _, Section: _, ProjectSeen: _, TargetsSeen: _, Named: _,
+    let Manifest { Name: _, Section: _, Tables: _, EmptyTable: _, Build: options, Named: _,
                    Source: root, Entries: entries } = move data;
-    return Selection(root, Sorted(move selected), Dictionary<string, string>.From(move entries));
+    return Selection(root, Sorted(move selected), Dictionary<string, string>.From(move entries), options);
 }

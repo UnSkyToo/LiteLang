@@ -1,0 +1,251 @@
+import std.binary;
+import std.fs;
+import std.path;
+
+// All offsets below are relative to a bounded, complete read. Only follow
+// spans proved to fit, even when a successful tool returned malformed data.
+int Word(List<byte> bytes, int offset) throws Fault {
+    match (binary.ReadU16LE(bytes[0..bytes.Count], offset)) {
+        Ok(value) => { return value; }
+        Err(_) => { throw Fault.Invalid($"truncated word at {offset}"); }
+    }
+}
+
+int Dword(List<byte> bytes, int offset) throws Fault {
+    match (binary.ReadI32LE(bytes[0..bytes.Count], offset)) {
+        Ok(value) => { return value; }
+        Err(_) => { throw Fault.Invalid($"truncated dword at {offset}"); }
+    }
+}
+
+bool At(List<byte> bytes, int start, string ascii) {
+    if (start < 0 || start > bytes.Count - ascii.ByteLength) { return false; }
+    var i = 0;
+    while (i < ascii.ByteLength) {
+        if (bytes[start + i] != ascii.ByteAt(i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool ContainsBytes(List<byte> bytes, string text) {
+    var i = 0;
+    while (i <= bytes.Count - text.ByteLength) {
+        if (bytes[i] == text.ByteAt(0) && At(bytes, i, text)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+void CheckImage(path.Path file, bool dll) throws Fault {
+    let bytes = fs.ReadPrefix(file, 65536)?(Fault.Read);
+    let pe = Dword(bytes, 60)?;
+    if (pe < 64 || pe > bytes.Count - 26 || !At(bytes, 0, "MZ") ||
+        Dword(bytes, pe)? != 17744 || Word(bytes, pe + 4)? != 34404 ||
+        Word(bytes, pe + 24)? != 523 || bytes[pe + 22] / 2 % 2 != 1 ||
+        (bytes[pe + 23] / 32 % 2 == 1) != dll) {
+        throw Fault.Invalid($"unexpected AMD64 image: {path.ToString(file)}");
+    }
+}
+
+// Reject an unrelated link.exe from PATH before launching any tools.
+// The MSVC version resource names the linker in UTF-16.
+void CheckLinker(path.Path file) throws Fault {
+    let bytes = fs.ReadBytes(file, 67108864)?(Fault.Read);
+    let name = "link.exe";
+    var pos = bytes.Count - 16;
+    while (pos >= 0) {
+        if (bytes[pos] == b'L' || bytes[pos] == b'l') {
+            var i = 0;
+            while (i < 8) {
+                let c = bytes[pos + 2 * i];
+                let wanted = name.ByteAt(i);
+                if (bytes[pos + 2 * i + 1] != 0 || (c != wanted && (wanted == b'.' || c + 32 != wanted))) {
+                    break;
+                }
+                i += 1;
+            }
+            if (i == 8) { return; }
+        }
+        pos -= 1;
+    }
+    throw Fault.Invalid("expected MSVC link.exe");
+}
+
+// Both short import headers and bigobj have their machine field at +6.
+// Linker symbol indices and the long-name table are not object members.
+void CheckArchive(path.Path file) throws Fault {
+    let bytes = fs.ReadBytes(file, 67108864)?(Fault.Read);
+    let invalid = Fault.Invalid($"invalid AMD64 archive: {path.ToString(file)}");
+    if (!At(bytes, 0, "!<arch>\n")) { throw invalid; }
+    var pos = 8;
+    var found = false;
+    while (pos < bytes.Count) {
+        if (pos > bytes.Count - 60 || bytes[pos + 58] != 96 || bytes[pos + 59] != 10) {
+            throw invalid;
+        }
+        var n = 0;
+        var i = pos + 48;
+        while (i < pos + 58 && bytes[i] == 32) { i += 1; }
+        while (i < pos + 58 && bytes[i] != 32) {
+            let b = bytes[i];
+            if (b < 48 || b > 57 || n > bytes.Count) { throw invalid; }
+            n = n * 10 + (b - 48);
+            i += 1;
+        }
+        while (i < pos + 58) {
+            if (bytes[i] != 32) { throw invalid; }
+            i += 1;
+        }
+        if (n > bytes.Count - pos - 60) { throw invalid; }
+        if (!At(bytes, pos, "/ ") && !At(bytes, pos, "// ")) {
+            if (n < 20) { throw invalid; }
+            var machine = Word(bytes, pos + 60)?;
+            if (machine == 0 && Word(bytes, pos + 62)? == 65535) {
+                machine = Word(bytes, pos + 66)?;
+            }
+            if (machine != 0 && machine != 34404) { throw invalid; }
+            found = true;
+        }
+        pos += 60 + n + n % 2;
+    }
+    if (!found || pos != bytes.Count) { throw invalid; }
+}
+
+void ValidateObject(path.Path file, bool gc, bool lines) throws Fault {
+    let b = fs.ReadBytes(file, 134217728)?(Fault.Read);
+    let count = Word(b, 2)?;
+    let table = Dword(b, 8)?;
+    let size = Dword(b, 12)?;
+    if (Word(b, 0)? != 34404 || Word(b, 16)? != 0 || count == 0 ||
+        table < 20 + count * 40 || size <= 0 || size > (b.Count - table) / 18) {
+        throw Fault.Invalid("expected AMD64 COFF object with symbol table");
+    }
+    var code = false;
+    var debug = false;
+    var pos = 20;
+    while (pos < 20 + count * 40) {
+        let bytes = Dword(b, pos + 16)?;
+        let offset = Dword(b, pos + 20)?;
+        if (bytes < 0 || offset < 0 || (offset > 0 && offset > b.Count - bytes)) {
+            throw Fault.Invalid("invalid COFF section");
+        }
+        if (bytes > 0 && offset > 0) {
+            if (At(b, pos, ".text")) { code = true; }
+            if (At(b, pos, ".debug$S")) { debug = true; }
+        }
+        pos += 40;
+    }
+    var main = false;
+    var i = 0;
+    let strings = table + 18 * size;
+    let length = Dword(b, strings)?;
+    if (length < 4 || length > b.Count - strings) { throw Fault.Invalid("invalid COFF string table"); }
+    while (i < size) {
+        let p = table + i * 18;
+        let entry = (At(b, p, "main") && b[p + 4] == 0) ||
+                    (At(b, p, "wmain") && b[p + 5] == 0);
+        if (entry && Word(b, p + 12)? > 0 && b[p + 16] == 2) {
+            main = true;
+        }
+        if (Dword(b, p)? == 0) {
+            let relative = Dword(b, p + 4)?;
+            if (relative < 4 || relative >= length) { throw Fault.Invalid("invalid COFF symbol"); }
+            if (!gc && At(b, strings + relative, "lite_gc_")) {
+                throw Fault.Invalid("unexpected tracing symbol in object");
+            }
+        }
+        i += 1 + b[p + 17];
+    }
+    if (i != size || !code || !main || (lines && !debug)) {
+        throw Fault.Invalid("missing COFF code, entry or debug information");
+    }
+}
+
+int Page(List<byte> pdb, int block, int page) throws Fault {
+    if (page <= 0 || page >= pdb.Count / block) { throw Fault.Invalid("invalid PDB page"); }
+    return page * block;
+}
+
+// MSF 7.0 stream #1 contains Version, Signature, Age and the GUID.
+// Both approved linkers emit a single directory block map. Reject an
+// unverified layout rather than associating a PDB from another build.
+void ValidateSymbols(List<byte> exe, int cv, path.Path file) throws Fault {
+    let pdb = fs.ReadBytes(file, 134217728)?(Fault.Read);
+    let block = Dword(pdb, 32)?;
+    if (!At(pdb, 0, "Microsoft C/C++ MSF 7.00") ||
+        (block != 4096 && block != 1024 && block != 2048 && block != 512) ||
+        Dword(pdb, 40)? != pdb.Count / block || pdb.Count % block != 0) {
+        throw Fault.Invalid("invalid MSF header");
+    }
+    let map = Page(pdb, block, Dword(pdb, 52)?)?;
+    let directory = Page(pdb, block, Dword(pdb, map)?)?;
+    let streams = Dword(pdb, directory)?;
+    let first = Dword(pdb, directory + 4)?;
+    if (streams < 2 || streams > pdb.Count / 4 || first < -1 || first > pdb.Count ||
+        Dword(pdb, directory + 8)? < 28) { throw Fault.Invalid("invalid MSF directory"); }
+    var index = 4 + streams * 4;
+    if (first > 0) { index += ((first + block - 1) / block) * 4; }
+    if (Dword(pdb, 44)? < index + 4 || index / block >= block / 4) {
+        throw Fault.Invalid("missing PDB stream");
+    }
+    let entry = Page(pdb, block, Dword(pdb, map + index / block * 4)?)? + index % block;
+    let info = Page(pdb, block, Dword(pdb, entry)?)?;
+    if (Dword(pdb, info + 8)? != Dword(exe, cv + 20)?) { throw Fault.Invalid("PDB age mismatch"); }
+    var i = 0;
+    while (i < 16) {
+        if (pdb[info + 12 + i] != exe[cv + 4 + i]) { throw Fault.Invalid("PDB GUID mismatch"); }
+        i += 1;
+    }
+}
+
+void ValidateLink(path.Path dir, bool gc, bool lines) throws Fault {
+    let b = fs.ReadBytes(Join(dir, "program.exe")?, 134217728)?(Fault.Read);
+    let pe = Dword(b, 60)?;
+    if (!At(b, 0, "MZ") || pe < 64 || pe > b.Count - 264 || Dword(b, pe)? != 17744 ||
+        Word(b, pe + 4)? != 34404 || Word(b, pe + 20)? != 240 || Word(b, pe + 24)? != 523 ||
+        Word(b, pe + 92)? != 3 || Word(b, pe + 22)? >= 8192) {
+        throw Fault.Invalid("expected AMD64 PE32+ console executable");
+    }
+    let count = Word(b, pe + 6)?;
+    let entry = Dword(b, pe + 40)?;
+    let debug = Dword(b, pe + 184)?;
+    let length = Dword(b, pe + 188)?;
+    var code = false;
+    var symbols = false;
+    var i = 0;
+    while (i < count) {
+        let section = pe + 264 + 40 * i;
+        let rva = Dword(b, section + 12)?;
+        let size = Dword(b, section + 16)?;
+        let offset = Dword(b, section + 20)?;
+        if (size < 0 || offset < 0 || rva < 0 || offset > b.Count - size) {
+            throw Fault.Invalid("invalid PE section");
+        }
+        if (entry > 0 && entry >= rva && entry - rva < size && b[section + 39] / 32 % 2 == 1) {
+            code = true;
+        }
+        if (lines && debug >= rva && length >= 28 && debug - rva <= size - length) {
+            var p = offset + (debug - rva);
+            let end = p + length;
+            while (p <= end - 28) {
+                if (Dword(b, p + 12)? == 2) {
+                    let cv = Dword(b, p + 24)?;
+                    if (!At(b, cv, "RSDS") || !At(b, cv + 24, "program.pdb")) {
+                        throw Fault.Invalid("invalid PE CodeView record");
+                    }
+                    ValidateSymbols(b, cv, Join(dir, "program.pdb")?)?;
+                    symbols = true;
+                }
+                p += 28;
+            }
+        }
+        i += 1;
+    }
+    if (!code || (lines && !symbols)) { throw Fault.Invalid("missing PE entry or debug directory"); }
+    let map = fs.ReadBytes(Join(dir, "program.map")?, 67108864)?(Fault.Read);
+    if ((!ContainsBytes(map, " main ") && !ContainsBytes(map, " wmain ")) ||
+        (!gc && ContainsBytes(map, "lite_gc_"))) {
+        throw Fault.Invalid("invalid entry or tracing symbols in link map");
+    }
+}

@@ -1,0 +1,37 @@
+import std.io;
+import semantics.source;
+
+// Read the manifest as bytes on stdin. No environment or tool lookup.
+string Inspect(List<string> args, string text) throws source.SourceError {
+    if (args[0] == "--project") {
+        let project = source.LoadWithManifest(args, text)?;
+        return project.Entries[0];
+    }
+    var options = source.DefaultBuildOptions();
+    if (args[0] == "project") {
+        let parsed = source.ParseManifest("lite.toml", text)?;
+        let first = parsed.Targets[0];
+        let last = parsed.Targets[parsed.Targets.Count - 1];
+        print($"{parsed.Source} {first} {parsed.Entries[first]} {last} {parsed.Entries[last]}");
+        options = parsed.Build;
+    }
+    let cfg = source.ResolveBuild(options, args[1], args[2], args[3], args[4] == "yes")?;
+    return $"{cfg.Platform} {cfg.Profile} {cfg.Optimize} {cfg.NoGc}";
+}
+
+int Main(List<string> args) {
+    match (io.ReadStdinUtf8()) {
+        Err(_) => { return 3; }
+        Ok(text) => {
+            match (Inspect(args, text)) {
+                Ok(result) => { print(result); return 0; }
+                Err(error) => {
+                    match (error) {
+                        source.SourceError.Failure(reason) => { print(reason); return 2; }
+                        source.SourceError.InvalidUtf8(_) => { return 3; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -11,6 +11,7 @@ use std::fmt::Write;
 mod callbacks;
 mod calls;
 mod control;
+mod debug;
 mod eq;
 mod expr;
 mod layout;
@@ -111,6 +112,7 @@ pub fn emit(
         vec![Lines::new("main.lite", source)],
         instrumented,
         io,
+        debug::Mode::Legacy,
     )
 }
 
@@ -122,12 +124,48 @@ pub fn emit_project(
     instrumented: bool,
     io: bool,
 ) -> IrResult<String> {
-    let files = sources
+    generate(
+        program,
+        facts,
+        reachable,
+        source_lines(sources),
+        instrumented,
+        io,
+        debug::Mode::Legacy,
+    )
+}
+
+/// New builds retain source sites even when no PDB is requested.
+pub fn emit_project_with_lines(
+    program: &Program,
+    facts: &Facts,
+    reachable: &BTreeSet<String>,
+    sources: &crate::project::Sources,
+    instrumented: bool,
+    io: bool,
+    lines: bool,
+) -> IrResult<String> {
+    generate(
+        program,
+        facts,
+        reachable,
+        source_lines(sources),
+        instrumented,
+        io,
+        if lines {
+            debug::Mode::Lines
+        } else {
+            debug::Mode::Sites
+        },
+    )
+}
+
+fn source_lines(sources: &crate::project::Sources) -> Vec<Lines<'_>> {
+    sources
         .files
         .iter()
         .map(|file| Lines::new(&file.path, &file.text))
-        .collect();
-    generate(program, facts, reachable, files, instrumented, io)
+        .collect()
 }
 
 struct Lines<'a> {
@@ -155,11 +193,13 @@ fn generate(
     files: Vec<Lines<'_>>,
     instrumented: bool,
     io: bool,
+    mode: debug::Mode,
 ) -> IrResult<String> {
     let gc = reachable
         .iter()
         .any(|key| facts.shared.get(key).is_some_and(|uses| !uses.is_empty()));
     let mut module = Module {
+        debug: debug::Info::new(mode),
         facts,
         callbacks: facts
             .function_values
@@ -198,6 +238,9 @@ fn generate(
         layouts: BTreeSet::new(),
         globals: PRELUDE.to_owned(),
     };
+    if module.debug.has_sites() {
+        module.globals.push_str(debug::DECLS);
+    }
     if instrumented {
         module.globals.push_str("declare void @lite_report()\n");
     }
@@ -259,14 +302,28 @@ fn generate(
         .functions
         .get("Main")
         .is_some_and(|f| !f.params.is_empty());
+    // Keep the caller scope when LLVM inlines LiteLang Main into the CRT entry.
+    let entry = if let Some(main) = module.functions.get("Main") {
+        module.subprogram(
+            if wide_entry { "wmain" } else { "main" },
+            main.name.span,
+            false,
+        )?
+    } else {
+        None
+    };
+    let definition = entry.map_or_else(String::new, debug::Location::definition);
     if wide_entry {
         module
             .globals
             .push_str("declare ptr @lite_args(i32, ptr)\n");
+        writeln!(
+            code,
+            "\ndefine i32 @wmain(i32 %argc, ptr %argv){definition} {{"
+        )
+        .unwrap();
         code.push_str(
-            r#"
-define i32 @wmain(i32 %argc, ptr %argv) {
-entry:
+            r#"entry:
   %slot = alloca ptr
   %args = call ptr @lite_args(i32 %argc, ptr %argv)
   store ptr %args, ptr %slot
@@ -274,14 +331,18 @@ entry:
         );
         main_args.push("ptr %slot");
     } else {
-        code.push_str("\ndefine i32 @main() {\nentry:\n");
+        writeln!(code, "\ndefine i32 @main(){definition} {{\nentry:").unwrap();
     }
-    writeln!(
+    write!(
         code,
         "  %result = call i32 @F.Main({})",
         main_args.join(", ")
     )
     .unwrap();
+    if let Some(location) = entry {
+        location.append(&mut code);
+    }
+    code.push('\n');
     if wide_entry {
         code.push_str("  call void @lite_list_release(ptr %args)\n");
     }
@@ -291,7 +352,11 @@ entry:
     if module.globals.contains("@lite_table_") || code.contains("@lite_table_") {
         module.globals.push_str(tables::DECLS);
     }
-    if code.contains("@lite_fs_") {
+    if code.contains("@lite_fs_")
+        || code.contains("@lite_env_")
+        || code.contains("@lite_process_")
+        || module.globals.contains("@lite_fs_drop_")
+    {
         module.globals.push_str(crate::platform::declarations());
     }
     if gc {
@@ -303,16 +368,23 @@ entry:
     if instrumented {
         code.push_str("  call void @lite_report()\n");
     }
+    // After constant folding this may be the only remaining instruction.
     code.push_str(if io {
-        "  ret i32 %status\n}\n"
+        "  ret i32 %status"
     } else {
-        "  ret i32 %result\n}\n"
+        "  ret i32 %result"
     });
+    if let Some(location) = entry {
+        location.append(&mut code);
+    }
+    code.push_str("\n}\n");
     module.globals.push_str(&code);
+    module.debug.finish(&mut module.globals);
     Ok(module.globals)
 }
 
 struct Module<'a> {
+    debug: debug::Info,
     facts: &'a Facts,
     // Concrete symbols, including separately specialized copies of one lambda.
     callbacks: BTreeMap<&'a str, &'a [Capture]>,
@@ -454,6 +526,7 @@ enum Cleanup {
 
 #[derive(Default)]
 struct Frame {
+    location: Option<debug::Location>,
     entry: String,
     body: String,
     next: usize,
@@ -515,7 +588,11 @@ impl Emitter<'_, '_> {
     }
 
     fn line(&mut self, text: impl std::fmt::Display) {
-        writeln!(self.frame.body, "  {text}").unwrap();
+        write!(self.frame.body, "  {text}").unwrap();
+        if let Some(location) = self.frame.location {
+            location.append(&mut self.frame.body);
+        }
+        self.frame.body.push('\n');
     }
 
     fn label(&mut self, id: &str) {

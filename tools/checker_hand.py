@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HAND = ROOT / "tests/checker/hand"
-WORK = ROOT / "target/v05/checker_hand"
+WORK = ROOT / "target/v06/events/checker-hand"
 FAMILIES = {
     "Declaration", "Body", "Expression", "Conversion", "Binding", "Call",
     "Capture", "Access", "Cleanup", "Instance", "CallEdge", "Effects",
@@ -333,6 +333,37 @@ def native(case, path, lite):
     return check_runtime(run(path, "program", cmd, target["exit"]), target)
 
 
+def rejected_builds(folder, compiler, *, selfhost=False):
+    """The A04 uncalled type error must block publication even with old output present."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "tests/checker"))
+    from protocol.suite import unused_error_cases
+
+    for case in unused_error_cases():
+        dest = folder / case.name
+        for name, data in case.files.items():
+            file = dest / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        args = [compiler, "build", *case.args, "--json"]
+        if selfhost:
+            args += ["--json-version", "2", "--no-cache"]
+        report = parse(run(dest, "build", args, 1).stdout)
+        require(report["version"] == (2 if selfhost else 1) and report["ok"] is False,
+                f"{case.name}: false success")
+        if selfhost:
+            require(report["backend"] == "selfhost" and report["status"] == "source_error"
+                    and report["publication"] == "not_published" and not report["output"]
+                    and not report["artifacts"] and not report["phases"], f"{case.name}: unexpected build activity")
+        facts = [dict(event="Diagnostic", code=d["code"], **d["primary"]) for d in report["diagnostics"]]
+        require(len(facts) == 1, f"{case.name}: unexpected diagnostics {facts}")
+        find_one(next(p for p in case.expected if p["event"] == "Diagnostic"), facts)
+        expected = set(case.files) | {"build.cmd.json", "build.stdout", "build.stderr", "build.exit"}
+        actual = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
+        require(actual == expected and all((dest / n).read_bytes() == b for n, b in case.files.items()),
+                f"{case.name}: rejected build changed previous artifacts or inputs: {actual ^ expected}")
+
+
 def expect_rejection(function, *args):
     try:
         function(*args)
@@ -456,10 +487,11 @@ def main():
     parser.add_argument("--events", type=Path, help="check a saved JSONL stream for one case")
     parser.add_argument("--lite", type=Path, help="check CLI v1 diagnostics and exit status")
     parser.add_argument("--native", action="store_true", help="also build and execute with --lite")
+    parser.add_argument("--native-driver", type=Path, help="also check A04 rejection directly with native.exe")
     args = parser.parse_args()
     if args.native and not args.lite or args.repeat < 1:
         parser.error("--native needs --lite and --repeat must be positive")
-    if args.old and (args.lite or args.checker or args.events):
+    if args.old and (args.lite or args.checker or args.events or args.native_driver):
         parser.error("run historical checks separately")
     catalog = lines((HAND / "cases.jsonl").read_bytes())
     cases = {}
@@ -492,20 +524,27 @@ def main():
         require(len(selected) == 1, "--events needs one case")
         check_events(selected[0], lines(args.events.read_bytes()))
         print(f"{selected[0].name} saved events passed")
-    if not (args.old or args.lite or args.checker):
+    if not (args.old or args.lite or args.checker or args.native_driver):
         print(f"offline hand checks passed ({len(cases)} cases, {sum(c.bad for c in cases.values())} negative)")
         return
     WORK.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=WORK))
     print(f"evidence {folder}", flush=True)
     calls = {}
+    subject = "A04"
     try:
+        if args.native_driver:
+            rejected_builds(folder / "selfhost", args.native_driver.resolve(), selfhost=True)
+            print("A04 native rejection passed (clean and stale)")
+            if not args.lite and not args.checker:
+                return
         if args.native:
             for case in selected.copy():
                 control = case.info.get("run", {}).get("allocation_control")
                 if control and cases[control] not in selected:
                     selected.append(cases[control])
         for case in selected:
+            subject = case.name
             dest = folder / case.name
             case.stage(dest)
             if args.old or args.lite:
@@ -517,12 +556,16 @@ def main():
                 compare(case, dest, checker.resolve(), index, args.repeat)
         if args.native:
             for case in selected:
+                subject = case.name
                 control = case.info.get("run", {}).get("allocation_control")
                 if control:
                     require(calls[case.name] <= calls[control],
                             f"{calls[case.name]} allocations vs {control} {calls[control]}")
+            if not args.case and not args.tag:
+                subject = "A04"
+                rejected_builds(folder / "seed", args.lite.resolve())
     except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-        note = f"{case.name} first difference: {error}"
+        note = f"{subject} first difference: {error}"
         (folder / "difference.txt").write_text(note, encoding="utf-8")
         raise Difference(note) from error
     label = "v0.4 baseline" if args.old else "hand comparison"

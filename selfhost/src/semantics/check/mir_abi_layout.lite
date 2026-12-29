@@ -1,0 +1,229 @@
+// Win64 allocation sizes are also byte offsets in MIR. Propagate -1 through
+// every arithmetic step instead of relying on the host's overflow traps.
+int AbiAdd(int a, int b) {
+    if (a < 0 || b < 0 || a > 2147483647 - b) { return -1; }
+    return a + b;
+}
+
+int AbiRound(int size, int alignment) {
+    if (size < 0 || alignment <= 0) { return -1; }
+    let rem = size % alignment;
+    if (rem == 0) { return size; }
+    return AbiAdd(size, alignment - rem);
+}
+
+int AbiStride(int size) {
+    if (size == 0) { return 1; }
+    return size;
+}
+
+TypeLayout AbiLeaf(Ty t, string kind, string ll, int size, int alignment) {
+    return TypeLayout(t, size, alignment, AbiStride(size), -1, List<AbiField>(),
+                      List<Ty>(), false, false, ll, kind, false);
+}
+
+// Trust module identity from the embedded project, never a user's type name.
+bool AbiPlatform(World w, int def) {
+    return PlatformSource(w, w.Location(def).File);
+}
+
+// A nested aggregate uses aligned storage of its exact allocation size.
+// Expanding its literal LLVM structure recursively could double the IR at
+// every level of a record containing two identical subrecords.
+string AbiStorage(int size, int alignment) {
+    let count = size / alignment;
+    let bits = alignment * 8;
+    return $"[{count} x i{bits}]";
+}
+
+TypeLayout AbiDescribe(mut World w, Ty t) {
+    let info = w.Types.Get(t);
+    let n = info.Name;
+    let invalid = AbiLeaf(t, "invalid", "", -1, 1);
+    if (info.Def < 0) {
+        if (n == "void") { return AbiLeaf(t, "void", "void", 0, 1); }
+        if (n == "int" || n == "char") { return AbiLeaf(t, "scalar", "i32", 4, 4); }
+        if (n == "bool") { return AbiLeaf(t, "scalar", "i1", 1, 1); }
+        if (n == "byte") { return AbiLeaf(t, "scalar", "i8", 1, 1); }
+        if (n == "fn") { return AbiLeaf(t, "fn", "{ ptr, ptr }", 16, 8); }
+        if (DeclView(info)) { return AbiLeaf(t, "view", "{ ptr, i64 }", 16, 8); }
+        if (DeclShared(info)) { return AbiLeaf(t, "handle", "ptr", 8, 8) with { Trace = true }; }
+        if (n == "string" || n == "StringBuilder" || n == "List" || n == "ListBuilder" ||
+            n == "Dictionary" || n == "DictionaryBuilder" || n == "Set" || n == "SetBuilder") {
+            return AbiLeaf(t, "handle", "ptr", 8, 8) with { Drop = true };
+        }
+        if (n == "Option" || n == "InsertResult") {
+            return AbiLeaf(t, "enum", "i32", 4, 4) with { Variants = [Unknown(), info.Args[0]] };
+        }
+        if (n == "KeyValuePair") {
+            return AbiLeaf(t, "record", "", 0, 1) with {
+                Fields = [AbiField(-1, info.Args[0], 0), AbiField(-1, info.Args[1], 0)]
+            };
+        }
+        if (n == "ByteError" || n == "ScalarError") {
+            let integer = w.Types.Basic("int");
+            return AbiLeaf(t, "record", "", 0, 1) with { Fields = [AbiField(-1, integer, 0)] };
+        }
+        return invalid;
+    }
+    let d = w.Get(info.Def);
+    if (d.Params.Count != info.Args.Count) { return invalid; }
+    let platform = AbiPlatform(w, info.Def);
+    var fields = ListBuilder<AbiField>();
+    var variants = ListBuilder<Ty>();
+    foreach (let member in d.Members) {
+        let kind = w.Kind(member);
+        if (kind != "field" && kind != "variant") { continue; }
+        let item = w.Get(member);
+        if (kind == "variant" && item.Node.Children.Count == 1) {
+            variants.Add(Unknown());
+            continue;
+        }
+        let child = w.Types.Sub(item.Type, d.Params, info.Args);
+        if (!Known(child)) { return invalid; }
+        if (kind == "field") { fields.Add(AbiField(member, child, 0)); }
+        else { variants.Add(child); }
+    }
+    if (w.Kind(info.Def) == "enum") {
+        return AbiLeaf(t, "enum", "i32", 4, 4) with {
+            Platform = platform, Variants = List<Ty>.From(move variants)
+        };
+    }
+    if (w.Kind(info.Def) != "type") { return invalid; }
+    return AbiLeaf(t, "record", "", 0, 1) with {
+        Platform = platform, Fields = List<AbiField>.From(move fields)
+    };
+}
+
+TypeLayout AbiRecord(TypeLayout base, DictionaryBuilder<Ty, TypeLayout> known) {
+    var fields = ListBuilder<AbiField>();
+    var size = 0;
+    var alignment = 1;
+    var drop = false;
+    var trace = false;
+    var text = StringBuilder();
+    text.Append("{ ");
+    foreach (let item in base.Fields) {
+        let child = known[item.Type];
+        if (fields.Count > 0) { text.Append(", "); }
+        if (child.Kind == "record" || child.Kind == "enum") {
+            text.Append(AbiStorage(child.Size, child.Align));
+        } else { text.Append(child.Ll); }
+        if (child.Align > alignment) { alignment = child.Align; }
+        let offset = AbiRound(size, child.Align);
+        fields.Add(item with { Offset = offset });
+        size = AbiAdd(offset, child.Size);
+        drop = drop || child.Drop;
+        trace = trace || child.Trace;
+    }
+    text.Append(" }");
+    size = AbiRound(size, alignment);
+    return base with {
+        Size = size, Align = alignment, Stride = AbiStride(size), Fields = List<AbiField>.From(move fields),
+        Drop = drop, Trace = trace, Ll = string.From(move text)
+    };
+}
+
+TypeLayout AbiEnum(TypeLayout base, DictionaryBuilder<Ty, TypeLayout> known) {
+    var largest = -1;
+    var alignment = 4;
+    var drop = false;
+    var trace = false;
+    foreach (let t in base.Variants) {
+        if (!Known(t)) { continue; }
+        let child = known[t];
+        if (child.Size > largest) { largest = child.Size; }
+        if (child.Align > alignment) { alignment = child.Align; }
+        drop = drop || child.Drop;
+        trace = trace || child.Trace;
+    }
+    if (largest < 0) { return base; }
+    var offset = alignment;
+    var prefix = "{ i32, ";
+    var storage = AbiRound(largest, alignment);
+    // The C headers use explicit int32 padding (including tail padding).
+    // Payload starts at byte 8, but a C caller guarantees only alignof(int).
+    if (base.Platform) {
+        offset = 8;
+        prefix = "{ i32, i32, ";
+        storage = AbiRound(largest, 8);
+    }
+    let size = AbiAdd(offset, storage);
+    return base with {
+        Size = size, Align = alignment, Stride = AbiStride(size), Payload = offset,
+        Drop = drop, Trace = trace, Ll = prefix + AbiStorage(storage, alignment) + " }"
+    };
+}
+
+// Only by-value edges participate in cycle detection. Handle pointees and
+// callback signatures get their own queued roots, including recursive uses.
+type AbiWork { Ty Type; int Field; bool Finish; }
+
+unique mutable type AbiRoots {
+    mut ListBuilder<Ty> Queue;
+    mut SetBuilder<Ty> Seen;
+
+    mut void Need(Ty t) {
+        if (this.Seen.Add(t)) { this.Queue.Add(t); }
+    }
+
+    mut void Place(MPlace p) {
+        if (MPresent(p)) {
+            this.Need(p.Type);
+            foreach (let step in p.Path) { this.Need(step.Type); }
+        }
+    }
+}
+
+string AbiLayoutProblem(World w, Ty t, ListBuilder<AbiWork> stack, string reason) {
+    var text = StringBuilder();
+    text.Append(reason);
+    foreach (let item in stack) {
+        if (item.Finish) {
+            let name = w.Types.Get(item.Type).Name;
+            let field = w.Name(item.Field);
+            text.Append($" / {field}:{name}#{item.Type.Row}");
+        }
+    }
+    let n = w.Types.Get(t).Name;
+    text.Append($" / {n}#{t.Row}");
+    return string.From(move text);
+}
+
+string AbiSolve(mut World w, mut AbiRoots roots, mut DictionaryBuilder<Ty, TypeLayout> layouts) {
+    var active = DictionaryBuilder<Ty, TypeLayout>();
+    var stack = ListBuilder<AbiWork>();
+    var i = 0;
+    while (i < roots.Queue.Count || stack.Count > 0) {
+        if (stack.Count == 0) {
+            stack.Add(AbiWork(roots.Queue[i], -1, false));
+            i += 1;
+        }
+        let item = stack.RemoveLast();
+        let t = item.Type;
+        if (layouts.ContainsKey(t)) { continue; }
+        if (item.Finish) {
+            var result = active[t];
+            if (result.Kind == "enum") { result = AbiEnum(result, layouts); }
+            else if (result.Kind == "record") { result = AbiRecord(result, layouts); }
+            if (result.Size < 0) { return AbiLayoutProblem(w, t, stack, "layout overflow"); }
+            layouts.Add(t, result);
+            continue;
+        }
+        if (!w.Types.Valid(t)) { return AbiLayoutProblem(w, t, stack, "invalid type identity"); }
+        if (active.ContainsKey(t)) { return AbiLayoutProblem(w, t, stack, "recursive value layout"); }
+        let base = AbiDescribe(mut w, t);
+        if (base.Kind == "invalid") { return AbiLayoutProblem(w, t, stack, "unresolved value type"); }
+        active.Add(t, base);
+        stack.Add(item with { Finish = true });
+        foreach (let field in base.Fields) { stack.Add(AbiWork(field.Type, field.Def, false)); }
+        foreach (let payload in base.Variants) {
+            if (Known(payload)) { stack.Add(AbiWork(payload, -1, false)); }
+        }
+        let info = w.Types.Get(t);
+        foreach (let child in info.Args) {
+            if (Known(child)) { roots.Need(child); }
+        }
+    }
+    return "";
+}

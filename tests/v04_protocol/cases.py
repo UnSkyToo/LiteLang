@@ -531,7 +531,7 @@ def generic_names():
 
 V04 = ROOT / "tests/fixtures/v04"
 OLD_TARGETS = ("lexer", "parser", "resolver")
-TARGETS = ("checker", *OLD_TARGETS)
+TARGETS = ("checker", "lexer", "native", "parser", "resolver")
 
 
 def selfhost(project, *, frozen=False, prefix=""):
@@ -574,6 +574,9 @@ def cases(project, *, v04=False):
             dict(event="Declaration", module="scanner", kind="function", name="Next")))
     yield from selfhost(V04 / "selfhost/lite.toml", frozen=True, prefix="" if v04 else "v04-")
     if not v04:
+        yield Case("v06-stdlib", {MAIN: b"import std.binary;\nimport std.process;\nint Main() { return 0; }"},
+                   required=tuple(dict(event="Module", module=s, files=[s])
+                                  for s in ("std.binary", "std.process")))
         yield from lambdas()
         yield from generic_names()
         files = {MAIN: (V04 / "controls/sample.lite").read_bytes()}

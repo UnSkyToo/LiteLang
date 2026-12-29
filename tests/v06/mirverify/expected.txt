@@ -1,0 +1,61 @@
+permuted
+built
+stale-world foreign body or instance
+foreign-block invalid entry
+foreign-local invalid destination or repeated value
+stale-site op 0 source
+open unsealed block
+bad-edge invalid goto successor
+overlap overlapping instruction 0
+cross-value return place or type
+repeat-value invalid destination or repeated value
+stale-type stale or missing layout
+unreachable-definition uninitialized or moved local 0
+both-defined
+missing-arm uninitialized or moved local 0
+loop-move uninitialized or moved local 0
+try
+failure-reads-success uninitialized or moved local 0
+swapped-edges uninitialized or moved local 0
+wrong-handoff call argument 0 type or handoff
+aliased-output try outputs
+callee-already-owns invalid release of local 3
+pointer-order ABI out slot
+input-error-offset layout padding, payload or resources
+record-offset field offset
+stride layout identity or dimensions
+generic-map method argument
+address-and-call
+missing-address missing address instance
+environment-order address signature
+indirect-type call argument 1 type or handoff
+payload-witness
+wrong-tag unproven payload 2 on local 4
+no-tag unproven payload 1 on local 4
+logical-cleanup
+unexpanded cleanup stage or operand
+reserve-cancel
+reserve-activate
+missed-cancel outstanding loan at exit
+activate-after-cancel unknown or unordered loan 0
+cross-loan loan identity
+move-under-loan access conflicts with loan 0
+lost-owner missing cleanup for local 7
+moved-read uninitialized or moved local 3
+double-release invalid release of local 3
+unwind
+reversed-unwind cleanup order
+self-move self move
+unique-copy unique copy
+snapshot-replace
+immutable-field replacement
+no-retain missing retain for local 5
+overwrite-leak missing overwrite cleanup
+mixed-ownership
+unconditional invalid release of local 3
+pending-cleanup
+lost-on-failure missing cleanup for local 7
+nested-roots
+lost-root missing root 11
+wrong-pop unbalanced root 10
+root-backedge root prologue on backedge

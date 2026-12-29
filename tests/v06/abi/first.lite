@@ -1,0 +1,9 @@
+T First<T>(T a, T b) { return a; }
+
+int Main() {
+    let x = First(19, 7);
+    let y = First<int>(18, 9);
+    let text = First("ab", "xyz");
+    let xs = First([1, 2, 3], [4]);
+    return x + y + text.ByteLength + xs.Count;
+}

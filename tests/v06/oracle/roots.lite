@@ -1,0 +1,15 @@
+mutable type Cell { int Number; mut Shared<Cell>? Link; }
+
+int Main() {
+    var total = 0;
+    foreach (let x in [1, 20, 22]) {
+        var cell = shared Cell(0, null);
+        cell.Link = shared Cell(x, null);
+        if (x == 1) { continue; }
+        if (let other = cell.Link) {
+            print($"{other.Number}");
+            total += other.Number;
+        }
+    }
+    return total;
+}

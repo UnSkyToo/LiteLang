@@ -1,0 +1,28 @@
+enum Fault { Bad }
+
+bool Visit(int n) {
+    print($"visit {n}");
+    return true;
+}
+
+int Step(int n) throws Fault {
+    if (n == 1) { throw Fault.Bad; }
+    return 42;
+}
+
+int Compute(int n) throws Fault {
+    var b = ListBuilder<int>();
+    if (n > 0 && Visit(n)) {
+        b.Add(Step(n)?);
+    }
+    let values = List<int>.From(move b);
+    if (values.Count == 0) { return 0; }
+    return b.Count;
+}
+
+int Main(List<string> args) {
+    return match (Compute(args.Count)) {
+        Ok(value) => { print($"ok {value}"); yield value; },
+        Err(_) => { print("bad"); yield 13; }
+    };
+}

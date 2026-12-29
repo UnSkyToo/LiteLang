@@ -50,3 +50,126 @@ pub bool IsReparsePoint(path.Path file) throws FsError {
 pub string FileIdentity(path.Path file) throws FsError {
     return RawFileIdentity(file)?;
 }
+
+// Read at most count bytes. A short result indicates EOF.
+List<byte> RawReadPrefix(path.Path file, int count) throws FsError;
+string RawFileDigest(path.Path file) throws FsError;
+string RawTextDigest(string text) throws FsError;
+string RawGeneration(path.Path file) throws FsError;
+
+pub List<byte> ReadPrefix(path.Path file, int count) throws FsError {
+    return RawReadPrefix(file, count)?;
+}
+
+// SHA-256 of the original bytes, as lowercase hexadecimal.
+pub string FileDigest(path.Path file) throws FsError {
+    return RawFileDigest(file)?;
+}
+
+pub string TextDigest(string text) throws FsError {
+    return RawTextDigest(text)?;
+}
+
+// Empty for a missing file. Recheck under the publication lock.
+pub string Generation(path.Path file) throws FsError {
+    return RawGeneration(file)?;
+}
+
+pub enum WriteMode { CreateNew, CreateOrReplace }
+
+pub type Failure {
+    pub int Stage;
+    pub int Code;
+    // 0 unpublished, 1 published, 2 requires inspection.
+    pub int State;
+}
+
+pub enum WriteError { Failed(Failure) }
+pub enum TempError { Failed(Failure) }
+
+// Private pointer slots. Only the trusted factories initialize these
+// resources. Dropping a writer discards its staging file.
+pub unique mutable type FileWriter {
+    mut StringBuilder Handle;
+
+    pub mut void WriteUtf8(string text) throws WriteError {
+        RawWriteUtf8(mut this, text)?;
+    }
+
+    pub mut void WriteBytes(ListView<byte> data) throws WriteError {
+        RawWriteBytes(mut this, data)?;
+    }
+}
+
+pub unique mutable type TempDir {
+    mut StringBuilder Handle;
+
+    pub path.Path Path() {
+        return RawTempPath(this);
+    }
+}
+
+pub unique mutable type FileLock {
+    mut StringBuilder Handle;
+}
+
+void RawEnsureDirectory(path.Path directory) throws WriteError;
+FileWriter RawBeginWrite(path.Path file, WriteMode mode) throws WriteError;
+void RawWriteUtf8(mut FileWriter writer, string text) throws WriteError;
+void RawWriteBytes(mut FileWriter writer, ListView<byte> data) throws WriteError;
+void RawCommit(move FileWriter writer) throws WriteError;
+void RawAbort(move FileWriter writer) throws WriteError;
+TempDir RawCreateTempDirIn(path.Path parent, string prefix) throws TempError;
+path.Path RawTempPath(TempDir directory);
+void RawCloseTempDir(move TempDir directory) throws TempError;
+path.Path RawKeepTempDir(move TempDir directory) throws TempError;
+FileLock RawLock(path.Path file) throws WriteError;
+void RawUnlock(move FileLock guard) throws WriteError;
+
+pub void EnsureDirectory(path.Path directory) throws WriteError {
+    RawEnsureDirectory(directory)?;
+}
+
+pub FileWriter BeginWrite(path.Path file, WriteMode mode) throws WriteError {
+    return RawBeginWrite(file, mode)?;
+}
+
+pub void Commit(move FileWriter writer) throws WriteError {
+    RawCommit(move writer)?;
+}
+
+pub void Abort(move FileWriter writer) throws WriteError {
+    RawAbort(move writer)?;
+}
+
+pub void WriteUtf8(path.Path file, string text, WriteMode mode) throws WriteError {
+    var writer = BeginWrite(file, mode)?;
+    writer.WriteUtf8(text)?;
+    Commit(move writer)?;
+}
+
+pub void WriteBytes(path.Path file, ListView<byte> data, WriteMode mode) throws WriteError {
+    var writer = BeginWrite(file, mode)?;
+    writer.WriteBytes(data)?;
+    Commit(move writer)?;
+}
+
+pub TempDir CreateTempDirIn(path.Path parent, string prefix) throws TempError {
+    return RawCreateTempDirIn(parent, prefix)?;
+}
+
+pub void CloseTempDir(move TempDir directory) throws TempError {
+    RawCloseTempDir(move directory)?;
+}
+
+pub path.Path KeepTempDir(move TempDir directory) throws TempError {
+    return RawKeepTempDir(move directory)?;
+}
+
+pub FileLock Lock(path.Path file) throws WriteError {
+    return RawLock(file)?;
+}
+
+pub void Unlock(move FileLock guard) throws WriteError {
+    RawUnlock(move guard)?;
+}

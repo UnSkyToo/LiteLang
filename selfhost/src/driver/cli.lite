@@ -1,0 +1,127 @@
+import semantics.source;
+import semantics.check;
+import std.ascii;
+
+type Request {
+    bool Query;
+    string Entry;
+    string Target;
+    Dictionary<string, string> Flags;
+
+    string Value(string flag, string fallback) {
+        return this.Flags.TryGet(flag) ?? fallback;
+    }
+
+    bool Has(string flag) {
+        return this.Flags.ContainsKey(flag);
+    }
+
+    string Emit() {
+        if (this.Query) { return "mir"; }
+        return this.Value("--emit", "exe");
+    }
+
+    List<string> Inputs() {
+        if (this.Target == "") { return ["--", this.Entry]; }
+        return ["--project", this.Entry, "--target", this.Target];
+    }
+}
+
+bool Starts(string text, string pattern) {
+    let n = pattern.ByteLength;
+    return text.ByteLength >= n && text.IsBoundary(n) && text.ViewBytes(0, n).Equals(pattern);
+}
+
+int Number(string text) throws Fault {
+    var result = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let digit = text.ByteAt(i);
+        if (!ascii.IsDigit(digit) || result > 214748364 || (result == 214748364 && digit > b'7')) {
+            throw Fault.Invalid($"invalid integer {text}");
+        }
+        result = result * 10 + (digit - b'0');
+        i += 1;
+    }
+    return result;
+}
+
+bool Switch(string arg, bool query) {
+    if (arg == "--no-gc" || arg == "--json" || arg == "--why") { return true; }
+    return !query && (arg == "--locked" || arg == "--plan" || arg == "--no-cache" ||
+        arg == "--reproducible" || arg == "--test-runtime");
+}
+
+bool Parameter(string arg, bool query) {
+    if (arg == "--project" || arg == "--target" || arg == "--json-version" || arg == "--mir-opt") {
+        return true;
+    }
+    if (query) {
+        return arg == "--file" || arg == "--offset" || arg == "--max-bytes" || arg == "--cursor";
+    }
+    return arg == "--emit" || arg == "--platform" || arg == "--profile" || arg == "--optimize" ||
+        arg == "--debug" || arg == "--linker" || arg == "--jobs";
+}
+
+Request Parse(List<string> args) throws Fault {
+    if (args.Count == 0 || (args[0] != "build" && args[0] != "mir")) {
+        throw Fault.Invalid("expected build or mir");
+    }
+    let query = args[0] == "mir";
+    var file = "";
+    var flags = DictionaryBuilder<string, string>();
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "--" && file == "" && i + 1 == args.Count) {
+            file = args[i];
+            i += 1;
+        } else if (arg != "" && !Starts(arg, "-") && file == "") {
+            file = arg;
+        } else {
+            var value = "true";
+            if (Parameter(arg, query)) {
+                if (i == args.Count || args[i] == "" || Starts(args[i], "--")) {
+                    throw Fault.Invalid($"missing {arg} value");
+                }
+                value = args[i];
+                i += 1;
+            } else if (!Switch(arg, query)) {
+                throw Fault.Invalid($"unexpected argument {arg}");
+            }
+            if (!flags.TryAdd(arg, value)) { throw Fault.Invalid($"duplicate {arg}"); }
+        }
+    }
+    let options = Dictionary<string, string>.From(move flags);
+    let project = options.TryGet("--project") ?? "";
+    let target = options.TryGet("--target") ?? "";
+    if ((project == "") != (target == "") || (project == "") == (file == "")) {
+        throw Fault.Invalid("expected file.lite or --project lite.toml --target name");
+    }
+    let r = Request(query, options.TryGet("--project") ?? file, target, options);
+    if (r.Value("--json-version", "2") != "2") { throw Fault.Invalid("expected JSON version 2"); }
+    if (r.Has("--emit") && r.Emit() != "llvm-ir" && r.Emit() != "obj" && r.Emit() != "mir") {
+        throw Fault.Invalid("expected --emit llvm-ir|obj|mir");
+    }
+    let linker = r.Value("--linker", "msvc");
+    if (linker != "msvc" && linker != "lld") { throw Fault.Invalid("expected --linker msvc|lld"); }
+    let debug = r.Value("--debug", "none");
+    if (debug != "none" && debug != "lines") { throw Fault.Invalid("expected --debug lines|none"); }
+    let mirOpt = r.Value("--mir-opt", "on");
+    if (mirOpt != "on" && mirOpt != "off") { throw Fault.Invalid("expected --mir-opt on|off"); }
+    if (Number(r.Value("--jobs", "1"))? == 0) { throw Fault.Invalid("expected positive --jobs"); }
+    if (query && (!r.Has("--why") || (project != "" && !r.Has("--file")) || !r.Has("--offset"))) {
+        throw Fault.Invalid("expected mir --why --file path --offset byte");
+    }
+    return r;
+}
+
+check.NativeOptions Options(Request r, source.BuildConfig config) throws Fault {
+    let offset = Number(r.Value("--offset", "0"))?;
+    let budget = Number(r.Value("--max-bytes", "4096"))?;
+    if (budget == 0) { throw Fault.Invalid("expected positive --max-bytes"); }
+    return check.NativeOptions(config.NoGc, r.Has("--test-runtime"), r.Value("--debug", "") == "lines",
+        r.Value("--mir-opt", "on") == "on", r.Emit() == "mir", r.Value("--file", ""), offset,
+        budget, r.Value("--cursor", ""), "");
+}

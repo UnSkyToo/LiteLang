@@ -88,6 +88,8 @@ impl Provider for Directory<'_> {
 pub fn standard(name: &str) -> Option<&'static str> {
     match name {
         "std.ascii" => Some(include_str!("../std/ascii.lite")),
+        "std.binary" => Some(include_str!("../std/binary.lite")),
+        "std.process" => Some(include_str!("../std/process.lite")),
         "std.io" => Some(include_str!("../std/io.lite")),
         "std.identity" => Some(include_str!("../std/identity.lite")),
         "std.fs" => Some(include_str!("../std/fs.lite")),

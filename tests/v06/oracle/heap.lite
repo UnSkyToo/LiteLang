@@ -1,0 +1,14 @@
+mutable type Node {
+    string Label;
+    List<int> Values;
+    mut Shared<Node>? Next;
+}
+
+int Work() {
+    var a = shared Node("A" + "!", [20], null);
+    var b = shared Node("B" + "!", [22], a);
+    a.Next = b;
+    return a.Values[0] + b.Values[0];
+}
+
+int Main() { return Work(); }

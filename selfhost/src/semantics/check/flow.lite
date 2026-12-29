@@ -7,6 +7,7 @@ type FlowBlock { int First; int End; int Edge; }
 type FlowEdge { int To; int Next; Site Back; }
 type FlowOp {
     Site At;
+    Site Root;
     int Def;
     string Action;
     string Path;
@@ -82,11 +83,11 @@ unique mutable type FlowGraph {
     }
 
     mut void Op(Site at, int def, string action, string path, Site related) {
-        this.Ops.Add(FlowOp(at, def, action, path, related, ""));
+        this.Ops.Add(FlowOp(at, at, def, action, path, related, ""));
     }
 
     mut void Clean(Site at, int def, Site origin, string exit, string action) {
-        this.Ops.Add(FlowOp(at, def, action, "", origin, exit));
+        this.Ops.Add(FlowOp(at, at, def, action, "", origin, exit));
     }
 }
 
@@ -315,7 +316,7 @@ void FlowEmit(mut World w, int body, FlowOp op, List<FlowLoss> lost, int index) 
         return;
     }
     if (action == "no_yield") {
-        w.Error(op.At, "E0704", "missing_yield", op.Related);
+        BodyMissingYield(mut w, op.At, op.Related);
         return;
     }
     if (action == "conflict") {
@@ -332,7 +333,17 @@ void FlowEmit(mut World w, int body, FlowOp op, List<FlowLoss> lost, int index) 
             reason = "moved_on_backedge";
             related = row.Back;
         } else { related = row.At; }
-        w.Error(op.At, "E0205", reason, row.At);
+        // The lost permission belongs to the root binding. Keep the
+        // projected access intact for path, ordinal and loan evidence.
+        w.Error(op.Root, "E0205", reason, row.At);
+        if (let root = w.Expressions.TryGet(op.Root)) {
+            w.Expressions.Upsert(op.Root, root with { Status = "error" });
+        }
+        if (op.Root != op.At) {
+            if (let use = w.Expressions.TryGet(op.At)) {
+                if (use.Status == "known") { w.Expressions.Upsert(op.At, use with { Status = "blocked" }); }
+            }
+        }
     }
     w.Accesses.Add(Access(body, op.At, op.Def, action, op.Path, related));
 }

@@ -1,0 +1,20 @@
+import std.path;
+import std.fs;
+
+int Write(path.Path file) {
+    match (fs.WriteUtf8(file, "雪\n", fs.WriteMode.CreateNew)) {
+        Err(_) => { return 12; }
+        Ok => { print("written"); }
+    }
+    return match (fs.WriteUtf8(file, "wrong", fs.WriteMode.CreateNew)) {
+        Ok => 13,
+        Err(_) => { print("preserved"); yield 42; }
+    };
+}
+
+int Main() {
+    return match (path.Parse("out.txt")) {
+        Err(_) => 11,
+        Ok(file) => Write(file)
+    };
+}

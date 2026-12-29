@@ -1,0 +1,48 @@
+import std.binary;
+import std.env;
+import std.fs;
+import std.path;
+
+enum Problem {
+    Path(path.PathError),
+    Environment(env.EnvError),
+    Open(fs.FsError),
+    Write(fs.WriteError),
+    Decode(binary.BinaryError)
+}
+
+int Work() throws Problem {
+    let cwd = env.CurrentDirectory()?(Problem.Environment);
+    let file = path.Join(cwd, "证据.bin")?(Problem.Path);
+    var data = ListBuilder<byte>();
+    data.Add(b'!');
+    binary.AppendI32LE(mut data, 65280);
+    let bytes = List<byte>.From(move data);
+    fs.WriteBytes(file, bytes[..], fs.WriteMode.CreateNew)?(Problem.Write);
+    let read = fs.ReadBytes(file, 5)?(Problem.Open);
+    let n = binary.ReadI32LE(read[..], 1)?(Problem.Decode);
+    let prefix = fs.ReadPrefix(file, 3)?(Problem.Open);
+    let word = binary.ReadU16LE(prefix[..], 1)?(Problem.Decode);
+    print($"{read.Count} {prefix.Count} {n} {word}");
+    match (binary.ReadI32LE(prefix[..], 2147483647)) {
+        Ok(_) => { return 1; }
+        Err(_) => { print("short"); }
+    }
+    match (fs.WriteUtf8(file, "replace", fs.WriteMode.CreateNew)) {
+        Ok => { return 2; }
+        Err(reason) => {
+            match (reason) {
+                fs.WriteError.Failed(f) => { print($"conflict {f.State}"); }
+            }
+        }
+    }
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateOrReplace)?(Problem.Write);
+    writer.WriteUtf8("aborted")?(Problem.Write);
+    fs.Abort(move writer)?(Problem.Write);
+    print("aborted");
+    return 42;
+}
+
+int Main() {
+    return match (Work()) { Ok(n) => n, Err(_) => 3 };
+}

@@ -1,6 +1,6 @@
-# LiteLang 0.5.0 for Windows x64
+# LiteLang 0.6.0 for Windows x64
 
-完整解压开发包 `lite-0.5.0-windows-x64.zip`，在含 `lite.exe`、`llvm/`、`examples/` 和 `selfhost/` 的根目录打开 PowerShell 7。以下命令使用包内文件，不需要联网、Rust 或仓库。`SHA256SUMS` 列出包内文件的 SHA-256。另一个样例包 `lite-samples-0.5.0-windows-x64.zip` 只有八个独立程序，不含编译器和源码。
+完整解压开发包 `lite-0.6.0-windows-x64.zip`。在含 `lite.exe`、`native.exe`、`toolchain/`、`examples/` 和 `selfhost/` 的根目录打开 PowerShell 7。下列命令无需联网、Python、Rust 或 Cargo。`SHA256SUMS` 列出包内文件的 SHA-256。另一个包 `lite-samples-0.6.0-windows-x64.zip` 含九个原生程序，包含第五个自举工具 `native.exe`。样例包能直接运行程序，编译源码还需要开发包的工具和运行库。
 
 ## 先查一次调用
 
@@ -72,14 +72,40 @@ try {
 .\lite.exe rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
 ```
 
-`Next` 改名预览要覆盖四个目标、1 处声明和 3 处调用。只选 lexer 仅有 1 个调用点。项目写入前复核全部目标、完整编辑及外部调用者。`rename` 应用时在原命令上追加 `--apply --plan-id` 及同版预览标识，公开函数还需 `--allow-public`。`fix` 默认预览，`--apply` 只应用重新验证过的自动修复。分页和外部候选不能授权写入。见[变更流程](../docs/design/v0.4.0/context.md)和[修复与回滚](../docs/design/v0.3.0/fix.md)。
+`Next` 改名预览要覆盖五个目标、1 处声明和 4 处调用。只选 lexer 仅有 1 个调用点。项目写入前复核全部目标、完整编辑及外部调用者。`rename` 应用时在原命令上追加 `--apply --plan-id` 及同版预览标识，公开函数还需 `--allow-public`。`fix` 默认预览，`--apply` 只应用重新验证过的自动修复。分页和外部候选不能授权写入。见[变更流程](../docs/design/v0.4.0/context.md)和[修复与回滚](../docs/design/v0.3.0/fix.md)。
 
-## 构建与运行四个自举工具
+## 从源工程重建词法器
 
-原生构建另需本机安装 x64 CPython 3.11、MSVC x64 Build Tools 和 Windows SDK。包内 `llvm/` 提供 llvmlite 0.46.0 和 LLVM 20.1.8。可通过 `$env:LITE_PYTHON` 指定 Python 可执行文件。C 运行库源码已嵌入编译器。文件模式生成同目录同名 exe，项目模式在清单旁的 `.lite/<目标名>/` 生成 exe。失败时不要运行此前留下的旧产物。
+原生构建需要 MSVC x64 Build Tools、CRT 和 Windows SDK。在 x64 开发者 PowerShell 中执行，确保 `link.exe` 和 `LIB` 对应同一安装。`toolchain/bin` 提供固定的 LLVM 20.1.8 和备用 LLD。`toolchain/lib` 包含预编译的普通库、探针库和单独的追踪 GC 库。检查与类型查询无需上述工具。日常构建不调用 Python，也不编译 C 文件。
 
 ```powershell
-foreach ($name in "lexer","parser","resolver","checker") {
+.\native.exe --version
+.\lite.exe toolchain show --json
+.\lite.exe toolchain lock --project selfhost/lite.toml
+if ($LASTEXITCODE) { throw "toolchain lock failed" }
+$result = .\native.exe build --project selfhost/lite.toml --target lexer --no-gc --profile release --locked --reproducible --no-cache --json --json-version 2 | ConvertFrom-Json
+if ($LASTEXITCODE -or !$result.ok) { throw $result.message }
+$result.output
+.\lite.exe mir --project selfhost/lite.toml --target lexer --file src/cmd/lexer/main.lite --offset 2305 --why --max-bytes 4096 --json
+.\lite.exe verify --mir --json
+```
+
+`toolchain lock` 写入清单旁的 `lite.toolchain.lock`。`--locked` 在执行前核对所选端及其需要的工具、库和 SDK。工具版本或内容有变更时，先核对来源再更新锁。`--backend selfhost` 委托同版 `native.exe` 处理单目标。遇到不支持的能力会报告失败。新端支持[通用能力组](../docs/design/v0.6.0/integration.md)，完整语言构建和多入口调度仍由默认种子承担。
+
+```powershell
+.\lite.exe build --project selfhost/lite.toml --all-targets --jobs 2 --profile dev --plan --why --json
+.\lite.exe build examples/batch.lite --no-gc --profile release --optimize size --timings --why --json
+.\lite.exe build --backend selfhost examples/add.lite --emit mir --no-gc --json
+```
+
+`--plan` 只读。显式配置的构建在 `.lite` 下分代发布，请取本次成功报告的 `output` 或 `outputs`。`--emit llvm-ir` 和 `--emit obj` 在相应阶段停止。`dev` 默认不加模块优化，机器等级 0。`release` 使用 O2 和机器等级 2，`size` 改用 Oz。`--debug lines` 另产出匹配的 PDB。`--no-cache` 禁止产物缓存读写，`--reproducible` 要求可复现的链接。写入失败后先查 `publication` 和 `cleanup`，避免误用旧代。开发用的差分、随机、缩减、复建和隔离命令需在源码仓库配合 Python 验证工具运行。
+
+## 构建与运行五个自举工具
+
+沿用不带新配置的兼容调用时，单文件在源文件旁生成同名 exe，项目在清单旁的 `.lite/<目标名>/` 生成 exe。构建失败时不要运行上次留下的旧产物。
+
+```powershell
+foreach ($name in "lexer","parser","resolver","checker","native") {
     .\lite.exe build --project selfhost/lite.toml --target $name --no-gc
     if ($LASTEXITCODE) { throw "$name build failed" }
 }
@@ -99,7 +125,7 @@ Get-Content lexer.jsonl -Tail 1
 
 `resolver` 和 `checker` 从文件或项目清单读取源码。前者输出[名称事件 v1](../docs/design/v0.4.0/events.md)，损坏字节所在文件不提供绑定，依赖类型的成员保留 `deferred`。后者输出[类型事件 v1](../docs/design/v0.5.0/checker.md)，检查类型、权限、控制流与实例。两者默认输出 UTF-8 JSON Lines，`--count-only` 仅输出最后的 `Summary`。工具故障时丢弃未完成的输出。
 
-独立程序无需编译器、Python、LLVM、其他前端或预生成的结果。`checker` 使用同版内嵌标准库。文件模式可加 `--library` 检查没有 `Main` 的公开库，项目模式不接受此选项。构建检查器时禁用 GC，运行它时仍可检查使用 GC 的程序。运行时指定 `--no-gc` 才限制被检查的程序。默认 `lite check`、查询、重构和原生构建仍由 Rust 种子完成。开发对照用的 `checker-reference.exe` 不随包提供。
+四个前端程序运行时无需编译器、Python、LLVM、其他前端或预生成的结果。`checker` 使用同版内嵌标准库。文件模式可加 `--library` 检查没有 `Main` 的公开库，项目模式不接受此选项。构建检查器时禁用 GC，运行它时仍可检查使用 GC 的程序。运行时指定 `--no-gc` 才限制被检查的程序。默认 `lite check`、查询、重构和原生构建仍由 Rust 种子完成。开发对照用的 `checker-reference.exe` 不随包提供。
 
 ## 泛型方法、键与静态接口
 

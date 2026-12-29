@@ -1,0 +1,5 @@
+import std.fs;
+
+void RawCommit(move fs.FileWriter writer) throws fs.WriteError;
+
+int Main() { return 0; }

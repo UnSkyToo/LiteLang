@@ -73,7 +73,7 @@ void ReportAccesses(World w) throws io.OutputError {
         ReportDef(w, item.Def)?;
         io.Write(",\"related\":")?;
         ReportPlace(w, related)?;
-        if (access && item.Action != "reinitialize" && item.Related.File >= 0 && backedges.Contains(item.At)) {
+        if (mode == "move" && item.Related.File >= 0 && backedges.Contains(item.At)) {
             io.Write(",\"backedge\":true")?;
         }
         io.WriteLine($",\"ordinal\":{ordinal}}}")?;

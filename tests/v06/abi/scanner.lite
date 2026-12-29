@@ -1,0 +1,25 @@
+import syntax.scanner;
+
+int Main() {
+    var cursor = scanner.CreateCursor();
+    match (scanner.Next("abc @", mut cursor)) {
+        Ok(step) => {
+            match (step) {
+                scanner.LexStep.Found(t) => {
+                    if (t.Location.Start != 0 || t.Location.End != 3) { return 1; }
+                }
+                scanner.LexStep.End(_) => { return 2; }
+            }
+        }
+        Err(_) => { return 3; }
+    }
+    if (scanner.Offset(cursor) != 3) { return 4; }
+    match (scanner.Next("abc @", mut cursor)) {
+        Ok(_) => { return 5; }
+        Err(d) => {
+            if (d.Code != "E0001" || d.Location.Start != 4 || d.Location.End != 5) { return 6; }
+        }
+    }
+    if (scanner.Offset(cursor) != 5) { return 7; }
+    return 42;
+}

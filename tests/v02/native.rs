@@ -318,9 +318,13 @@ fn a07_hot_view_path_has_no_allocations_text_copies_or_reference_counts() {
             assert!(!body.contains(call), "{name}: {body}");
         }
     }
-    // Recompile the generated core in the test directory with a larger exit
+    // The kit ships a prebuilt core. Compile its source with a larger exit
     // probe. The only allocation and five copied bytes belong to x + let!.
     let dir = case.artifacts();
+    for name in ["core.c", "lite.h"] {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        fs::copy(runtime.join(name), dir.join(name)).unwrap();
+    }
     fs::write(
         dir.join("cost.c"),
         r#"

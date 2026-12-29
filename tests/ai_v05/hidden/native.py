@@ -59,6 +59,8 @@ def msvc_env():
 def storage(build, key, counters, observations):
     env = msvc_env()
     write(build / "storage.c", (HERE / "storage.c").read_bytes())
+    for name in ("list.c", "lite.h"):
+        write(build / name, (HERE.parents[2] / "runtime" / name).read_bytes())
     for tool, flags in [
         ("cl.exe", "/nologo /std:c11 /utf-8 /W4 /WX /O2 /Gy /MT /DLITE_TEST /c storage.c"),
         ("link.exe", "/nologo /machine:x64 /subsystem:console /opt:ref /opt:icf "

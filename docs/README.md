@@ -2,6 +2,36 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.6.0 · 从源码独立构建词法器（已实现）
+
+**[先看完整开工方案](design/v0.6.0/README.md)。** 决策 0041–0050 及版本范围已批准。新增第五个自举入口 `cmd.native`，在隔离 Rust 种子后由 LiteLang 单独驱动 `cmd.lexer` 的原生构建。默认编译器仍由 Rust 提供。完整自举另行验收。见 [Windows x64 验收记录](experiments/v0.6.0-windows-x64.md)和[八组独立维护实操](experiments/v0.6.0-ai.md)。
+
+| 实施问题 | 对应材料 |
+| --- | --- |
+| 新旧路径各自支持什么，调用方需要改什么 | [整合、标准库、命令与诊断迁移](design/v0.6.0/integration.md) |
+| 如何拆开依赖、安排并行工作 | [M0–M7 实施顺序](design/v0.6.0/implementation.md) |
+| 如何证明生成正确、能读入修改后的源码 | [A01–A36 放行条件](design/v0.6.0/acceptance.md) · [v0.5.0 箭头变更与第五目标接入试验](experiments/lexer-rebuild-v0.5.0.md) |
+
+### 设计决策与前置证据
+
+[决策 0041](decisions/0041-mir-and-backends.md)选定统一 LiteLang MIR、分阶段验证与独立 LLVM 后端的方向。[决策 0042](decisions/0042-mir-body-and-places.md)确定正文、基本块、指令、局部、临时值及存储路径的组织方式。见 [MIR 数据模型](design/v0.6.0/mir.md)与[互斥借用和错误清理实验](experiments/mir-v0.5.0.md)。
+
+[决策 0043](decisions/0043-structured-lowering.md)确定六项 [Lowering 方向](design/v0.6.0/lowering.md)，涵盖条件、循环、匹配、块结果、可选值和失败出口。[v0.5.0 调用顺序实验](experiments/lowering-v0.5.0.md)记录两个结果相同但行为不同的反例，以及缺少 `yield` 时两端诊断的差异。
+
+[决策 0044](decisions/0044-mir-ownership-and-cleanup.md)确定七项 [MIR 资源管理方向](design/v0.6.0/resources.md)，包括所有权、存储期、复制与移交、引用计数、清理展开与 GC 根。[v0.5.0 资源实验](experiments/resources-v0.5.0.md)对照列表快照、临时所有者、部分构造、共享环及诊断证据。
+
+[决策 0045](decisions/0045-layout-abi-and-instances.md)确定七项[布局与 ABI 方向](design/v0.6.0/abi.md)，涵盖记录与枚举、参数传递、结果槽、闭包入口和泛型代码生成。[v0.5.0 布局实验](experiments/abi-v0.5.0.md)核对 MSVC、LLVM、词法器布局和静态分派。
+
+[决策 0046](decisions/0046-native-backend-and-bootstrap.md)确定七项 [LLVM 生成与构建方向](design/v0.6.0/backend.md)，包括后端接口、目标文件、预编译运行库、链接和分阶段自举。[v0.5.0 后端实验](experiments/backend-v0.5.0.md)对照原生 LLVM 适配、静态运行库和两种链接器。
+
+[决策 0047](decisions/0047-driver-standard-library.md)确定七项[驱动标准库方向](design/v0.6.0/driver-library.md)，涵盖二进制数据、文件写入、临时目录、进程、标准流、环境与产物发布。[v0.5.0 驱动实验](experiments/driver-v0.5.0.md)记录实际复制成本、跨语言参数与双流对照以及清单写入失败时的产物状态。
+
+[决策 0048](decisions/0048-build-graph-and-reproducibility.md)确定七项[构建系统方向](design/v0.6.0/build.md)，涵盖项目配置、工具链、缓存、增量边界、并行调度和复现验证。[v0.5.0 构建实验](experiments/build-v0.5.0.md)核对四目标共享输入、等时间戳修改、PE 时间戳、重链接和归档结果。
+
+[决策 0049](decisions/0049-optimization-and-debugging.md)确定七项[优化与调试方向](design/v0.6.0/optimization.md)，涵盖构建配置、LLVM 流水线、符号、安全检查、性能工具和 AI 优化解释。[v0.5.0 优化实验](experiments/optimization-v0.5.0.md)比较八组配置的目标生成、原生工作负载、故障位置和 Windows 行号符号。
+
+[决策 0050](decisions/0050-native-verification-and-bootstrap.md)确定七项[正确性验证方向](design/v0.6.0/verification.md)，涵盖 MIR 验证、独立期望、双实现差分、受限随机程序、优化等价性、失败缩减和自举验收。[v0.5.0 验证实验](experiments/verification-v0.5.0.md)对照固定种子、等价改写、人工故障和已知诊断差异。
+
 ## v0.5.0 · 独立语义检查与 AI 类型解释
 
 [v0.5.0](design/v0.5.0/README.md) 增加用 LiteLang 编写的独立检查器，检查包含自身的四个自举目标。Rust 种子在有错误的工程中也能返回可复核的类型和权限依据。八项决策、语言整合规则、协议和补充选择均已批准。见 [Windows x64 验收](experiments/v0.5.0-windows-x64.md)与[八组 AI 实操](experiments/v0.5.0-ai.md)。

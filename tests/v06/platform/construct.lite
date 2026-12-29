@@ -1,0 +1,6 @@
+import std.fs;
+
+int Main() {
+    let forged = fs.FileWriter(StringBuilder());
+    return 0;
+}

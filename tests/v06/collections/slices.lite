@@ -1,0 +1,33 @@
+type Row { byte Kind; string Text; bool Visible; }
+
+List<Row> Rows() {
+    var b = ListBuilder<Row>();
+    b.Reserve(6);
+    b.Add(Row(b'A', "a" + "b", true));
+    b.Add(Row(b'B', "c" + "d", false));
+    let saved = b.ToList();
+    let next = b.Get(1);
+    b[0] = next;
+    let removed = b.RemoveLast();
+    b.Clear();
+    if (removed.Text != "cd" || b.Capacity < 6) { return []; }
+    return saved;
+}
+
+int Main() {
+    let rows = Rows();
+    if (rows.Count != 2) { return 1; }
+    let tail = rows[1..^0];
+    if (tail.IsValidIndex(-1) || !tail.IsValidRange(1, 1) || tail.IsValidRange(-1, 0)) { return 2; }
+    if (let missing = tail.TryGet(1)) { return 3; }
+    let copy = tail.ToOwned();
+    let head = rows.Slice(0, 1);
+    let all = [..head, ..tail, ..copy];
+    var total = 0;
+    foreach (let item in all[..]) {
+        print(item.Text);
+        if (item.Visible) { total += 20; }
+    }
+    if (all[^1].Text != "cd" || all[^0..].Count != 0) { return 4; }
+    return total + 22;
+}

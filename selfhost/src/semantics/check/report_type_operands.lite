@@ -68,7 +68,9 @@ void ReportOperandSites(World w, int file, ast.Node node, bool infer, mut Report
         if (w.Types.Get(w.TypeOf(target)).Name == "int") { operands.Exact.Add(target); }
     } else if (node.Kind == "BlockExpr" || node.Kind == "MatchExpr") {
         joining = false;
-        if (let expr = w.Expressions.TryGet(At(file, node))) { joining = !Known(expr.Expected); }
+        if (let expr = w.Expressions.TryGet(At(file, node))) {
+            joining = !Known(expr.Expected) || operands.Inferred.Contains(expr.At);
+        }
     } else if (node.Kind == "Lambda") {
         joining = false;
         let at = At(file, node);
@@ -102,6 +104,11 @@ void ReportOperandSites(World w, int file, ast.Node node, bool infer, mut Report
         }
         if (child.Kind == "Spread" && edge.Role == "item") {
             ReportSpreadSite(w, At(file, node), child, mut operands);
+        }
+        // A grouped receiver's identifier can be strictly inside its operand.
+        if (child.Kind == "Name" && operands.Errors.Count > 0) {
+            let root = BodyIdentifier(tree, file, child);
+            if (w.Seen.Contains(IssueKey(root, "E0205"))) { operands.Errors.Add(At(file, child)); }
         }
         if (child.Children.Count > 0) { ReportOperandSites(w, file, child, joining, mut operands); }
         if (dependent && edge.Role != "name") {
@@ -146,6 +153,9 @@ ReportOperands ReportCollectOperands(World w) {
     // A target-wide GC restriction does not invalidate its local type.
     foreach (let issue in ReportDiagnose(w)) {
         if (issue.Code != "E0501") { operands.Errors.Add(issue.At); }
+        if (issue.Code == "E0704" && issue.Related.Count > 0) {
+            operands.Blocked.Add(issue.Related[0]);
+        }
         if (issue.Code == "E1001") { ReportParameterConflict(w, issue, mut operands); }
     }
     foreach (let body in w.Bodies) {

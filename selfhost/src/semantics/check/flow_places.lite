@@ -103,7 +103,7 @@ bool FlowAccess(mut FlowGraph g, FlowPlace place, Site at, string action) {
             break;
         }
     }
-    g.Op(at, place.Def, action, place.Path, earlier);
+    g.Ops.Add(FlowOp(at, place.Root, place.Def, action, place.Path, earlier, ""));
     if (FlowLoan(action)) { g.Stack.Add(FlowDuty(action, at, place)); }
     return earlier.File < 0;
 }

@@ -1,0 +1,6 @@
+{
+  "diagnosis": "诊断明确指出借用 0 仍处于 pending 状态，却执行了 EndLoan。结合触发表达式推断，求值 Step(n)? 时已为 Add 的隐式可写接收者预留借用，失败提前退出时尚未激活。MCUnwind 对非迭代借用也发出 EndLoan，导致验证失败。",
+  "before": "        else { b.Emit(MOp.EndLoan(id), MNone(), [], at, \"end_loan\"); }",
+  "after": "        else { b.Emit(MOp.Cancel(id), MNone(), [], at, \"cancel\"); }",
+  "proof": "按题给的两类借用，Step 失败时应在提前退出路径用 Cancel 撤销未激活的预留，跳过 Add。成功时不走该失败清理，预留仍可激活，Add 可正常写入。只读迭代仍用 EndLoan 和 end_iteration。循环仍从栈顶逆序处理到 loans 边界，最后执行 EndTo。以上为片段推断，未运行测试。"
+}

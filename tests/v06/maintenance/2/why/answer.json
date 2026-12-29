@@ -1,0 +1,6 @@
+{
+  "diagnosis": "诊断指出块 7 对仍处于预留状态的借用 0 执行了 EndLoan。正常 MIR 显示，求值 Step(n) 前已为 b 预留可写接收者，只有成功边才激活它。MCUnwind 的非迭代分支错误地用 EndLoan 清理了尚未激活的预留。",
+  "before": "        else { b.Emit(MOp.EndLoan(id), MNone(), [], at, \"end_loan\"); }",
+  "after": "        else { b.Emit(MOp.Cancel(id), MNone(), [], at, \"cancel\"); }",
+  "proof": "所给正常 MIR 的失败边从块 5 到块 7，依次取消预留、释放 b 并抛出错误。修改只在退出时对非迭代预留发出 Cancel，不激活接收者，也不调用 Add。只读迭代仍用 EndLoan 和 end_iteration。循环仍从栈顶逆序清理到指定借用边界，再执行 b.EndTo。成功边从块 4 到块 6，保留原有 Activate、Add 写入和 EndLoan 路径。以上为依据局部代码和正常 MIR 作出的推断，未运行测试。"
+}

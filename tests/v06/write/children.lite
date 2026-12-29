@@ -1,0 +1,98 @@
+import std.env;
+import std.fs;
+import std.path;
+import std.process;
+
+// The child only knows a relative name. The parent uses an absolute path.
+int Child(path.Path file) {
+    match (fs.Lock(file)) {
+        Err(error) => {
+            match (error) {
+                fs.WriteError.Failed(info) => {
+                    if (info.Stage == 8 && info.Code == 33) { return 33; }
+                }
+            }
+            return 2;
+        }
+        Ok(guard) => {
+            match (fs.WriteUtf8(file, "child", fs.WriteMode.CreateOrReplace)) {
+                Err(_) => { return 3; }
+                Ok => {}
+            }
+            match (fs.Unlock(move guard)) {
+                Err(_) => { return 4; }
+                Ok => {}
+            }
+        }
+    }
+    return 42;
+}
+
+int Launch(path.Path exe, path.Path dir) {
+    let spec = process.RunSpec(exe, ["child"], dir, process.Environment.Explicit,
+        List<process.Variable>(), List<byte>(), 64, 128, 15000);
+    match (process.Run(spec)) {
+        Err(_) => { return -1; }
+        Ok(result) => {
+            if (result.Stdout.Total != 0 || result.Stderr.Truncated) { return 5; }
+            return match (result.Termination) {
+                process.Termination.Exited(code) => code,
+                process.Termination.TimedOut => 6
+            };
+        }
+    }
+}
+
+enum Fault { Temp(fs.TempError), Path(path.PathError) }
+
+int Parent(path.Path exe, path.Path base) throws Fault {
+    let work = fs.CreateTempDirIn(base, "交接 😀-")?(Fault.Temp);
+    let dir = work.Path();
+    let file = path.Join(dir, "current.txt")?(Fault.Path);
+    match (fs.WriteUtf8(file, "parent", fs.WriteMode.CreateNew)) {
+        Err(_) => { return 8; }
+        Ok => {}
+    }
+    let old = match (fs.Generation(file)) { Ok(value) => value, Err(_) => "" };
+    if (old == "") { return 9; }
+    match (fs.Lock(file)) {
+        Err(_) => { return 10; }
+        Ok(guard) => {
+            let busy = Launch(exe, dir);
+            if (busy == -1) {
+                fs.KeepTempDir(move work)?(Fault.Temp);
+                return 11;
+            }
+            if (busy != 33) { return 12; }
+            match (fs.Unlock(move guard)) {
+                Err(_) => { return 13; }
+                Ok => {}
+            }
+        }
+    }
+    let next = Launch(exe, dir);
+    if (next == -1) {
+        fs.KeepTempDir(move work)?(Fault.Temp);
+        return 14;
+    }
+    if (next != 42) { return 15; }
+    let current = match (fs.Generation(file)) { Ok(value) => value, Err(_) => "" };
+    if (current == "" || current == old) { return 16; }
+    let text = match (fs.ReadUtf8(file, 6)) { Ok(value) => value, Err(_) => "" };
+    if (text != "child") { return 17; }
+    fs.CloseTempDir(move work)?(Fault.Temp);
+    return match (fs.ReadDir(dir)) { Err(_) => 0, Ok(_) => 18 };
+}
+
+int Main(List<string> args) {
+    if (args.Count != 0) {
+        return match (path.Parse("CURRENT.txt")) { Ok(file) => Child(file), Err(_) => 1 };
+    }
+    return match (env.ExecutablePath()) {
+        Err(_) => 19,
+        Ok(exe) => match (env.CurrentDirectory()) {
+            Err(_) => 20,
+            Ok(dir) => match (Parent(exe, dir)) { Err(_) => 21, Ok(code) => code }
+        }
+    };
+}

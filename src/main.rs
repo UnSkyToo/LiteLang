@@ -1,20 +1,30 @@
+mod build;
 mod changes;
 mod cli;
+mod dispatch;
 mod fix;
 mod impact;
 mod native;
 mod rename;
+mod toolchain;
 
 use lite::{ProjectError, report};
 use serde_json::json;
 use std::{env, path::Path, process::ExitCode};
 
 const USAGE: &str = "lite check FILE.lite [--no-gc] [--json]
-lite api   FILE.lite|std.io|std.ascii|std.identity|std.env|std.fs|std.path [--no-gc] [--json]
-lite build FILE.lite [--no-gc] [--json] [--test-runtime]
+lite api   FILE.lite|std.io|std.ascii|std.identity|std.env|std.fs|std.path|std.binary|std.process [--no-gc] [--json]
+lite build FILE.lite [--no-gc] [--json] [--test-runtime] [--backend seed|selfhost]
+lite build --project lite.toml (--target NAME | --all-targets) [--jobs N] [--plan] [--why] [--timings]
+           [--platform windows-x64] [--profile dev|release] [--optimize fast-build|speed|size]
+           [--debug lines|none] [--emit mir|llvm-ir|obj] [--linker msvc|lld] [--locked] [--reproducible] [--no-cache]
+lite toolchain show|lock [--project lite.toml] [--json]
+lite mir FILE.lite --offset BYTE --why --json [--max-bytes N] [--cursor TOKEN]
+lite verify --mir | --diff --case NAME | --random --seed N | --replay DIR | --reduce DIR
+lite verify --repro|--bootstrap [--stage lexer] --project lite.toml --locked
 lite fix   FILE.lite [--no-gc] [--json] [--apply]
 
-也可用 --project lite.toml (--target NAME | --all-targets) 替代文件入口。build 只选单个目标。
+也可用 --project lite.toml (--target NAME | --all-targets) 替代文件入口。selfhost 只构建单个目标。
 查询命令 definition references symbols deps implementations resolve context impact rename
 定位使用 --symbol QUALIFIED 或 --file PATH --offset BYTE
 type            --offset BYTE 或 --span START..END，可用 --why 查看依据
@@ -74,6 +84,9 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(USAGE.into());
     };
+    if dispatch::handles(command, rest) {
+        return dispatch::run(command, rest, json);
+    }
     match command.as_str() {
         "--help" | "-h" if rest.is_empty() => {
             println!("{USAGE}");
@@ -148,15 +161,8 @@ fn run(args: &[String], json: bool) -> Result<ExitCode, String> {
         )?;
         let lists = ir.contains("@lite_list_");
         let path = Path::new(file);
-        let exe = native::build(path, &ir, gc, instrumented, io, lists)?;
-        let metadata = path
-            .parent()
-            .unwrap()
-            .join(".lite")
-            .join(path.file_stem().unwrap())
-            .join("instances.json");
-        std::fs::write(&metadata, program.manifest(&checked.sources).to_string())
-            .map_err(|e| format!("无法保存实例清单 {}，{e}", metadata.display()))?;
+        let instances = program.manifest(&checked.sources).to_string();
+        let exe = native::build_with_instances(path, &ir, gc, instrumented, io, lists, &instances)?;
         Some(exe)
     } else {
         None

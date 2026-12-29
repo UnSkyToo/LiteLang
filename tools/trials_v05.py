@@ -25,7 +25,7 @@ def prompt(suite, trial):
 
 def compiler(path):
     version = subprocess.check_output([path, "--version"], timeout=20).decode().strip()
-    require(version == "lite 0.5.0", version)
+    require(version == "lite 0.6.0", version)
     return dict(version=version, path=str(path), sha256=digest(path.read_bytes()))
 
 

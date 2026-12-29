@@ -1,0 +1,15 @@
+mutable type Bucket {
+    Dictionary<string, Set<string>?> Groups;
+    mut Shared<Bucket>? Next;
+}
+
+int Main() {
+    var groups = DictionaryBuilder<string, Set<string>?>();
+    groups.Upsert("A" + "B", Some(Set { "L" + "1", "R" + "2" }));
+    groups.Upsert("C" + "D", None);
+    var bucket = shared Bucket(Dictionary<string, Set<string>?>.From(move groups), null);
+    bucket.Next = bucket;
+    let copies = [bucket.Groups];
+    let table = copies[0];
+    return 40 + table.Count;
+}

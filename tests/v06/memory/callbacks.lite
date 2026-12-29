@@ -1,0 +1,19 @@
+type Item {
+    string Key;
+    List<int> Values;
+}
+enum Cell { Full(Item), Count(int), Missing }
+
+int Main() {
+    var b = ListBuilder<Cell>();
+    b.Add(Cell.Full(Item("A" + "B", [20, 22])));
+    b.Add(Cell.Count(123));
+    b.Add(Cell.Missing);
+    let snapshot = b.ToList();
+    b.Clear();
+    return match (snapshot[0]) {
+        Cell.Full(item) => item.Values[0] + item.Values[1],
+        Cell.Count(n) => n,
+        Cell.Missing => 1
+    };
+}

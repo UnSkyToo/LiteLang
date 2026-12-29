@@ -1,0 +1,208 @@
+import std.path;
+import std.fs;
+import std.process;
+import semantics.check;
+
+string ToolsJson(Tools tools, Build build, bool gc) {
+    var json = StringBuilder();
+    json.Append($"{{\"identity\":\"{tools.Identity}\",\"files\":{{");
+    var first = true;
+    foreach (let item in tools.Files) {
+        if (!first) { json.Append(","); }
+        first = false;
+        let file = Quote(path.ToString(item.Value.File));
+        json.Append($"{Quote(item.Key)}:{{\"file\":{file},\"sha256\":\"{item.Value.Digest}\"}}");
+    }
+    json.Append("},\"planned\":[");
+    let emit = build.Args.Emit();
+    if (emit != "mir") {
+        json.Append($"{{\"stage\":\"opt\",\"argv\":{JsonArgs(OptArgs(build))}}}");
+        if (emit != "llvm-ir") {
+            json.Append($",{{\"stage\":\"llc\",\"argv\":{JsonArgs(ObjectArgs(build))}}}");
+        }
+        if (emit == "exe") {
+            json.Append($",{{\"stage\":\"link\",\"argv\":{JsonArgs(LinkArgs(build.Args, tools, gc))}}}");
+        }
+    }
+    json.Append("]}");
+    return string.From(move json);
+}
+
+string Stream(process.Output output) {
+    // Diagnostic streams are bytes in a tool-specific encoding. Preserve
+    // printable ASCII for the first error and bound the escaped remainder.
+    var text = StringBuilder();
+    let digits = "0123456789abcdef";
+    foreach (let b in output.Bytes) {
+        if ((b >= 32 && b <= 126) || b == 10 || b == 13 || b == 9) {
+            match (char.FromInt(b)) {
+                Ok(ch) => { text.AppendChar(ch); }
+                Err(_) => { text.Append("?"); }
+            }
+        } else {
+            text.Append($"\\x{digits.CharAtByte(b / 16)}{digits.CharAtByte(b % 16)}");
+        }
+    }
+    return string.From(move text);
+}
+
+void Launch(mut Report report, path.Path dir, Tools tools, string name, Tool tool, List<string> args) throws Fault {
+    report.Stage = name;
+    if (Digest(tool.File)? != tool.Digest) { throw Fault.Invalid($"{name} changed before launch"); }
+    let spec = process.RunSpec(tool.File, args, dir, process.Environment.Explicit,
+        tools.Environment, List<byte>(), 8192, 8192, 120000);
+    let command = $"\"stage\":\"{name}\",\"executable\":{Quote(path.ToString(tool.File))},\"argv\":{JsonArgs(args)}";
+    match (process.Run(spec)) {
+        Err(error) => {
+            match (error) {
+                process.ProcessError.Failed(f) => {
+                    if (f.Stage == 5) { report.Keep = true; }
+                    report.Phase($"{{{command},\"failure_stage\":{f.Stage},\"system\":{f.Code}}}");
+                    throw Fault.Invalid($"{name} process stage={f.Stage} system={f.Code}");
+                }
+            }
+        }
+        Ok(result) => {
+            let outLog = $"\"stdout_bytes\":{result.Stdout.Total},\"stdout_truncated\":{result.Stdout.Truncated}";
+            let errLog = $"\"stderr_bytes\":{result.Stderr.Total},\"stderr_truncated\":{result.Stderr.Truncated}";
+            match (result.Termination) {
+                process.Termination.TimedOut => {
+                    report.Status = "timeout";
+                    report.Phase($"{{{command},\"timeout\":true,{outLog},{errLog}}}");
+                    throw Fault.Invalid($"{name} timed out");
+                }
+                process.Termination.Exited(code) => {
+                    report.Phase($"{{{command},\"exit\":{code},{outLog},{errLog}}}");
+                    if (code != 0) {
+                        throw Fault.Invalid($"{name} exit {code}: {Stream(result.Stderr)} {Stream(result.Stdout)}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Some MSVC installs launch a persistent vctip.exe beside link.exe. A job
+// that still has children is not a completed build. Run the same verified
+// linker with only the declared sidecars, then explicitly retire the copy.
+void IsolatedLink(mut Report report, path.Path dir, Tools tools, path.Path bin, List<string> args) throws Fault {
+    foreach (let item in tools.Files) {
+        if (item.Key == "link" || Starts(item.Key, "dep.link.")) {
+            let file = item.Value.File;
+            let copy = Join(bin, path.FileName(file))?;
+            let bytes = fs.ReadBytes(file, 67108864)?(Fault.Read);
+            fs.WriteBytes(copy, bytes[0..bytes.Count], fs.WriteMode.CreateNew)?(Fault.Write);
+            if (Digest(copy)? != item.Value.Digest) {
+                throw Fault.Invalid($"linker input changed: {item.Key}");
+            }
+        }
+    }
+    let tool = tools.Files["link"];
+    let copy = Join(bin, path.FileName(tool.File))?;
+    Launch(mut report, dir, tools, "link", Tool(copy, tool.Digest), args)?;
+}
+
+void Invoke(mut Report report, path.Path dir, Tools tools, string name, List<string> args) throws Fault {
+    let tool = tools.Files[name];
+    if (name != "link" || !tools.Files.ContainsKey("dep.link.msvcp140.dll") ||
+        !Exists(Join(Parent(tool.File)?, "vctip.exe")?)?) {
+        Launch(mut report, dir, tools, name, tool, args)?;
+        return;
+    }
+    report.Stage = "link";
+    let bin = fs.CreateTempDirIn(dir, "msvc-")?(Fault.Temp);
+    var failed: Fault? = None;
+    match (IsolatedLink(mut report, dir, tools, bin.Path(), args)) {
+        Ok => {}
+        Err(e) => { failed = Some(e); }
+    }
+    if (report.Keep) {
+        fs.KeepTempDir(move bin)?(Fault.Temp);
+    } else {
+        fs.CloseTempDir(move bin)?(Fault.Temp);
+    }
+    if (let problem = failed) { throw problem; }
+}
+
+List<string> LinkArgs(Request r, Tools tools, bool gc) {
+    var args = ListBuilder<string>();
+    let common = ["/NOLOGO", "/WX", "/MACHINE:X64", "/SUBSYSTEM:CONSOLE", "/STACK:67108864",
+        "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/OUT:program.exe", "/MAP:program.map"];
+    foreach (let arg in common) { args.Add(arg); }
+    if (r.Has("--reproducible")) { args.Add("/Brepro"); }
+    if (r.Value("--debug", "") == "lines") {
+        args.Add("/DEBUG:FULL");
+        args.Add("/PDB:program.pdb");
+        args.Add("/PDBALTPATH:program.pdb");
+    }
+    args.Add("program.obj");
+    let suffix = Suffix(r);
+    args.Add(path.ToString(tools.Files[$"rt{suffix}"].File));
+    if (gc) { args.Add(path.ToString(tools.Files[$"gc{suffix}"].File)); }
+    args.Add("libcmt.lib");
+    args.Add("kernel32.lib");
+    return List<string>.From(move args);
+}
+
+void Fresh(path.Path directory, string name) throws Fault {
+    if (Exists(Join(directory, name)?)?) { throw Fault.Invalid($"unexpected existing {name}"); }
+}
+
+void WriteNew(path.Path dir, string name, string text) throws Fault {
+    let file = Join(dir, name)?;
+    if (text == "") { throw Fault.Invalid($"empty {name}"); }
+    fs.WriteUtf8(file, text, fs.WriteMode.CreateNew)?(Fault.Write);
+    if (Digest(file)? != Hash(text)?) { throw Fault.Invalid($"write verification failed for {name}"); }
+}
+
+List<string> OptArgs(Build build) {
+    let mode = build.Config.Optimize;
+    var passes = "verify,verify";
+    if (build.Args.Emit() != "llvm-ir") {
+        if (mode == "speed") { passes = "verify,default<O2>,verify"; }
+        if (mode == "size") { passes = "verify,default<Oz>,verify"; }
+    }
+    return ["-S", $"-passes={passes}", "program.ll", "-o", "verified.ll"];
+}
+
+List<string> ObjectArgs(Build build) {
+    var level = "-O=2";
+    if (build.Config.Optimize == "fast-build") { level = "-O=0"; }
+    return ["-filetype=obj", "-mtriple=x86_64-pc-windows-msvc",
+        "-mcpu=x86-64", level, "verified.ll", "-o", "program.obj"];
+}
+
+void Compile(mut Report report, Build build, path.Path dir, Tools tools, check.NativeResult result) throws Fault {
+    let r = build.Args;
+    report.Stage = "emit";
+    if (r.Emit() == "mir") {
+        WriteNew(dir, "program.mir.json", result.Mir)?;
+        return;
+    }
+    WriteNew(dir, "program.ll", result.Ir)?;
+    Fresh(dir, "verified.ll")?;
+    Invoke(mut report, dir, tools, "opt", OptArgs(build))?;
+    let verified = Join(dir, "verified.ll")?;
+    if (Digest(Join(dir, "program.ll")?)? != Hash(result.Ir)? ||
+        !ContainsBytes(fs.ReadPrefix(verified, 4096)?(Fault.Read), "target triple = \"x86_64-pc-windows-msvc\"")) {
+        throw Fault.Invalid("LLVM verification output missing or wrong target");
+    }
+    if (r.Emit() == "llvm-ir") { return; }
+    let lines = r.Value("--debug", "") == "lines";
+    Fresh(dir, "program.obj")?;
+    Invoke(mut report, dir, tools, "llc", ObjectArgs(build))?;
+    let object = Join(dir, "program.obj")?;
+    ValidateObject(object, result.Gc, lines)?;
+    if (r.Emit() == "obj") { return; }
+    let before = Digest(object)?;
+    Fresh(dir, "program.exe")?;
+    Fresh(dir, "program.map")?;
+    Fresh(dir, "program.pdb")?;
+    Invoke(mut report, dir, tools, "link", LinkArgs(r, tools, result.Gc))?;
+    ValidateLink(dir, result.Gc, lines)?;
+    if (before != Digest(object)? || Digest(Join(dir, "program.ll")?)? != Hash(result.Ir)?) {
+        throw Fault.Invalid("link inputs changed");
+    }
+    report.Stage = "instances";
+    WriteNew(dir, "instances.json", result.Instances)?;
+}

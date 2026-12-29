@@ -1,0 +1,7 @@
+{
+  "diagnosis": "首个可见差异在 stdout 的字节偏移 0，预期以 sum 0 开头，实测以 visit 0 开头。源码要求 x < n，生成的 %v23 却用有符号小于等于 sle。无参数时 n = 0，首次遇到 x = 0 时，严格比较应为假，sle 却为真，导致 && 右侧的 Visit(0) 被执行。",
+  "before": "  %v23 = icmp sle i32 %v21, %v22",
+  "after": "  %v23 = icmp slt i32 %v21, %v22",
+  "proof": "给定记录显示 stdout 多出两行 visit 0，末行仍为 sum 0，退出码为 42，stderr 为空。局部指令显示 %v23 的结果经 %v20 存取后由 %v24 控制分支。按源码推断，列表中两个 0 都会触发打印，Visit(0) 随后返回假，故不会调用 Step 或添加值。改用有符号严格小于 slt 后，所有元素均不小于 0，预计只输出 sum 0 并退出 42。缩例只有一次相等比较，注入 sle 后预计只多一行 visit 0。未运行修复或缩例，局部证据不能确定更上游的改写来源。",
+  "reduced": "int Main(List<string> args) {\n    let x = 0;\n    let n = args.Count;\n    if (x < n) { print($\"visit {x}\"); }\n    print(\"sum 0\");\n    return 42;\n}\n"
+}

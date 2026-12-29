@@ -141,17 +141,11 @@ impl<'a> View<'a> {
             .collect();
         let mut operands = HashMap::new();
         let errors = &a.target_diagnostics[target];
-        let dependency_failure = !errors.is_empty() && errors.iter().all(|d| d.code == "E0501");
         for (_, body) in a.types.bodies(target) {
             for (id, v) in body.operands() {
-                let mut status = a
+                let status = a
                     .operand_status(target, id)
                     .expect("operand belongs to this target");
-                // The final link policy may reject an otherwise well-typed
-                // program. That proof cannot invalidate the operands it used.
-                if dependency_failure {
-                    status = v.status;
-                }
                 operands.insert(v.site, (status, body.conversion(id)));
             }
         }

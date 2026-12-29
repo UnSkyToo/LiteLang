@@ -1,0 +1,9 @@
+import std.fs;
+
+void Both(fs.FileWriter a, mut fs.FileWriter b) {}
+
+void Conflict(mut fs.FileWriter writer) {
+    Both(writer, mut writer);
+}
+
+int Main() { return 0; }

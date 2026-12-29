@@ -1,0 +1,35 @@
+{
+  "copy": {
+    "code": "E0203", "reason": "invalid_move",
+    "primary": [146, 147], "related": [[79, 80]],
+    "expressions": [[146, 147, "error", "ListBuilder<int>"], [160, 162, "known", "int"]]
+  },
+  "moved": {
+    "code": "E0205", "reason": "use_after_move",
+    "primary": [171, 172], "related": [[154, 155]],
+    "expressions": [[171, 172, "error", "ListBuilder<int>"], [171, 178, "blocked", "int"],
+                    [171, 183, "blocked", "int"], [181, 183, "known", "int"]]
+  },
+  "nested": {
+    "code": "E0501", "reason": "gc_dependency",
+    "primary": [135, 150], "related": [[99, 103], [123, 168]],
+    "expressions": [[135, 150, "known", "Shared<Leaf>"], [152, 167, "known", "Shared<Leaf>"],
+                    [123, 168, "known", "Shared<Pair>"]]
+  },
+  "conditional": {
+    "code": "E0501", "reason": "gc_dependency",
+    "primary": [141, 158], "related": [[46, 50], [117, 160], [129, 159]],
+    "expressions": [[141, 158, "known", "Shared<Node>"], [129, 159, "known", "Shared<Node>"],
+                    [117, 160, "known", "Shared<Node>"]]
+  },
+  "yield": {
+    "code": "E0704", "reason": "invalid_yield",
+    "primary": [72, 73], "related": [[34, 73]],
+    "expressions": [[34, 73, "blocked", "int"], [62, 64, "known", "int"]]
+  },
+  "boundary": {
+    "code": "E0205", "reason": "use_after_move",
+    "primary": [390, 391], "related": [[334, 335]],
+    "expressions": [[390, 391, "error", "ListBuilder<int>"], [390, 397, "blocked", "int"]]
+  }
+}

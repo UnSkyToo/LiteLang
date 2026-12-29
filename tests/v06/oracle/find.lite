@@ -1,0 +1,16 @@
+List<int> Data() { print("data"); return [0, 1, 4, -1, 7]; }
+bool Accept(int x) { print($"test {x}"); return true; }
+
+int Find(int limit) {
+    let selected = {
+        foreach (let x in Data()) {
+            if (x == 0) { continue; }
+            if (x < 0) { break; }
+            if (x >= limit && Accept(x)) { yield x; }
+        }
+        yield 9;
+    };
+    return selected;
+}
+
+int Main() { return Find(3) * 10 + Find(5); }

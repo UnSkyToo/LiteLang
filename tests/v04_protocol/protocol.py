@@ -1,6 +1,7 @@
 """Independent structural, coordinate and cross-record checks for names v1."""
 from collections import Counter
 import json
+from pathlib import Path
 import re
 import tomllib
 
@@ -223,8 +224,44 @@ def validate(case, rows, std):
     if case.name.startswith(("selfhost-", "v04-selfhost-")):
         check_selfhost(case, rows, owners, declarations)
     for expected in case.required + case.forbidden:
-        found = any(all(k in row and row[k] == v for k, v in expected.items()) for row in rows)
+        candidates = rows
+        if case.name == "v04-selfhost-all" and expected.get("event") == "Summary":
+            candidates = [v04_summary(rows, std)]
+        found = any(all(k in row and row[k] == v for k, v in expected.items()) for row in candidates)
         check(found == (expected in case.required), f"{'unexpected' if found else 'missing'} {expected}")
+
+
+def v04_summary(rows, std):
+    """Keep the original summary assertion on the original bytes after validating the full stream."""
+    frozen = Path(__file__).resolve().parents[1] / "fixtures/v04/std"
+    counts = rows[-1].copy()
+    limits = {}
+    extra = set()
+    for module in ("std.env", "std.fs"):
+        original = (frozen / (module[4:] + ".lite")).read_bytes()
+        check(std[module].startswith(original), f"changed historical prefix of {module}")
+        limits[module] = len(original)
+        if len(std[module]) > len(original):
+            members = (("result.", "read", ("Present", "Value")) if module == "std.env"
+                       else ("writer.", "call", ("WriteUtf8", "WriteBytes")))
+            receiver, role, names = members
+            for name in names:
+                start = std[module].index((receiver + name).encode(), len(original)) + len(receiver)
+                extra.add((module, start, start + len(name), role))
+    fields = {"Scope": "scopes", "Declaration": "declarations", "Use": "uses"}
+    for row in rows:
+        limit = limits.get(row.get("file"))
+        if limit is None or row["start"] < limit:
+            continue
+        check(row["event"] in fields, f"unexpected standard library extension: {row}")
+        counts[fields[row["event"]]] -= 1
+        if row.get("state") == "deferred":
+            at = (row["file"], row["start"], row["end"], row["role"])
+            check(at in extra and row["targets"] == ["resolver"], f"unexpected additional deferral: {row}")
+            extra.remove(at)
+            counts["deferred"] -= 1
+    check(not extra, f"missing additional deferrals: {sorted(extra)}")
+    return counts
 
 
 def check_selfhost(case, rows, owners, declarations):
@@ -267,13 +304,18 @@ def check_selfhost(case, rows, owners, declarations):
             calls.add((row["module"], decl["module"], decl["name"]))
     if "lexer" in targets:
         check(("cmd.lexer", "syntax.scanner", "Next") in calls, "missing lexer Next call")
-    if set(targets) & {"parser", "resolver", "checker"}:
+    if set(targets) & {"parser", "resolver", "checker", "native"}:
         check(("syntax.parse", "syntax.scanner", "Next") in calls, "missing parser Next call")
     if "resolver" in targets:
         check(("cmd.resolver", "semantics.source", "Load") in calls, "missing resolver Load call")
-    if set(targets) & {"resolver", "checker"}:
+    if set(targets) & {"resolver", "checker", "native"}:
         check(("semantics.source", "syntax.parse", "Parse") in calls, "missing source Parse call")
     if "checker" in targets:
         check(("cmd.checker", "semantics.source", "Load") in calls, "missing checker Load call")
         check(("cmd.checker", "semantics.check", "Run") in calls, "missing checker Run call")
         check("checker" in reached.get("semantics.resolve", []), "checker did not include name resolution")
+    if "native" in targets:
+        check(("cmd.native", "driver", "Run") in calls, "missing native driver call")
+        check(("driver", "semantics.source", "Load") in calls, "missing native source load")
+        check(("driver", "semantics.check", "Generate") in calls, "missing in-process generation")
+        check("native" in reached.get("semantics.resolve", []), "native did not include name resolution")

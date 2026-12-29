@@ -1,0 +1,12 @@
+int Sum(List<int> items) { return items[0] + items[1]; }
+
+int Main() {
+    var b = ListBuilder<int>();
+    b.Add(20);
+    b.Add(22);
+    let xs = b.ToList();
+    b.Clear();
+    b.Add(99);
+    print($"{b[0]}");
+    return Sum(xs);
+}

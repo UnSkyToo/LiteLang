@@ -1,0 +1,252 @@
+// Handwritten MIR. The invalid graphs go only to MFlow, never to codegen.
+import semantics.source;
+
+MBlockId FB(int n) { return MBlockId(7, n); }
+MPlace FP(int n, Ty t) { return MPlace(MLocalId(7, n), [], t); }
+Site FS(int n) { return Site(0, n, n + 1); }
+MBlock FBlock(int n, int first, int end, MTerm term) {
+    return MBlock(FB(n), first, end, term, FS(100 + n));
+}
+MLocal FTemp(Ty t) { return MLocal(t, MStorage.Temp, -1, "own", FS(1)); }
+MLocal FIn(Ty t, int n, string mode) { return MLocal(t, MStorage.Input(n), -1, mode, FS(2)); }
+MInst FEnd(MPlace p) { return MInst(MOp.End, MNone(), [MRead(p)], FS(8), "end"); }
+MInst FCall(List<MArg> args) {
+    return MInst(MOp.Invoke(MCallee.Builtin("Use")), MNone(), args, FS(5), "use");
+}
+MInst FOp(MOp op, List<MArg> args, string role) { return MInst(op, MNone(), args, FS(3), role); }
+
+MirBody FGraph(List<MLocal> locals, List<MInst> code, List<MBlock> blocks) {
+    let sig = InstSignature(Unknown(), [], Unknown(), Unknown(), InstMap([], []));
+    return MirBody(7, BodyId(1, 0), 0, sig, MStage.Built, FB(0), locals, blocks, code);
+}
+
+MirBody FLinear(List<MLocal> locals, List<MInst> code) {
+    return FGraph(locals, code, [FBlock(0, 0, code.Count, MTerm.Return(MNone()))]);
+}
+
+string FTrace(MirBody body) {
+    var text = StringBuilder();
+    foreach (let block in body.Blocks) {
+        text.Append($"b{block.Id.Row}");
+        var i = block.First;
+        while (i < block.End) {
+            let inst = body.Code[i];
+            var op = inst.Role;
+            if (inst.Op == MOp.End) { return "unexpanded end"; }
+            if (inst.Op == MOp.Retain) { op = "+"; }
+            if (inst.Op == MOp.Release) { op = "-"; }
+            if (inst.Op == MOp.ReleaseIfLive) { op = "?"; }
+            if (inst.Op == MOp.Root) { op = "R"; }
+            if (inst.Op == MOp.Unroot) { op = "U"; }
+            text.Append($" {op}");
+            if (inst.Args.Count > 0) { text.Append($"{inst.Args[0].Place.Root.Row}"); }
+            if (MPresent(inst.Out)) { text.Append($">{inst.Out.Root.Row}"); }
+            i += 1;
+        }
+        text.Append("|");
+    }
+    return string.From(move text);
+}
+
+bool FCheck(World w, AbiPlan abi, string name, MirBody graph, bool gc, string want, int error) {
+    let result = MFlow(w, graph, abi, gc);
+    if (error < 0 && result.Body.Stage == MStage.Cleaned && result.Failure == "") {
+        let got = FTrace(result.Body);
+        if (got == want) { print($"ok {name} {got}"); return true; }
+        print($"FAIL {name} expected {want} got {got}");
+        return false;
+    }
+    let message = result.Failure;
+    let start = message.ByteLength - want.ByteLength;
+    if (error >= 0 && result.Body.Stage == MStage.Built && result.At == FS(error) &&
+        start >= 0 && message.ViewBytes(start, message.ByteLength).Equals(want)) {
+        print($"reject {name} {message}");
+        return true;
+    }
+    print($"FAIL {name} expected {want} at {error} got {message}");
+    return false;
+}
+
+TypeLayout FLayout(Ty t, bool drop, bool trace) {
+    return TypeLayout(t, 8, 8, 8, -1, [], [], drop, trace, "ptr", "handle", false);
+}
+
+pub int FlowFixtures() {
+    return match (source.Load(["input.lite"])) {
+        Ok(project) => RunFixtures(project),
+        Err(_) => 2
+    };
+}
+
+int RunFixtures(source.Project project) {
+    var w = Start(project, false);
+    let text = w.Types.Basic("string");
+    let flag = w.Types.Basic("bool");
+    let builder = w.Types.Basic("StringBuilder");
+    let handle = w.Types.Make("Shared", -1, [flag]);
+    let owner = w.Types.Make("Owner", 0, []);
+    let view = w.Types.Basic("StringView");
+    let callback = w.Types.Basic("fn");
+    let optional = w.Types.Make("Option", -1, [text]);
+    let box = w.Types.Make("Box", 1, []);
+    w.Decls.Add(EmptyDecl() with { Unique = true });
+    w.Decls.Add(EmptyDecl());
+    var layouts = DictionaryBuilder<Ty, TypeLayout>();
+    layouts.Add(text, FLayout(text, true, false));
+    layouts.Add(builder, FLayout(builder, true, false));
+    layouts.Add(flag, FLayout(flag, false, false));
+    layouts.Add(handle, FLayout(handle, false, true));
+    layouts.Add(view, FLayout(view, false, false));
+    layouts.Add(callback, FLayout(callback, false, false));
+    layouts.Add(optional, FLayout(optional, true, false) with {
+        Kind = "enum", Size = 16, Stride = 16, Payload = 8, Variants = [Unknown(), text]
+    });
+    layouts.Add(box, FLayout(box, true, false) with {
+        Fields = [AbiField(-1, optional, 0)], Kind = "record", Size = 16, Stride = 16
+    });
+    layouts.Add(owner, FLayout(owner, true, false) with {
+        Fields = [AbiField(-1, text, 0), AbiField(-1, text, 8)], Kind = "record", Size = 16, Stride = 16
+    });
+    let abi = AbiPlan("", Dictionary<Ty, TypeLayout>.From(move layouts), [], Dictionary<Ty, FnAbi>());
+    let ret = MTerm.Return(MNone());
+    let x = FP(0, text);
+    let y = FP(1, text);
+    let z = FP(2, text);
+    let input = FIn(text, 0, "move");
+    let condition = FIn(flag, 1, "read");
+    let branch = MTerm.Branch(MBranch(FP(1, flag), FB(1), FB(2)));
+    let take = FCall([MMove(x)]);
+    let read = FCall([MRead(x)]);
+    let finish = FEnd(x);
+
+    let diamond = FGraph([input, condition], [take, finish],
+        [FBlock(0, 0, 0, branch), FBlock(1, 0, 1, MTerm.Goto(FB(2))), FBlock(2, 1, 2, ret)]);
+    if (!FCheck(w, abi, "conditional", diamond, false, "b0|b1 use0|b2 ?0|", -1)) { return 1; }
+    let loop = diamond with {
+        Blocks = [FBlock(1, 0, 1, MTerm.Goto(FB(0))), FBlock(0, 0, 0, branch), FBlock(2, 1, 2, ret)]
+    };
+    if (!FCheck(w, abi, "loop-move", loop, false,
+        "possibly uninitialized or moved local 0 on incoming edge [101,102)", 5)) { return 1; }
+    let reinit = MInst(MOp.Text("new"), z, [], FS(6), "new");
+    let replace = MInst(MOp.Replace, x, [MMove(z)], FS(7), "set");
+    let restored = FGraph([FTemp(text), condition, FTemp(text)],
+        [reinit with { Out = x }, take, reinit, replace, finish],
+        [FBlock(0, 0, 1, MTerm.Goto(FB(3))), FBlock(3, 1, 1, branch),
+         FBlock(1, 1, 4, MTerm.Goto(FB(3))), FBlock(2, 4, 5, ret)]);
+    if (!FCheck(w, abi, "reinitialize", restored, false,
+        "b0 new>0|b3|b1 use0 new>2 set2>0|b2 -0|", -1)) { return 1; }
+    let copy = MInst(MOp.Replace, x, [MCopy(x)], FS(7), "set");
+    let self = FLinear([FTemp(text)], [reinit with { Out = x }, copy, finish]);
+    if (!FCheck(w, abi, "self", self, false,
+        "b0 new>0 +0 replacement_value0>1 -0 set1>0 -0|", -1)) { return 1; }
+    let omitted = FLinear([input], []);
+    if (!FCheck(w, abi, "leak", omitted, false, "missing cleanup for local 0", 100)) { return 1; }
+    if (!FCheck(w, abi, "use-after", FLinear([input], [take, read]), false,
+        "uninitialized or moved local 0", 5)) { return 1; }
+    if (!FCheck(w, abi, "readonly", FLinear([FIn(text, 0, "read")], [take]), false,
+        "move from borrowed local 0", 5)) { return 1; }
+
+    let id = MLoanId(7, 0);
+    let reserve = FOp(MOp.Reserve(id), [MMut(x)], "reserve");
+    let activate = FOp(MOp.Activate(id), [], "activate");
+    let cancel = FOp(MOp.Cancel(id), [], "cancel");
+    let end = FOp(MOp.EndLoan(id), [], "endLoan");
+    let write = FCall([MMut(x)]);
+    let step = MTerm.TryCall(MTry(MCall(MCallee.Direct(1), [], y), z, FB(1), FB(2)));
+    let arm = FGraph([input, FTemp(text), FTemp(text)],
+        [reserve, read, activate, write, end, finish, cancel, finish],
+        [FBlock(0, 0, 2, step), FBlock(1, 2, 6, MTerm.Return(y)), FBlock(2, 6, 8, MTerm.Throw(z))]);
+    if (!FCheck(w, abi, "two-phase", arm, false,
+        "b0 reserve0 use0|b1 activate use0 endLoan -0|b2 cancel -0|", -1)) { return 1; }
+    let wrong = arm with {
+        Blocks = [arm.Blocks[0], arm.Blocks[1], FBlock(2, 6, 8, MTerm.Throw(y))]
+    };
+    if (!FCheck(w, abi, "wrong-arm", wrong, false, "uninitialized or moved local 1", 102)) { return 1; }
+    if (!FCheck(w, abi, "canceled", FLinear([input], [reserve, cancel, activate]), false,
+        "unknown loan 0 at activate", 3)) { return 1; }
+    let iter = FOp(MOp.Reserve(id), [MRead(x)], "borrow_read");
+    if (!FCheck(w, abi, "iteration-write", FLinear([input], [iter, write, end, finish]), false,
+        "access to local 0 conflicts with loan 0", 5)) { return 1; }
+    if (!FCheck(w, abi, "alias", FLinear([input], [FCall([MMut(x), MRead(x)])]), false,
+        "overlapping arguments 0 and 1 at local 0", 5)) { return 1; }
+    let dangling = diamond with { Code = [reserve, finish] };
+    if (!FCheck(w, abi, "loan-join", dangling, false, "incompatible loans at join 2", 101)) { return 1; }
+
+    let pending = FP(3, text);
+    let prepare = MInst(MOp.Assign, pending, [MMove(x)], FS(4), "pending");
+    let enter = MTerm.TryCall(MTry(MCall(MCallee.Direct(2), [MMove(pending), MRead(y)], FP(4, text)),
+                                    FP(5, text), FB(3), FB(4)));
+    let early = FGraph([input, FTemp(text), FTemp(text), FTemp(text), FTemp(text), FTemp(text)],
+        [prepare, FEnd(pending), finish, FEnd(y), FEnd(pending), finish, FEnd(y), FEnd(pending), finish],
+        [FBlock(0, 0, 1, step), FBlock(1, 1, 1, enter), FBlock(2, 1, 3, MTerm.Throw(z)),
+         FBlock(3, 3, 6, MTerm.Return(FP(4, text))), FBlock(4, 6, 9, MTerm.Throw(FP(5, text)))]);
+    if (!FCheck(w, abi, "handoff", early, false, "b0 pending0>3|b1|b2 -3|b3 -1|b4 -1|", -1)) { return 1; }
+
+    let rootA = FP(0, handle);
+    let second = FP(1, handle);
+    let roots = FLinear([FTemp(handle), FTemp(handle)],
+        [MInst(MOp.Integer(0), rootA, [], FS(4), "null"),
+         MInst(MOp.Assign, second, [MCopy(rootA)], FS(5), "copy"), FEnd(second), FEnd(rootA)]);
+    if (!FCheck(w, abi, "traced", roots, true, "b0 R0 R1 null>0 copy0>1 -1 -0 U1 U0|", -1)) { return 1; }
+    if (!FCheck(w, abi, "no-gc", roots, false, "b0 null>0 copy0>1|", -1)) { return 1; }
+    let token = FP(0, builder);
+    let clone = FLinear([FIn(builder, 0, "move")], [FCall([MCopy(token)]), FEnd(token)]);
+    if (!FCheck(w, abi, "unique-copy", clone, false, "copy of unique local 0", 5)) { return 1; }
+    let src = FP(0, owner);
+    let field = MProject(src, MProjection.Field(0), text);
+    let build = MInst(MOp.Record, src, [], FS(3), "record");
+    let unpack = MInst(MOp.Assign, y, [MMove(field)], FS(6), "destructure");
+    let unpacked = FLinear([FTemp(owner), FTemp(text)], [build, unpack, FEnd(src), FEnd(y)]);
+    if (!FCheck(w, abi, "unpack", unpacked, false,
+        "b0 record>0 destructure0>1 -0 -1|", -1)) { return 1; }
+    let twice = FLinear([FTemp(owner), FTemp(text), FTemp(text)], [build, unpack, unpack with { Out = z }]);
+    if (!FCheck(w, abi, "unpack-twice", twice, false, "partial or repeated move from local 0", 6)) { return 1; }
+    let capture = MLocal(text, MStorage.Capture(0), -1, "mut", FS(2));
+    if (!FCheck(w, abi, "capture-write", FLinear([capture], [copy]), false,
+        "b0 +0 replacement_value0>1 -0 set1>0|", -1)) { return 1; }
+    if (!FCheck(w, abi, "capture-move", FLinear([capture], [take]), false,
+        "move from borrowed local 0", 5)) { return 1; }
+    let closure = FP(1, callback);
+    let address = MInst(MOp.Address(4), closure, [MMut(x)], FS(4), "closure");
+    let captured = FLinear([input, FTemp(callback)], [address, read, FEnd(closure), finish]);
+    if (!FCheck(w, abi, "capture-lifetime", captured, false,
+        "local 0 still borrowed by local 1", 5)) { return 1; }
+    let slice = FP(1, view);
+    let derive = MInst(MOp.Convert, slice, [MRead(x)], FS(4), "view");
+    let cross = FGraph([input, FTemp(view)], [derive, finish, FEnd(slice)],
+        [FBlock(0, 0, 1, MTerm.Goto(FB(1))), FBlock(1, 1, 3, ret)]);
+    if (!FCheck(w, abi, "view-lifetime", cross, false,
+        "local 0 still borrowed by local 1", 8)) { return 1; }
+    let saved = FLinear([FTemp(text), FTemp(view)],
+        [reinit with { Out = x }, derive, finish, FCall([MRead(slice)]), FEnd(slice)]);
+    if (!FCheck(w, abi, "literal-view", saved, false, "b0 new>0 view0>1 -0 use1|", -1)) { return 1; }
+    let element = MLocal(text, MStorage.Binding, -1, "read", FS(4));
+    let entry = MInst(MOp.Invoke(MCallee.Builtin("EntryAt")), y, [MRead(x)], FS(4), "entry");
+    let expired = FLinear([input, element], [iter, entry, end, FCall([MRead(y)]), finish]);
+    if (!FCheck(w, abi, "expired-element", expired, false,
+        "uninitialized or moved local 1", 5)) { return 1; }
+    let noGc = FLinear([FTemp(handle)], [MInst(MOp.Allocate, rootA, [], FS(4), "allocate"), FEnd(rootA)]);
+    if (!FCheck(w, abi, "no-gc-allocation", noGc, false,
+        "shared allocation requires tracing", 4)) { return 1; }
+    let back = FGraph([FTemp(handle)], [], [FBlock(0, 0, 0, MTerm.Goto(FB(0)))]);
+    if (!FCheck(w, abi, "root-backedge", back, true, "backedge would repeat entry roots", 100)) { return 1; }
+    let bad = FLinear([input], [finish, FOp(MOp.Release, [MRead(x)], "extra")]);
+    if (!FCheck(w, abi, "duplicate-release", bad, false, "unexpected release before expansion", 3)) { return 1; }
+    let local = MLocal(flag, MStorage.Value(MValueId(7, 0)), -1, "value", FS(7));
+    let unused = MInst(MOp.Integer(1), FP(0, flag), [], FS(7), "dead");
+    let detached = FGraph([local], [unused], [FBlock(0, 0, 0, ret), FBlock(1, 0, 1, ret)]);
+    if (!FCheck(w, abi, "unreachable", detached, false, "b0|b1|", -1)) { return 1; }
+    if (MCleanup(w, detached, abi, false).Locals[0].Mode == "value") { return 1; }
+    let member = MProject(FP(0, box), MProjection.Field(0), optional);
+    let payload = MProject(member, MProjection.Payload(1), text);
+    let projected = FGraph([FIn(box, 0, "read")], [FCall([MRead(payload)])],
+        [FBlock(0, 0, 0, MTerm.Switch(MSwitch(member, [MArm(0, FB(1)), MArm(1, FB(2))]))),
+         FBlock(1, 0, 1, ret), FBlock(2, 1, 1, ret)]);
+    if (!FCheck(w, abi, "wrong-tag", projected, false, "unproven payload 1 of local 0", 5)) { return 1; }
+    let liveTag = projected with {
+        Blocks = [projected.Blocks[0], FBlock(1, 0, 0, ret), FBlock(2, 0, 1, ret)]
+    };
+    if (!FCheck(w, abi, "live-tag", liveTag, false, "b0|b1|b2 use0|", -1)) { return 1; }
+    print("PASS");
+    return 0;
+}

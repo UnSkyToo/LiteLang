@@ -1,0 +1,16 @@
+[
+  {"base":"add","old":"40, 2","new":"-7, 58","code":51,"out":""},
+  {"base":"boundary","old":"n > 0 && Visit(n)","new":"!(n == 3) && Visit(n)","args":["a","b","c"],"code":0,"out":"ok 0\n"},
+  {"base":"boundary","old":"if (n == 1)","new":"if (n == 4)","args":["1","2","3","4"],"code":13,"out":"visit 4\nbad\n"},
+  {"base":"find","old":"[0, 1, 4, -1, 7]","new":"[0, 2, 3, 6, -1]","code":36,"out":"data\ntest 3\ndata\ntest 6\n"},
+  {"base":"optional","old":"[0, 1, 2, 3]","new":"[2, 0, 3]","code":0,"out":"load\narg\nget\ndefault\n9\nload\nerror\nload\narg\nget\n42\n"},
+  {"base":"ordered","old":"\"a\": 1, \"b\": 2, \"c\": 3","new":"\"c\": 8, \"b\": 5, \"a\": 0","code":45,"out":"c=8\na=4\nb=20\n1\n2\n3\n"},
+  {"base":"snapshot","old":"b.Clear();","new":"b.Clear();\n    b.Add(99);","code":42,"out":""},
+  {"base":"cleanup-1","old":"[1]","new":"[2, 1, 0]","code":0,"out":"step\ntake\ncallee\nstep\nargument\nstep\ntake\n42\n","lists":[0,0,4]},
+  {"base":"stride","old":"b'B', 31, false","new":"b'Z', 15, true","code":57,"out":"65:20\nskip\n90:15\n67:22\nend\n"},
+  {"base":"batch","old":"x >= limit","new":"x < limit || x == 22","code":23,"out":""},
+  {"base":"nested","old":"shared Leaf(22)","new":"shared Leaf(11)","code":31,"out":""},
+  {"base":"cursor","file":"src/cmd/probe/main.lite","old":"中文","new":"🐾🐾","code":42,"out":"found:1:5\nend:2:2\nE0001:2\nfound:0:1\ntext:8:10\nfound:0:1\ntext:2:5\nfound:0:1\nE0004:2:4:4\n"},
+  {"base":"lexer","file":"src/syntax/scanner/scan.lite","old":"(first == b'.' && second == b'.')","new":"(first == b'+' && second == b'+')","stdin":".. ++ ->","code":0,"out":"{\"kind\":\"Symbol\",\"start\":0,\"end\":1}\n{\"kind\":\"Symbol\",\"start\":1,\"end\":2}\n{\"kind\":\"Symbol\",\"start\":3,\"end\":5}\n{\"kind\":\"Symbol\",\"start\":6,\"end\":8}\n{\"kind\":\"Eof\",\"start\":8,\"end\":8}\n"},
+  {"base":"binary","old":"data.Add(b'!');","new":"data.Add(b'@');","code":42,"out":"5 3 65280 65280\nshort\nconflict 0\naborted\n","files":{"证据.bin":"4000ff0000"}}
+]

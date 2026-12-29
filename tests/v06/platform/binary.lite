@@ -1,0 +1,34 @@
+import std.binary;
+
+int Probe() throws binary.BinaryError {
+    var bytes = ListBuilder<byte>();
+    bytes.Add(b'\xAB');
+    foreach (let value in [-2147483647 - 1, -257, -1, 0, 2147483647]) {
+        binary.AppendI32LE(mut bytes, value);
+    }
+    let data = List<byte>.From(move bytes);
+    if (data.Count != 21 || data[4] != 128 || data[5] != 255 || data[6] != 254) { return 1; }
+    if (binary.ReadU16LE(data[..], 0)? != 171 || binary.ReadU16LE(data[1..], 8)? != 65535) {
+        return 2;
+    }
+    var offset = 1;
+    foreach (let expected in [-2147483647 - 1, -257, -1, 0, 2147483647]) {
+        if (binary.ReadI32LE(data[..], offset)? != expected) { return 3; }
+        offset += 4;
+    }
+    foreach (let bad in [-1, 18, 2147483647]) {
+        match (binary.ReadI32LE(data[..], bad)) {
+            Ok(_) => { return 4; }
+            Err(_) => {}
+        }
+    }
+    match (binary.ReadU16LE(data[0..1], 0)) {
+        Ok(_) => { return 5; }
+        Err(_) => {}
+    }
+    return 0;
+}
+
+int Main() {
+    return match (Probe()) { Ok(code) => code, Err(_) => 6 };
+}

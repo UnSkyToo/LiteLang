@@ -1,0 +1,267 @@
+// Compare against the declaration with a simultaneous substitution. No
+// interning, specialization, or layout construction is allowed in this pass.
+bool VSpecial(World w, InstMap map, Ty decl, Ty actual) {
+    if (decl == Unknown()) { return actual == Unknown(); }
+    if (!w.Types.Valid(decl) || !w.Types.Valid(actual)) { return false; }
+    let x = w.Types.Get(decl);
+    let y = w.Types.Get(actual);
+    if (w.Kind(x.Def) == "type_parameter") {
+        var k = 0;
+        foreach (let d in map.Params) {
+            if (d == x.Def) { return map.Args.IsValidIndex(k) && map.Args[k] == actual; }
+            k += 1;
+        }
+        return false;
+    }
+    if (x.Def != y.Def || x.Name != y.Name || x.Args.Count != y.Args.Count ||
+        x.Mode != y.Mode || x.Modes.Count != y.Modes.Count) { return false; }
+    var i = 0;
+    foreach (let child in x.Args) {
+        if (i < x.Modes.Count && x.Modes[i] != y.Modes[i]) { return false; }
+        if (!VSpecial(w, map, child, y.Args[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+int VCaptureCount(World w, int body) {
+    var n = 0;
+    foreach (let c in w.Captures) { if (c.Body == body) { n += 1; } }
+    return n;
+}
+
+bool VCapture(World w, int body, int pos, MLocal local, InstMap map) {
+    var i = 0;
+    foreach (let c in w.Captures) {
+        if (c.Body != body) { continue; }
+        if (i == pos) {
+            return c.Def == local.Def && c.Mode == local.Mode && w.Locals.ContainsKey(c.Def) &&
+                   VSpecial(w, map, w.Locals[c.Def].Type, local.Type);
+        }
+        i += 1;
+    }
+    return false;
+}
+
+int VHidden(FnAbi fn) {
+    var n = 0;
+    if (fn.Out) { n += 1; }
+    if (Known(fn.Throws)) { n += 1; }
+    if (fn.Env) { n += 1; }
+    return n;
+}
+
+string VFunction(World w, AbiPlan abi, FnAbi fn) {
+    if (VLayout(w, abi, fn.Result) != "" || (fn.Throws != Unknown() && VLayout(w, abi, fn.Throws) != "")) {
+        return "ABI result layout";
+    }
+    let value = abi.Get(fn.Result);
+    let throwsValue = Known(fn.Throws);
+    let indirect = value.Kind != "void" && (throwsValue || (value.Kind != "scalar" && value.Kind != "handle"));
+    var ret = value.Ll;
+    if (indirect) { ret = "void"; }
+    if (throwsValue) { ret = "i32"; }
+    if (fn.Ret != ret || fn.Out != indirect || fn.Params.Count < VHidden(fn)) { return "ABI result mode"; }
+    var i = 0;
+    if (indirect) {
+        if (fn.Params[i] != AbiParam("out", -1, fn.Result, "out", "ptr", value.Align)) { return "ABI out slot"; }
+        i += 1;
+    }
+    if (throwsValue) {
+        if (fn.Params[i] != AbiParam("error", -1, fn.Throws, "error", "ptr", abi.Get(fn.Throws).Align)) {
+            return "ABI error slot";
+        }
+        i += 1;
+    }
+    if (fn.Env) {
+        if (fn.External || fn.Params[i] != AbiParam("env", -1, Unknown(), "env", "ptr", 8)) {
+            return "ABI environment";
+        }
+        i += 1;
+    }
+    while (i < fn.Params.Count) {
+        let p = fn.Params[i];
+        if (p.Input != i - VHidden(fn) || VLayout(w, abi, p.Type) != "" ||
+            (p.Role != "arg" && !(p.Role == "receiver" && p.Input == 0))) { return "ABI input"; }
+        let layout = abi.Get(p.Type);
+        var ll = "ptr";
+        if (!fn.External && p.Mode == "read" && layout.Kind == "scalar") { ll = layout.Ll; }
+        if (p.Align != layout.Align || p.Ll != ll) { return "ABI physical input"; }
+        i += 1;
+    }
+    return "";
+}
+
+string VSignature(World w, MirBody b, AbiPlan abi) {
+    if (abi.Failure != "" || w.Effects.Count == 0 || w.Instances.Count != abi.Functions.Count) {
+        return "incomplete ABI or effects";
+    }
+    let instance = w.Instances[b.Instance];
+    let body = w.Bodies[b.Body.Row];
+    let decl = w.Get(InstOwner(w, b.Body.Row));
+    let owner = w.Get(decl.Owner);
+    let sig = b.Sig;
+    let map = sig.Map;
+    if (instance.OwnerArgs.Count != owner.Params.Count || instance.Args.Count != decl.Params.Count ||
+        map.Params.Count != owner.Params.Count + decl.Params.Count || map.Args.Count != map.Params.Count) {
+        return "instance arity";
+    }
+    var i = 0;
+    foreach (let def in owner.Params) {
+        if (map.Params[i] != def || map.Args[i] != instance.OwnerArgs[i] || !w.Types.Valid(map.Args[i])) {
+            return "owner argument";
+        }
+        i += 1;
+    }
+    foreach (let def in decl.Params) {
+        if (map.Params[i] != def || map.Args[i] != instance.Args[i - owner.Params.Count] ||
+            !w.Types.Valid(map.Args[i])) { return "method argument"; }
+        i += 1;
+    }
+    let fn = abi.Functions[b.Instance];
+    let problem = VFunction(w, abi, fn);
+    if (problem != "") { return problem; }
+    var env = body.Parent >= 0;
+    foreach (let edge in w.Edges) { if (edge.Callee == b.Instance && edge.Kind == "address") { env = true; } }
+    if (fn.Env != env || fn.External || fn.Symbol != $"F.{b.Instance}" ||
+        !VSpecial(w, map, body.Result, sig.Result) || !VSpecial(w, map, body.Throws, sig.Throws) ||
+        !VSpecial(w, map, owner.Type, sig.Receiver) || fn.Result != sig.Result || fn.Throws != sig.Throws) {
+        return "instance signature";
+    }
+    var pos = VHidden(fn);
+    if (w.Kind(body.Def) == "method") {
+        if (!fn.Params.IsValidIndex(pos) || fn.Params[pos].Role != "receiver" ||
+            fn.Params[pos].Type != sig.Receiver || fn.Params[pos].Mode != decl.Mode) { return "ABI receiver"; }
+        pos += 1;
+    }
+    if (fn.Params.Count - pos != sig.Inputs.Count ||
+        (body.Def >= 0 && decl.Inputs.Count != sig.Inputs.Count)) { return "signature arity"; }
+    i = 0;
+    foreach (let input in sig.Inputs) {
+        let p = fn.Params[pos];
+        if (p.Role != "arg" || p.Type != input.Type || p.Mode != input.Mode) { return "signature parameter"; }
+        if (body.Def >= 0) {
+            let d = decl.Inputs[i];
+            if (input.Def != d.Def || d.Mode != input.Mode || !VSpecial(w, map, d.Type, input.Type)) {
+                return "specialized input";
+            }
+        } else {
+            let lambda = w.Types.Get(w.TypeOf(body.At));
+            if (lambda.Modes.Count != sig.Inputs.Count || lambda.Modes[i] != input.Mode ||
+                !VSpecial(w, map, lambda.Args[i], input.Type)) { return "lambda input"; }
+        }
+        i += 1;
+        pos += 1;
+    }
+    return "";
+}
+
+bool VEdgeTarget(World w, int caller, Site at, int target, bool address) {
+    if (target < 0 || target >= w.Instances.Count) { return false; }
+    foreach (let edge in w.Edges) {
+        if (edge.Caller == caller && edge.Callee == target && edge.At == at &&
+            edge.Kind != "indirect" && (edge.Kind == "address") == address) { return true; }
+    }
+    return false;
+}
+
+bool VCallback(World w, Ty t, FnAbi fn) {
+    let info = w.Types.Get(t);
+    let n = info.Modes.Count;
+    if (info.Name != "fn" || !fn.Env || fn.External || fn.Params.Count != VHidden(fn) + n ||
+        info.Args[n] != fn.Result || info.Args[n + 1] != fn.Throws) { return false; }
+    var i = 0;
+    foreach (let mode in info.Modes) {
+        let p = fn.Params[VHidden(fn) + i];
+        if (mode != p.Mode || p.Type != info.Args[i] || p.Role != "arg") { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+string VAddress(World w, MirBody b, AbiPlan abi, MInst inst, int target) {
+    if (!VEdgeTarget(w, b.Instance, inst.At, target, true)) { return "missing address instance"; }
+    let fn = abi.Functions[target];
+    if (VFunction(w, abi, fn) != "" || !VCallback(w, inst.Out.Type, fn) ||
+        !abi.Callbacks.ContainsKey(inst.Out.Type)) { return "address signature"; }
+    let body = w.Instances[target].Body;
+    var i = 0;
+    foreach (let c in w.Captures) {
+        if (c.Body != body) { continue; }
+        if (!inst.Args.IsValidIndex(i) || w.Types.Get(inst.Out.Type).Mode == "plain") { return "address capture"; }
+        let a = inst.Args[i];
+        if (b.Locals[a.Place.Root.Row].Def != c.Def || a.Place.Path.Count > 0 ||
+            (c.Mode == "mut" && a.Mode != MMode.Mut) || (c.Mode != "mut" && a.Mode != MMode.Read)) {
+            return "capture permission";
+        }
+        i += 1;
+    }
+    if (i != inst.Args.Count) { return "capture count"; }
+    return "";
+}
+
+string VCall(World w, MirBody b, AbiPlan abi, MCall call, MPlace error, Site at) {
+    foreach (let arg in call.Args) {
+        if (arg.Place.Root == call.Out.Root || arg.Place.Root == error.Root) { return "argument aliases output"; }
+    }
+    var fn = abi.Functions[b.Instance];
+    var skip = 0;
+    match (call.Target) {
+        MCallee.Direct(index) => {
+            if (!VEdgeTarget(w, b.Instance, at, index, false)) { return "wrong call instance"; }
+            fn = abi.Functions[index];
+            let instance = w.Instances[index];
+            let body = w.Bodies[instance.Body];
+            if (body.Parent >= 0 || fn.External != (body.Node.Kind == "External") ||
+                (!fn.External && fn.Symbol != $"F.{index}") ||
+                (fn.External && (fn.Symbol == "" || fn.Symbol != PlatformSymbol(w, body.Def)))) {
+                return "call symbol";
+            }
+        }
+        MCallee.Indirect(t) => {
+            if (!abi.Callbacks.ContainsKey(t) || call.Args.Count < 1 || call.Args[0].Place.Type != t) {
+                return "indirect target";
+            }
+            fn = abi.Indirect(t);
+            if (!VCallback(w, t, fn)) { return "indirect signature"; }
+            skip = 1;
+        }
+        MCallee.Builtin(name) => {
+            if (name == "") { return "empty builtin"; }
+            if (MPresent(error) != (name == "FromInt")) { return "builtin failure edge"; }
+            // Set() constructs a collection. Set(receiver, index, value)
+            // is the indexed store on list and dictionary builders.
+            if (name == "Set" && call.Args.Count > 0) {
+                if (call.Args.Count != 3 || call.Args[0].Mode != MMode.Mut || MPresent(call.Out)) {
+                    return "indexed store";
+                }
+            } else if (name == "StringBuilder" || name == "ListBuilder" || name == "DictionaryBuilder" ||
+                       name == "SetBuilder" || name == "List" || name == "Dictionary" || name == "Set") {
+                if (call.Args.Count > 0 || w.Types.Get(call.Out.Type).Name != name) { return "collection constructor"; }
+            } else if (call.Args.Count == 0) { return "missing builtin operand"; }
+            if (name == "From" && call.Args.Count > 0 && Unique(w, call.Args[0].Place.Type) &&
+                call.Args[0].Mode != MMode.Move) { return "builder handoff"; }
+            if (name == "EntryAt" && (call.Args.Count != 2 || !MPresent(call.Out) ||
+                b.Locals[call.Out.Root.Row].Mode != "read")) {
+                return "iteration borrow";
+            }
+            return "";
+        }
+    }
+    let problem = VFunction(w, abi, fn);
+    if (problem != "") { return problem; }
+    if (call.Args.Count - skip != fn.Params.Count - VHidden(fn)) { return "call arity"; }
+    if (error.Type != fn.Throws || (w.Types.Get(fn.Result).Name == "void" && !VNone(call.Out)) ||
+        (w.Types.Get(fn.Result).Name != "void" && call.Out.Type != fn.Result)) { return "call result slots"; }
+    var i = skip;
+    while (i < call.Args.Count) {
+        let a = call.Args[i];
+        let p = fn.Params[VHidden(fn) + (i - skip)];
+        if (p.Type != a.Place.Type || (p.Mode == "move" && a.Mode != MMode.Move) ||
+            (p.Mode == "mut" && a.Mode != MMode.Mut) || (p.Mode == "read" && a.Mode != MMode.Read)) {
+            return $"call argument {i} type or handoff";
+        }
+        i += 1;
+    }
+    return "";
+}

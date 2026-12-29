@@ -58,7 +58,8 @@ fn a03_selection_is_explicit_and_unique() {
         case.project(verb, &["--target", "app"], 0);
         case.project(verb, &["--all-targets"], 0);
     }
-    case.project("build", &["--all-targets"], 2);
+    // The original v1 request has no way to report a set of outputs.
+    case.project("build", &["--all-targets", "--json-version", "1"], 2);
     for args in [
         &["--target", "absent"][..],
         &["--target", "App"],

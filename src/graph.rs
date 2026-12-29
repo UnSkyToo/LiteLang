@@ -59,6 +59,8 @@ pub struct Step {
     pub indirect: bool,
     /// Origin of a function value selected by this indirect application.
     pub taken_at: Option<Span>,
+    /// Enclosing shared constructors, outermost first. They have not run yet.
+    pub enclosing: Vec<Span>,
 }
 
 impl Dependencies {
@@ -88,13 +90,24 @@ impl Dependencies {
         let mut next = BTreeMap::new();
         let mut queue = VecDeque::new();
         for (function, sites) in &facts.shared {
-            if let Some((name, span)) = sites.iter().min_by_key(|(_, span)| span.start) {
+            // Arguments are evaluated before their enclosing constructor.
+            if let Some((name, span)) = sites.iter().min_by_key(|(_, span)| span.end) {
                 next.insert(
                     function.clone(),
                     Step {
                         name: name.clone(),
                         span: *span,
                         allocation: true,
+                        enclosing: sites
+                            .iter()
+                            .map(|(_, s)| *s)
+                            .filter(|s| {
+                                s.file == span.file
+                                    && s.context == span.context
+                                    && s.start < span.start
+                                    && span.end < s.end
+                            })
+                            .collect(),
                         address: false,
                         indirect: false,
                         taken_at: None,
@@ -112,6 +125,7 @@ impl Dependencies {
                             name: callee.to_owned(),
                             span,
                             allocation: false,
+                            enclosing: vec![],
                             address: false,
                             indirect: false,
                             taken_at: None,
@@ -359,6 +373,9 @@ impl Dependencies {
                 error = error.related(value, format!("address:{}", display_name(&step.name)));
             }
         }
+        for &outer in &site.enclosing {
+            error = error.related(outer, "enclosing_allocation");
+        }
         Some(error.suggest(
             "enable_gc",
             "去掉 --no-gc 将链接追踪式回收器，保留对象身份与共享行为",
@@ -369,6 +386,26 @@ impl Dependencies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inner_allocation_precedes_the_enclosing_constructor() {
+        let mut facts = Facts::default();
+        let outer = Span::new(1, 50);
+        let inner = Span::new(12, 28);
+        facts.shared.insert(
+            "Main".into(),
+            vec![
+                ("shared Outer".into(), outer),
+                ("shared Inner".into(), inner),
+                ("shared Next".into(), Span::new(30, 48)),
+            ],
+        );
+        let deps = Dependencies::analyze(&facts);
+        let error = deps.strict_error(Span::default()).unwrap();
+        assert_eq!(error.primary, inner);
+        assert_eq!(error.gc_path, [("shared Inner".into(), inner)]);
+        assert_eq!(error.related[1], (outer, "enclosing_allocation".into()));
+    }
 
     #[test]
     fn summaries_and_reachability_have_different_roots() {

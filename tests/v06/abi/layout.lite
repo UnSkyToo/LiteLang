@@ -1,0 +1,36 @@
+import std.io;
+import std.fs;
+import std.process;
+import std.env;
+import std.path;
+
+type Loose { byte Code; int Count; bool Valid; }
+type Tight { int Count; byte Code; bool Valid; }
+type Empty {}
+enum State { Ready, End }
+enum EmptyCase { Nothing, Present(Empty) }
+enum Value { Small(byte), Wide(int) }
+enum Mix { Text(string), Data(Loose) }
+enum InputError { User(int) }
+type Holder<T> { byte Tag; T Item; }
+type Cases {
+    Option<int?> Nested;
+    Holder<Tight> Data;
+    Holder<string> Text;
+    List<Empty> Values;
+}
+mutable type Node { int Number; mut Shared<Node>? Next; }
+int Size(StringView s, ListView<byte> bytes) { return s.ByteLength + bytes.Count; }
+int Main(List<string> args) {
+    if (args.Count > 0) {
+        return match (path.Parse(args[0])) {
+            Ok(file) => match (fs.ReadBytes(file, 16)) {
+                Ok(data) => data.Count,
+                Err(_) => 1
+            },
+            Err(_) => 2
+        };
+    }
+    let bytes = [b'A', b'B'];
+    return Size("test".ViewBytes(0, 4), bytes[..]) + 36;
+}

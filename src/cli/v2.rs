@@ -208,7 +208,7 @@ pub(super) fn execute(request: Request, q: Query, probe: bool) -> Result<(u8, Va
     out["result"] = result;
     let out = page::finish(out, Some(&a.snapshot), &q)?;
     if kind == "build" && status == 0 {
-        build(&a, probe, &out["result"])?;
+        build(&a, probe)?;
     }
     Ok((status, out))
 }

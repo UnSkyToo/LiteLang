@@ -1,0 +1,29 @@
+enum Problem { Invalid }
+enum Failure { Read(Problem) }
+
+string Get(string prior, bool fail) throws Problem {
+    print(prior);
+    if (fail) { throw Problem.Invalid; }
+    return prior + "!";
+}
+
+string Update(bool fail) throws Failure {
+    var value = "o" + "k";
+    value = Get(value, fail)?(Failure.Read);
+    print(value);
+    return value;
+}
+
+int Main() {
+    foreach (let fail in [true, false]) {
+        match (Update(fail)) {
+            Err(reason) => {
+                match (reason) {
+                    Failure.Read(_) => { print("mapped"); }
+                }
+            }
+            Ok(s) => { print($"new {s}"); }
+        }
+    }
+    return 42;
+}

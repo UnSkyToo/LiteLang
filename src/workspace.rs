@@ -3,7 +3,7 @@ use crate::{ast::*, diag::Diagnostic};
 use std::{collections::BTreeMap, path::PathBuf};
 
 mod load;
-pub use load::snapshot;
+pub use load::{BuildConfig, BuildOptions, Manifest, parse_manifest, snapshot};
 
 #[derive(Clone, Debug, Default)]
 pub struct Request {

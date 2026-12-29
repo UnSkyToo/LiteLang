@@ -1,0 +1,13 @@
+[project]
+name = "portable"
+source = "src"
+
+[targets]
+example = "main"
+
+[build]
+platform = "windows-x64"
+gc = "forbid"
+
+[profile.release]
+optimize = "size"

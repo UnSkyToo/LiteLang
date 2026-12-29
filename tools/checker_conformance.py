@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/checker"))
@@ -59,15 +60,15 @@ def invoke(binary, case, mode, output, log):
 
 
 def archive(path, log, previous=None):
-    data = path.read_bytes()
-    digest = sha(data)
-    entry = {"bytes": len(data), "sha256": digest}
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    entry = {"bytes": path.stat().st_size, "sha256": digest}
     if previous and previous["sha256"] == digest:
         entry["file"] = previous["file"]
     else:
         entry["file"] = path.name + ".gz"
-        with gzip.open(path.parent / entry["file"], "wb", compresslevel=1) as f:
-            f.write(data)
+        with path.open("rb") as src, gzip.open(path.parent / entry["file"], "wb", compresslevel=1) as f:
+            shutil.copyfileobj(src, f)
     path.unlink()
     log["stderr" if path.suffix == ".err" else "stdout"] = entry
 
@@ -170,7 +171,11 @@ def run_side(case, binary, folder, report):
     projections = {}
     report["expanded"] = {}
     for target in sorted(case.inputs.targets):
-        projections[target], counts = project(rows, target)
+        projected, counts = project(rows, target)
+        # The checker and native share most bodies. Keep lossless projections compact
+        # while waiting for the merged run, including the observable operation order.
+        projections[target] = zlib.compress(b"\n".join(projected), 1)
+        del projected
         report["expanded"][target] = counts
         if case.group:
             for family in ("Declaration", "Body", "Expression", "Binding", "Call", "Access",
@@ -178,6 +183,12 @@ def run_side(case, binary, folder, report):
                 if counts[family] == 0:
                     errors.append({"target": target, "missing_family": family})
     return projections, summary
+
+
+def projection_difference(left, right):
+    if left == right:
+        return None
+    return difference(zlib.decompress(left).splitlines(), zlib.decompress(right).splitlines())
 
 
 def compare_case(case, results, record, singles, folder):
@@ -200,7 +211,7 @@ def compare_case(case, results, record, singles, folder):
         if diff:
             record["errors"].append({"summary": diff})
         for t in sorted(case.inputs.targets):
-            diff = difference(left[0][t], right[0][t])
+            diff = projection_difference(left[0][t], right[0][t])
             if diff:
                 record["errors"].append({"target": t, "checker_vs_reference": diff})
             record["compared"].append(t)
@@ -216,7 +227,7 @@ def compare_case(case, results, record, singles, folder):
                     if not result or previous is None:
                         record["unverified"].append(f"{side} single/all {target}")
                     else:
-                        diff = difference(previous, result[0][target])
+                        diff = projection_difference(previous, result[0][target])
                         if diff:
                             record["errors"].append({"target": target, "side": side, "single_vs_all": diff})
                         record["compared"].append(f"{side} single/all {target}")
@@ -284,6 +295,7 @@ def compare_snapshots(suite, programs, work, isolated):
     if all(binaries.values()) and len({v["sha256"] for v in report["programs"].values()}) == 1:
         report["error"] = "identical programs cannot establish independent agreement"
     singles = {}
+    clean = {}
     for case in suite:
         folder = work / case.name
         folder.mkdir()
@@ -299,6 +311,15 @@ def compare_snapshots(suite, programs, work, isolated):
             info = record["sides"][side] = {}
             results[side] = run_side(case, binary, folder / side, info)
         compare_case(case, results, record, singles, folder)
+        if case.name == "unused-error-clean":
+            clean = record["sides"]
+        if case.name == "unused-error-stale":
+            for side, info in record["sides"].items():
+                for mode in ("detail", "count"):
+                    run = info["runs"].get(mode, {})
+                    before = clean[side]["runs"].get(mode, {})
+                    if run.get("stdout") != before.get("stdout"):
+                        record["errors"].append({"side": side, "changed_with_stale_files": mode})
         record["ok"] = all(not r["errors"] and not r["unverified"] for r in [record, *record["sides"].values()])
         if not record["ok"] and "first_difference" not in report:
             report["first_difference"] = case.name

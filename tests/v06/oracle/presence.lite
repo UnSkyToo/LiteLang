@@ -1,0 +1,20 @@
+int Default() { print("fallback"); return 7; }
+
+int Pick(Option<int?> item) {
+    if (let value = item) {
+        print("present");
+        return value ?? Default();
+    }
+    print("absent");
+    return -1;
+}
+
+int Main() {
+    let absent: Option<int?> = None;
+    let empty: Option<int?> = Some(None);
+    let zero: Option<int?> = Some(Some(0));
+    print($"{Pick(absent)}");
+    print($"{Pick(empty)}");
+    print($"{Pick(zero)}");
+    return 42;
+}

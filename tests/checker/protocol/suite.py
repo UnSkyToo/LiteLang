@@ -13,7 +13,7 @@ from .verify import Inputs, require, decode, fields, unique_object, reject_numbe
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
-WORK = ROOT / "target/v05/checker-tests"
+WORK = ROOT / "target/v06/events/checker-tests"
 LEGACY = ROOT / "tests/fixtures/v04/selfhost/lite.toml"
 IMPORT = re.compile(rb"(?m)^[ \t]*import[ \t]+([a-zA-Z0-9_.]+)\b")
 
@@ -84,7 +84,7 @@ def project_cases(manifest, group, names):
     prefix = config["project"]["source"]
     require(all(re.fullmatch("[a-z][a-z0-9_]*", part) for part in prefix.split("/")), "bad source root")
     roots = config["targets"]
-    require(set(roots) == set(names), f"{group} needs exactly {names}, got {roots}")
+    require(roots == {name: "cmd." + name for name in names}, f"{group} needs exactly {names}, got {roots}")
     files = {"lite.toml": raw}
     for p in (base / prefix).rglob("*.lite"):
         require(p.resolve().is_relative_to(base.resolve()), f"source outside fixture: {p}")
@@ -144,6 +144,32 @@ def negative_cases():
     yield Case("usage-option", {"main.lite": source}, ["main.lite", "--invalid"], None)
 
 
+def unused_error_cases():
+    """A04. The unused definition fails while the valid call and its edge remain available."""
+    src = (b"int Healthy(int n) { return n; }\n"
+           b"int Unused() { return true; }\n"
+           b"int Main() { return Healthy(42); }\n")
+    expected = [
+        dict(event="Body", declaration=span(src, "Healthy"), status="known"),
+        dict(event="Body", declaration=span(src, "Unused"), status="error"),
+        dict(event="Body", declaration=span(src, "Main"), status="known"),
+        dict(event="Expression", **span(src, "true"), role="return", type="bool", expected="int", status="error"),
+        dict(event="Call", **span(src, "Healthy(42)"), valid=True, result_type="int"),
+        dict(event="CallEdge", **span(src, "Healthy(42)"), caller=span(src, "Main"),
+             declaration=span(src, "Healthy"), kind="direct"),
+        dict(event="Diagnostic", **span(src, "true"), code="E0104"),
+        dict(summary(True), errors=1, blocked=0),
+    ]
+    stale = {"events.jsonl": b'{"event":"Summary","status":"ok"}\n',
+             ".lite/main/program.ll": b"define i32 @main() { ret i32 0 }\n",
+             "main.exe": b"MZ stale"}
+    for name, other in (("clean", {}), ("stale", stale)):
+        files = {"main.lite": src, **other}
+        yield Case("unused-error-" + name, files, ["main.lite", "--no-gc"],
+                   inventory(files, {"main": "main"}), expected,
+                   {"absent": [dict(event="Instance", **span(src, "Unused"))]})
+
+
 def integration_cases(folder=HERE / "integration"):
     intent = json.loads((folder / "intent.json").read_text(encoding="utf-8"),
                         object_pairs_hook=unique_object, parse_float=reject_number, parse_constant=reject_number)
@@ -193,7 +219,8 @@ def check_inventory(suite):
 
 def suite_for(project):
     old = ["lexer", "parser", "resolver"]
-    suite = [*file_cases(), *integration_cases(), *negative_cases(), *project_cases(LEGACY, "v04", old),
-             *project_cases(project, "selfhost", old + ["checker"])]
+    suite = [*file_cases(), *integration_cases(), *negative_cases(), *unused_error_cases(),
+             *project_cases(LEGACY, "v04", old),
+             *project_cases(project, "selfhost", old + ["checker", "native"])]
     check_inventory(suite)
     return suite

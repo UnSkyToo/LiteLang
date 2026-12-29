@@ -1,0 +1,31 @@
+enum Fault { Bad }
+
+type Item {
+    int? Value;
+    int? Get(int n) { print("get"); return this.Value; }
+}
+
+int Arg() { print("arg"); return 1; }
+int Default() { print("default"); return 9; }
+
+Item? Load(int mode) throws Fault {
+    print("load");
+    if (mode == 0) { throw Fault.Bad; }
+    if (mode == 1) { return None; }
+    if (mode == 2) { return Some(Item(None)); }
+    return Some(Item(Some(42)));
+}
+
+int Read(int mode) throws Fault {
+    return (Load(mode)?)?.Get(Arg()) ?? Default();
+}
+
+int Main() {
+    foreach (let mode in [0, 1, 2, 3]) {
+        match (Read(mode)) {
+            Ok(v) => { print($"{v}"); }
+            Err(_) => { print("error"); }
+        }
+    }
+    return 0;
+}

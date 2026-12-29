@@ -1,0 +1,146 @@
+// Definitions and call sites walk the same physical parameter list. Keep
+// output roles distinct even though all hidden slots have LLVM type ptr.
+string LlParam(AbiParam p) {
+    if (p.Input >= 0) { return $"%arg{p.Input}"; }
+    return "%" + p.Role;
+}
+
+string LlSignature(FnAbi plan) {
+    var text = StringBuilder();
+    text.Append($"{plan.Ret} @{plan.Symbol}(");
+    var first = true;
+    foreach (let param in plan.Params) {
+        if (!first) { text.Append(", "); }
+        text.Append(param.Ll);
+        if (!plan.External) { text.Append(" " + LlParam(param)); }
+        first = false;
+    }
+    text.Append(")");
+    return string.From(move text);
+}
+
+string LlInput(mut LlWriter e, FnAbi plan, int index) {
+    foreach (let param in plan.Params) {
+        if (param.Input != index) { continue; }
+        let name = LlParam(param);
+        if (param.Ll == "ptr") { return name; }
+        let slot = e.Alloca(param.Ll, param.Align);
+        e.Store(param.Ll, name, slot);
+        return slot;
+    }
+    e.Fail($"no ABI parameter {index}");
+    return "null";
+}
+
+void LlLocals(mut LlWriter e, AbiPlan abi, FnAbi plan, MirBody body) {
+    e.Locals = body.Locals;
+    foreach (let item in body.Locals) {
+        var slot = "";
+        match (item.Kind) {
+            MStorage.Input(index) => { slot = LlInput(mut e, plan, index); }
+            MStorage.Capture(index) => {
+                let addr = e.Gep("%env", index * 8);
+                slot = e.Load("ptr", addr);
+            }
+            MStorage.Value(_) => {}
+            MStorage.Binding => { slot = LlLocal(mut e, abi.Get(item.Type)); }
+            MStorage.Temp => { slot = LlLocal(mut e, abi.Get(item.Type)); }
+        }
+        e.Slots.Add(slot);
+        e.Values.Add("");
+    }
+}
+
+string LlLocal(mut LlWriter e, TypeLayout layout) {
+    let ptr = e.Alloca(layout.Ll, layout.Align);
+    e.Store(layout.Ll, "zeroinitializer", ptr);
+    return ptr;
+}
+
+void LlAddress(mut LlWriter e, AbiPlan abi, MInst inst, int target) {
+    let plan = abi.Functions[target];
+    if (!plan.Env || plan.External) { e.Fail("address has no environment entry"); return; }
+    var env = "null";
+    let count = inst.Args.Count;
+    if (count > 0) {
+        env = e.Alloca($"[{count} x ptr]", 8);
+        var index = 0;
+        foreach (let arg in inst.Args) {
+            let addr = e.Gep(env, index * 8);
+            let capture = e.Ptr(abi, arg.Place);
+            e.Store("ptr", capture, addr);
+            index += 1;
+        }
+    }
+    let pair = e.Ptr(abi, inst.Out);
+    let second = e.Gep(pair, 8);
+    e.Store("ptr", "@" + plan.Symbol, pair);
+    e.Store("ptr", env, second);
+}
+
+void LlApply(mut LlWriter e, AbiPlan abi, FnAbi plan, MCall call, MPlace err,
+             string callee, string env, int skip) {
+    var text = StringBuilder();
+    text.Append($"call {plan.Ret} {callee}(");
+    var first = true;
+    foreach (let p in plan.Params) {
+        if (!first) { text.Append(", "); }
+        first = false;
+        var operand = "";
+        if (p.Role == "out") { operand = e.Ptr(abi, call.Out); }
+        else if (p.Role == "error") { operand = e.Ptr(abi, err); }
+        else if (p.Role == "env") { operand = env; }
+        else {
+            let input = call.Args[p.Input + skip].Place;
+            if (p.Ll == "ptr") { operand = e.Ptr(abi, input); }
+            else { operand = e.Value(abi, input); }
+        }
+        text.Append($"{p.Ll} {operand}");
+    }
+    text.Append(")");
+    let rhs = string.From(move text);
+    if (plan.Ret == "void") { e.Line(rhs); return; }
+    let result = e.Let(rhs);
+    if (Known(plan.Throws)) { e.Status = result; }
+    else { e.Put(abi, call.Out, result); }
+}
+
+void LlCall(mut LlWriter e, World w, AbiPlan abi, MCall call, MPlace err) {
+    e.Status = "";
+    match (call.Target) {
+        MCallee.Direct(id) => {
+            let plan = abi.Functions[id];
+            LlApply(mut e, abi, plan, call, err, "@" + plan.Symbol, "null", 0);
+        }
+        MCallee.Indirect(t) => {
+            let pair = e.Ptr(abi, call.Args[0].Place);
+            let second = e.Gep(pair, 8);
+            let code = e.Load("ptr", pair);
+            let env = e.Load("ptr", second);
+            LlApply(mut e, abi, abi.Indirect(t), call, err, code, env, 1);
+        }
+        MCallee.Builtin(name) => {
+            if (!LlCollection(mut e, w, abi, name, call.Args, call.Out, err) &&
+                !LlBuiltin(mut e, w, abi, name, call.Args, call.Out, err)) {
+                e.Fail("unsupported builtin " + name);
+            }
+        }
+    }
+    if (MPresent(err) != (e.Status != "")) { e.Fail("call status disagrees with terminator"); }
+}
+
+void LlReturn(mut LlWriter e, AbiPlan abi, FnAbi plan, MPlace place, bool failed) {
+    if (failed || plan.Out) {
+        var dst = "%out";
+        if (failed) { dst = "%error"; }
+        let value = e.Value(abi, place);
+        e.Store(abi.Get(place.Type).Ll, value, dst);
+    }
+    if (failed) { e.Line("ret i32 0"); }
+    else if (Known(plan.Throws)) { e.Line("ret i32 1"); }
+    else if (plan.Ret == "void") { e.Line("ret void"); }
+    else {
+        let result = e.Value(abi, place);
+        e.Line($"ret {plan.Ret} {result}");
+    }
+}

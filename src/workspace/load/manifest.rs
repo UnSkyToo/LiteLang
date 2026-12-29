@@ -2,9 +2,14 @@
 //! offsets into the original bytes, including a leading BOM and CRLF.
 use super::*;
 
-pub(super) struct Manifest {
+mod config;
+pub use config::{BuildConfig, BuildOptions};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
     pub source: String,
     pub targets: BTreeMap<String, String>,
+    pub build: BuildOptions,
 }
 
 pub(super) fn segment(s: &str) -> bool {
@@ -18,6 +23,14 @@ pub(super) fn user_module(s: &str) -> bool {
 }
 
 impl Snapshot {
+    /// Resolve against the frozen manifest bytes, even if the file has changed.
+    pub fn build_options(&self) -> Result<BuildOptions, String> {
+        match &self.manifest {
+            Some(bytes) => Ok(parse(&self.request.entry, bytes)?.build),
+            None => Ok(BuildOptions::default()),
+        }
+    }
+
     /// Preserve a manifest location across the CLI's String tool-error boundary.
     pub fn manifest_location(message: &str) -> Option<serde_json::Value> {
         let (range, rest) = message.strip_prefix("清单[")?.split_once("] ")?;
@@ -29,7 +42,8 @@ impl Snapshot {
     }
 }
 
-pub(super) fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
+/// Parse the entire manifest without opening files or selecting a target.
+pub fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
     let error =
         |start: usize, end: usize, message: &str| format!("清单[{start}..{end}] {file}: {message}");
     let text = std::str::from_utf8(bytes).map_err(|e| {
@@ -42,8 +56,10 @@ pub(super) fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
     })?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut offset = bytes.len() - text.len();
-    let mut project = false;
-    let mut targets = false;
+    let mut tables = std::collections::BTreeSet::new();
+    let mut build = BuildOptions::default();
+    let mut empty_config = None;
+    let empty_table = |(lo, hi)| error(lo, hi, "构建配置表至少需要一个字段");
     let mut section = "";
     let mut name = None;
     let mut source = None;
@@ -64,15 +80,19 @@ pub(super) fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
             continue;
         }
         if content.starts_with('[') {
-            let seen = match content {
-                "[project]" => &mut project,
-                "[targets]" => &mut targets,
-                _ => return Err(fail("只允许 [project] 和 [targets]")),
-            };
-            if *seen {
+            if let Some(span) = empty_config {
+                return Err(empty_table(span));
+            }
+            if !tables.insert(content) {
                 return Err(fail("清单表重复"));
             }
-            *seen = true;
+            match content {
+                "[project]" | "[targets]" => {}
+                "[build]" | "[profile.dev]" | "[profile.release]" => {
+                    empty_config = Some((start, start + line.len()));
+                }
+                _ => return Err(fail("未知的清单表")),
+            }
             section = content;
             continue;
         }
@@ -99,8 +119,15 @@ pub(super) fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
                     return Err(fail("目标名重复"));
                 }
             }
+            "[build]" | "[profile.dev]" | "[profile.release]" => {
+                build.insert(section, key, value).map_err(fail)?;
+                empty_config = None;
+            }
             _ => return Err(fail("键值对前需要表头")),
         }
+    }
+    if let Some(span) = empty_config {
+        return Err(empty_table(span));
     }
     let missing = |message: &str| error(bytes.len(), bytes.len(), message);
     if name.is_none() {
@@ -113,5 +140,6 @@ pub(super) fn parse(file: &str, bytes: &[u8]) -> Result<Manifest, String> {
     Ok(Manifest {
         source: source.to_owned(),
         targets: entries,
+        build,
     })
 }

@@ -1,0 +1,22 @@
+type Row { byte Tag; int Index; bool Keep; }
+type Empty {}
+enum Ticket { Skip, Take(Row), End(Empty) }
+
+int Main() {
+    let rows = [Row(b'A', 20, true), Row(b'B', 31, false), Row(b'C', 22, true)];
+    let items = [Ticket.Take(rows[0]), Ticket.Skip, Ticket.Take(rows[1]),
+                 Ticket.Take(rows[2]), Ticket.End(Empty())];
+    var total = 0;
+    foreach (let item in items) {
+        match (item) {
+            Ticket.Skip => { print("skip"); }
+            Ticket.Take(r) => {
+                let code: int = r.Tag;
+                print($"{code}:{r.Index}");
+                if (r.Keep) { total += r.Index; }
+            }
+            Ticket.End(_) => { print("end"); }
+        }
+    }
+    return total;
+}

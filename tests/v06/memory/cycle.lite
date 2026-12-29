@@ -1,0 +1,17 @@
+mutable type Link<T> {
+    mut T Value;
+    mut Shared<Link<T>>? Next;
+}
+
+void Cycle<T>(T value) {
+    var a = shared Link<T>(value, null);
+    var b = shared Link<T>(value, a);
+    a.Next = b;
+    a.Value = a.Value;
+}
+
+int Main() {
+    Cycle("hi" + "!");
+    Cycle([20, 22]);
+    return 42;
+}

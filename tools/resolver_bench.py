@@ -147,6 +147,8 @@ def relink(exe, probe):
     # Build one additional image. Never overwrite the tested program or io.obj.
     folder = exe.parent
     shutil.copyfile(FIXTURES / "intervals.c", folder / "intervals.c")
+    for name in ("io.c", "lite.h"):
+        shutil.copyfile(TOOLS.parent / "runtime" / name, folder / name)
     flags = ["/DLITE_TEST"] if probe else []
     command = ["cl.exe", "/nologo", "/std:c11", "/utf-8", "/W4", "/WX", "/O2", "/Gy", "/MT",
                *flags, "intervals.c", "program.obj", "core.obj", "args.obj", "list.obj", "table.obj",

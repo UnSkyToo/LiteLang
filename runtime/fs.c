@@ -280,19 +280,19 @@ int32_t lite_fs_file_identity(LiteString **out, LiteFsError *error, const LitePa
     return 1;
 }
 
-/* Open without write sharing. Loop over short reads and check EOF even at
- * the exact limit. A truncated file or a read fault never yields a prefix. */
-static LiteString *read_all(HANDLE handle, LiteFsError *error, int32_t limit) {
+/* Full reads must check EOF even at the exact limit. Prefix reads never
+ * probe the next byte or allocate for the rest of a potentially huge file. */
+static LiteString *read_data(HANDLE handle, LiteFsError *error, int32_t limit, int prefix) {
     LARGE_INTEGER size;
     if (!GetFileSizeEx(handle, &size)) {
         system_error(error, GetLastError());
         return NULL;
     }
-    if (size.QuadPart > limit) {
+    if (!prefix && size.QuadPart > limit) {
         fail(error, FS_TOO_LARGE, limit);
         return NULL;
     }
-    DWORD length = size.LowPart;
+    DWORD length = size.QuadPart > limit ? (DWORD)limit : size.LowPart;
     LiteString *s = lite_alloc(sizeof(*s) + length);
     s->rc = 1;
     s->len = length;
@@ -300,13 +300,17 @@ static LiteString *read_all(HANDLE handle, LiteFsError *error, int32_t limit) {
     for (;;) {
         unsigned char extra;
         DWORD request = length - used, count = 0;
+        if (prefix && !request) return s;
         if (request > 65536) request = 65536;
         if (!ReadFile(handle, request ? s->data + used : &extra, request ? request : 1, &count, NULL)) {
             system_error(error, GetLastError());
             break;
         }
         if (!count) {
-            if (used == length) return s;
+            if (prefix || used == length) {
+                s->len = used;
+                return s;
+            }
             system_error(error, ERROR_HANDLE_EOF);
             break;
         }
@@ -321,7 +325,7 @@ static LiteString *read_all(HANDLE handle, LiteFsError *error, int32_t limit) {
     return NULL;
 }
 
-static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t limit) {
+static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t limit, int prefix) {
     if (limit < 0) {
         fail(error, FS_INVALID_LIMIT, limit);
         return NULL;
@@ -339,7 +343,7 @@ static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t l
     if (handle == INVALID_HANDLE_VALUE) system_error(error, GetLastError());
     lite_free(wide);
     if (handle == INVALID_HANDLE_VALUE) return NULL;
-    LiteString *s = read_all(handle, error, limit);
+    LiteString *s = read_data(handle, error, limit, prefix);
     if (!CloseHandle(handle) && s) {
         system_error(error, GetLastError());
         lite_free(s);
@@ -348,12 +352,29 @@ static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t l
     return s;
 }
 
-int32_t lite_fs_read_bytes(LiteList **out, LiteFsError *error, const LitePath *file, const int32_t *limit) {
-    LiteString *s = read_file(file, error, *limit);
+static int32_t read_bytes(LiteList **out, LiteFsError *error, const LitePath *file, int32_t limit, int prefix) {
+    LiteString *s = read_file(file, error, limit, prefix);
     if (!s) return 0;
     *out = lite_list_copy(&(LiteListView){s->data, s->len}, 1, 1, NULL, NULL);
     lite_free(s);
     return 1;
+}
+
+int32_t lite_fs_read_bytes(LiteList **out, LiteFsError *error, const LitePath *file, const int32_t *limit) {
+    return read_bytes(out, error, file, *limit, 0);
+}
+
+int32_t lite_fs_read_prefix(LiteList **out, LiteFsError *error, const LitePath *file, const int32_t *count) {
+    return read_bytes(out, error, file, *count, 1);
+}
+
+/* Keep the read-only object usable without pulling in the writer or CNG. */
+wchar_t *lite_fs_native_path(const LitePath *path, LiteFsError *error) {
+    return native_path(path, error);
+}
+
+int32_t lite_fs_system_error(LiteFsError *error, DWORD code) {
+    return system_error(error, code);
 }
 
 /* Same invalid-prefix convention as std.io. In particular, a bad continuation
@@ -383,7 +404,7 @@ invalid:
 }
 
 int32_t lite_fs_read_utf8(LiteString **out, LiteFsError *error, const LitePath *file, const int32_t *limit) {
-    LiteString *s = read_file(file, error, *limit);
+    LiteString *s = read_file(file, error, *limit, 0);
     if (!s) return 0;
     if (!validate(s, error)) {
         lite_free(s);

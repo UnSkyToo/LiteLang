@@ -1,0 +1,9 @@
+import semantics.check;
+import semantics.source;
+
+int Main(List<string> args) {
+    return match (source.Load(args)) {
+        Ok(project) => check.AbiProbe(project),
+        Err(_) => 3
+    };
+}

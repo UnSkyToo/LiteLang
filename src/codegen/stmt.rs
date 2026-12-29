@@ -15,6 +15,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
             function: f,
             frame: Frame::default(),
         };
+        let debug = e.begin_function(key)?;
         let mut args = Vec::new();
         let ret = if f.throws.is_some() {
             if f.ret.ty != Ty::Void {
@@ -71,7 +72,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
             }
         }
         Ok(format!(
-            "\ndefine internal {ret} @F.{key}({}) {{\nentry:\n{}{}}}\n",
+            "\ndefine internal {ret} @F.{key}({}){debug} {{\nentry:\n{}{}}}\n",
             args.join(", "),
             e.frame.entry,
             e.frame.body
@@ -129,17 +130,20 @@ impl<'m, 'a> Emitter<'m, 'a> {
             }
             self.frame.locals.push(local);
         }
+        let parent = self.frame.location;
         let falls_through = self.statements(block)?;
         if falls_through {
             self.unwind(mark);
         }
         self.frame.cleanups.truncate(mark);
         self.frame.locals.truncate(locals);
+        self.frame.location = parent;
         Ok(falls_through)
     }
 
     fn statements(&mut self, block: &Block) -> IrResult<bool> {
         for stmt in block {
+            self.locate(stmt.span)?;
             match &stmt.kind {
                 StmtKind::Error => return Err("recovered statement reached codegen".into()),
                 StmtKind::Break | StmtKind::Continue => {
@@ -206,6 +210,7 @@ impl<'m, 'a> Emitter<'m, 'a> {
                 StmtKind::Assign { target, op, value } => {
                     let mark = self.frame.cleanups.len();
                     if let ExprKind::Index(base, index) = &target.kind {
+                        self.locate(target.span)?;
                         if self.ty(base)?.table().is_some() {
                             self.table_set(base, index, value, target.span)?;
                         } else {

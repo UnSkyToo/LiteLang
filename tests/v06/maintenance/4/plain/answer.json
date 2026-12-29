@@ -1,0 +1,6 @@
+{
+  "diagnosis": "AbiFunction 在追加 error 前先追加了 env。可失败且带环境的回调因此把环境指针放在约定的错误槽位置，与 callback #3 的错误槽诊断一致。",
+  "before": "    if (env) { params.Add(AbiParam(\"env\", -1, Unknown(), \"env\", \"ptr\", 8)); }\n    if (throwsValue) {\n        ret = \"i32\";\n        params.Add(AbiParam(\"error\", -1, sig.Throws, \"error\", \"ptr\", abi.Get(sig.Throws).Align));\n    }",
+  "after": "    if (throwsValue) {\n        ret = \"i32\";\n        params.Add(AbiParam(\"error\", -1, sig.Throws, \"error\", \"ptr\", abi.Get(sig.Throws).Align));\n    }\n    if (env) { params.Add(AbiParam(\"env\", -1, Unknown(), \"env\", \"ptr\", 8)); }",
+  "proof": "按代码静态推导，可失败函数仍返回 i32 状态。带环境时，非 void 的隐藏参数为 out、error、env，void 为 error、env。无环境时省去 env。不可失败时没有 error，原返回方式与环境位置不变。接收者和实参仍排在隐藏参数之后。此处只构造签名，不读取槽或复制环境。按约定，调用方应根据状态只读成功槽（void 成功时无槽）或错误槽，两条路径都通过同一环境指针保留捕获修改。未运行测试，实际读槽和捕获可见性仍需运行验证。"
+}

@@ -1,0 +1,6 @@
+{
+  "diagnosis": "原条件先调用 Read(text)，长度检查来不及保护 ByteAt(0)。所给 MIR 显示 Read 先打印 read，再读取下标 0。空串实测输出 start 和 read 后在 main.lite:3:12 越界，退出码为 1。",
+  "before": "Read(text) && text.ByteLength > 0",
+  "after": "text.ByteLength > 0 && Read(text)",
+  "proof": "按 && 从左到右短路的规则推演，空串会跳过 Read 和分支体，只输出 start、end。非空串至少有一个字节，Read 只调用一次，在 start 后输出 read，且仅当首字节为 A 时再输出 match。两条路径都会输出 end 并返回 42。修改后未运行测试。"
+}

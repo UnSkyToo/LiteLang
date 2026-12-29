@@ -1,0 +1,6 @@
+mutable type Node { int Value; }
+int Main() {
+    let handle: Shared<Node>? = null;
+    if (let node = handle) { return node.Value; }
+    return 42;
+}

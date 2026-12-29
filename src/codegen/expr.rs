@@ -10,9 +10,12 @@ impl Emitter<'_, '_> {
     }
 
     fn init_slot(&mut self, dst: &Slot, expr: &Expr) -> IrResult<()> {
+        let parent = self.frame.location;
+        self.locate(expr.span)?;
         let mark = self.frame.cleanups.len();
         self.write_expr(expr, dst)?;
         self.unwind(mark);
+        self.frame.location = parent;
         Ok(())
     }
 
@@ -363,13 +366,20 @@ impl Emitter<'_, '_> {
     }
 
     fn guard(&mut self, bad: &str, span: Span, kind: i32) -> IrResult<()> {
-        let (line, col) = self.module.position(span)?;
         let (panic, ok) = (self.fresh(), self.fresh());
         self.line(format!("br i1 {bad}, label %{panic}, label %{ok}"));
         self.label(&panic);
-        self.line(format!(
-            "call void @lite_panic(i32 {line}, i32 {col}, i32 {kind})"
-        ));
+        if self.module.debug.has_sites() {
+            let site = self.module.site(span)?;
+            self.line(format!(
+                "call void @lite_panic_site(ptr {site}, i32 {kind})"
+            ));
+        } else {
+            let (line, col) = self.module.position(span)?;
+            self.line(format!(
+                "call void @lite_panic(i32 {line}, i32 {col}, i32 {kind})"
+            ));
+        }
         self.line("unreachable");
         self.label(&ok);
         Ok(())

@@ -133,6 +133,29 @@ void ReportCallbackPath(World w, Effect effect, mut ListBuilder<Site> links) {
     }
 }
 
+// Enclosing allocations explain the argument context. They have not yet
+// executed and must not appear as steps in the dependency path. Descend
+// from this invocation's body so a nested lambda never inherits its caller.
+void ReportEnclosingAllocations(World w, Site site, mut ListBuilder<Site> links) {
+    if (let call = w.Calls.TryGet(site)) {
+        let tree = w.Project.Files[site.File].Tree;
+        var node = w.Bodies[call.Body].Node;
+        while (At(site.File, node) != site) {
+            if (node.Kind == "Shared") { links.Add(At(site.File, node)); }
+            var next = Missing();
+            foreach (let edge in node.Children) {
+                let child = Child(tree, edge.Child);
+                if (child.Location.Start <= site.Start && site.End <= child.Location.End) {
+                    next = child;
+                    break;
+                }
+            }
+            if (next.Kind == "Invalid") { return; }
+            node = next;
+        }
+    }
+}
+
 void ReportGcEvidence(World w, mut ReportEvidence evidence) {
     foreach (let effect in w.Effects) {
         if (effect.Path.Count == 0) { continue; }
@@ -158,6 +181,7 @@ void ReportGcEvidence(World w, mut ReportEvidence evidence) {
             i += 1;
         }
         ReportCallbackPath(w, effect, mut links);
+        ReportEnclosingAllocations(w, last, mut links);
         evidence.Dependencies.TryAdd(ReportTarget(last, item.Target), List<Site>.From(move links));
     }
     foreach (let edge in w.Edges) {
@@ -168,6 +192,20 @@ void ReportGcEvidence(World w, mut ReportEvidence evidence) {
         if (body.Def >= 0) { origin = w.Location(body.Def); }
         evidence.Dependencies.TryAdd(ReportTarget(edge.At, caller.Target), [origin, edge.At]);
     }
+}
+
+// A loan or read covers the whole projected place. A backedge invalidates
+// the root identifier even if the projection has a wider syntax span.
+Site ReportMoveSite(World w, Access item) {
+    if (item.Related.File >= 0) {
+        foreach (let issue in w.Errors) {
+            let root = issue.At;
+            if (issue.Reason == "moved_on_backedge" && root.File == item.At.File &&
+                item.At.Start <= root.Start && root.End <= item.At.End &&
+                item.Def == w.Lookup(root)) { return root; }
+        }
+    }
+    return item.At;
 }
 
 ReportEvidence ReportCollect(World w) {
@@ -196,11 +234,12 @@ ReportEvidence ReportCollect(World w) {
             evidence.Captured.TryAdd(ReportCaptureKey(scope, capture.Def), capture);
         }
         foreach (let item in w.Accesses) {
-            if (!evidence.Wanted.Contains(item.At) || item.Action == "activate" ||
-                item.Action == "cancel" || item.Action == "release") { continue; }
+            if (item.Action == "activate" || item.Action == "cancel" || item.Action == "release") { continue; }
+            let site = ReportMoveSite(w, item);
+            if (!evidence.Wanted.Contains(site)) { continue; }
             evidence.Operations.Upsert(item.At, item);
             if (item.Related.File >= 0) {
-                evidence.Transfers.TryAdd(item.At, item.Related);
+                evidence.Transfers.TryAdd(site, item.Related);
                 evidence.Wanted.Add(item.Related);
             }
         }

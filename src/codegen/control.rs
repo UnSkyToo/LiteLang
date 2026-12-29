@@ -194,8 +194,11 @@ impl Emitter<'_, '_> {
             .ok_or("missing call error type")?;
         let error = self.slot(ty.clone());
         let mark = self.frame.cleanups.len();
+        let parent = self.frame.location;
+        self.locate(call.span)?;
         let flag = self.fallible_call(callee, args, dst, &error, call.span)?;
         self.unwind(mark);
+        self.frame.location = parent;
         Ok((flag, error))
     }
 
@@ -236,7 +239,8 @@ impl Emitter<'_, '_> {
             (value, tag, None)
         };
         let (bad, done) = (self.fresh(), self.fresh());
-        self.line(format!("switch i32 {tag}, label %{bad} ["));
+        // Attach metadata once, after the complete switch instruction.
+        writeln!(self.frame.body, "  switch i32 {tag}, label %{bad} [").unwrap();
         let mut labels = Vec::new();
         for arm in arms {
             let pattern = &arm.pattern.text;
@@ -246,14 +250,16 @@ impl Emitter<'_, '_> {
                 self.variant(&value.ty, pattern)?
             };
             let label = self.fresh();
-            self.line(format!("  i32 {tag}, label %{label}"));
+            writeln!(self.frame.body, "    i32 {tag}, label %{label}").unwrap();
             labels.push((label, tag, payload));
         }
         self.line("]");
         self.label(&bad);
         self.line("unreachable");
         let mut falls_through = false;
+        let parent = self.frame.location;
         for (arm, (label, tag, payload)) in arms.iter().zip(labels) {
+            self.locate(arm.pattern.span)?;
             self.label(&label);
             let mark = self.frame.cleanups.len();
             let locals = self.frame.locals.len();
@@ -290,6 +296,7 @@ impl Emitter<'_, '_> {
             self.frame.locals.truncate(locals);
             self.frame.cleanups.truncate(mark);
         }
+        self.frame.location = parent;
         if falls_through {
             self.label(&done);
         }

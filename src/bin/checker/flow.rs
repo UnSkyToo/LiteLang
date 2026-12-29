@@ -48,6 +48,44 @@ mod tests {
     }
 
     #[test]
+    fn repeated_move_blocks_the_projection_without_creating_a_result_owner() {
+        let src = "int Main(List<string> args) {
+            var b = ListBuilder<int>();
+            while (args.Count > 0) {
+                let n = b.Count;
+                let xs = List<int>.From(move b);
+            }
+            return 0;
+        }";
+        let rows = events(src, 1);
+        let receiver = src.find("b.Count").unwrap();
+        let moved = src.find("b);").unwrap();
+        let issue = rows
+            .iter()
+            .find(|r| r["code"] == "E0205" && r["start"] == receiver)
+            .unwrap();
+        assert_eq!(issue["end"], receiver + 1);
+        assert_eq!(issue["related"][0]["start"], moved);
+        assert_eq!(
+            issue["related"][1]["start"],
+            src.find("args.Count").unwrap()
+        );
+        let marked: Vec<_> = rows.iter().filter(|r| r["backedge"] == true).collect();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0]["mode"], "move");
+        assert_eq!(marked[0]["start"], moved);
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r["event"] == "Cleanup" && r["path"] == "xs")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r["event"] == "Cleanup" && r["path"] == "b")
+        );
+    }
+
+    #[test]
     fn denied_capture_has_a_declaration_but_no_loan_or_release() {
         for (environment, binding, allowed) in [
             ("borrow mut", "let", false),

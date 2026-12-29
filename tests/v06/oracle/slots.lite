@@ -1,0 +1,23 @@
+enum Fault { Bad }
+mutable type Acc { mut int Total; }
+
+int Add(int a, int b) { return a + b; }
+int Apply(int x, borrow fn(int) -> int fn) { return fn(x); }
+
+int Read(mut Acc acc, move ListBuilder<int> xs, int n) throws Fault {
+    if (n < 0) { throw Fault.Bad; }
+    acc.Total += xs[0];
+    return Add(acc.Total, n);
+}
+
+int Main() {
+    var acc = Acc(0);
+    var xs = ListBuilder<int>();
+    xs.Add(20);
+    let k = 2;
+    let n = Apply(20, [k] x => x + k);
+    return match (Read(mut acc, move xs, n)) {
+        Ok(v) => v,
+        Err(_) => 8
+    };
+}

@@ -1,6 +1,7 @@
 """Package an offline compiler, rebuild from its ZIP and measure native programs."""
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -21,10 +22,12 @@ import zipfile
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import check_delivery as delivery
-from check_delivery import DIST, DRIVERS, ROOT, VERSION, describe, digest
+from check_delivery import DIST, DRIVERS, FRONTENDS, RECORDS, ROOT, VERSION, describe, digest
+from release06.integrity import (describe_file, deterministic_zip, install, inventory, read_json,
+                                 regular, toolchain, unique)
 
 TARGET = ROOT / "target"
-WORK = TARGET / "v05/release"
+WORK = TARGET / "v06/delivery"
 CASES = {
     "add": (42, ""),
     "player": (0, "阿青 100 -> 90\n"),
@@ -34,11 +37,12 @@ CASES = {
     "parser": (0, ""),
     "resolver": (0, ""),
     "checker": (0, ""),
+    "native": (0, f"native {VERSION}\n"),
 }
 sizes = runpy.run_path(str(TOOLS / "cost_v03.py"))["sizes"]
 
 
-def run(*args, cwd=ROOT, code=0, env=None, data=b"", timeout=180):
+def run(*args, cwd=ROOT, code=0, env=None, data=b"", timeout=600):
     p = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout)
     if p.returncode != code:
         raise RuntimeError(f"{args} exited {p.returncode}, expected {code}\n{p.stdout[-4000:]!r}\n{p.stderr[-4000:]!r}")
@@ -49,7 +53,7 @@ def clean_build(folder, files):
     # Copy only repository inputs, including untracked candidate sources.
     # Cargo and its locked registry cache are external prerequisites.
     for name in sorted(files):
-        if name.startswith(("src/", "std/", "selfhost/", "examples/", ".cargo/", "runtime/")) or (
+        if name.startswith(("src/", "std/", "selfhost/", "examples/", ".cargo/", "runtime/", "tools/v06_", "tests/v06/")) or (
                 name in ("Cargo.toml", "Cargo.lock", "tools/llvm.py")):
             (folder / name).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / name, folder / name)
@@ -59,45 +63,60 @@ def clean_build(folder, files):
     run("cargo", "build", "--locked", "--offline", "--release", "--bins", cwd=folder, env=env, timeout=1800)
     seconds = round((time.perf_counter_ns() - start) / 1e9, 3)
     binaries = folder / "target/release"
-    for name in ("lite", *(t + "-reference" for t in DRIVERS)):
+    for name in ("lite", *(t + "-reference" for t in FRONTENDS)):
         assert (binaries / (name + ".exe")).is_file(), name
     return binaries, seconds
 
 
-def package(compiler, archive, files):
+def published_exe(build, output_dir):
+    # Rust canonical paths may start with the Windows extended prefix. Compare
+    # directory identities after resolving links, not strings with different prefixes.
+    exe = Path(build["output"]).resolve(strict=True)
+    assert build["publication"] == "published" and exe.samefile(build["artifacts"]["exe"])
+    assert any(parent.samefile(output_dir) for parent in exe.parents), exe
+    return exe
+
+
+def package(compiler, archive, files, clean):
     assert run(compiler, "--version").stdout.decode().strip() == f"lite {VERSION}"
     metadata = json.loads(run("cargo", "metadata", "--locked", "--offline", "--format-version", "1",
                               "--filter-platform", "x86_64-pc-windows-msvc").stdout)
     rust_docs = Path(run("rustc", "--print", "sysroot").stdout.decode().strip()) / "share/doc/rust"
-    llvm = TARGET / "llvm"
-    assert (llvm / "llvmlite/binding/llvmlite.dll").is_file(), "run tools/setup-llvm.ps1 first"
-    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
-        z.write(compiler, "lite.exe")
-        z.writestr("README.md", delivery.usage())
-        for name, source in sorted(delivery.kit_sources(files).items()):
-            z.write(ROOT / source, name)
-        for pkg in metadata["packages"]:
-            if pkg["source"] is not None:
-                path = Path(pkg["manifest_path"]).parent / "LICENSE-MIT"
-                z.write(path, f"licenses/{pkg['name']}-{pkg['version']}.txt")
-        for file in [rust_docs / "COPYRIGHT-library.html", *sorted((rust_docs / "licenses").glob("*.txt"))]:
-            z.write(file, f"licenses/rust/{file.name}")
-        for folder in ("llvmlite", "llvmlite.libs", "llvmlite-0.46.0.dist-info"):
-            for file in sorted((llvm / folder).rglob("*")):
-                rel = file.relative_to(llvm)
-                if file.is_file() and not {"tests", "__pycache__"}.intersection(rel.parts):
-                    z.write(file, (Path("llvm") / rel).as_posix())
-    # ZipInfo.from_file normalizes orig_filename using the host path
-    # separator. Reopen the finished directory to hash exactly the member
-    # names and bytes an offline reader sees, including on Windows.
-    with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("SHA256SUMS", delivery.checksum_list(z))
+    tools = toolchain(TARGET / "toolchain", ROOT / "runtime")
+    # Build the packaged driver from the clean checkout, with the exact kit tools.
+    env = {**build_environment(), "LITE_TOOLCHAIN": str(TARGET / "toolchain")}
+    args = ["build", "--project", "selfhost/lite.toml", "--target", "native", "--no-gc",
+            "--profile", "release", "--debug", "none", "--no-cache", "--reproducible", "--json", "--json-version", "2"]
+    build = json.loads(run(compiler, *args, cwd=clean, env=env, timeout=1800).stdout)
+    assert build["version"] == 2 and build["ok"] and build["backend"] == "seed", build
+    native = published_exe(build, clean / "selfhost/.lite")
+    assert build["target"] == "native" and build["cache"]["enabled"] is False, build
+    launch(native, "native", env=detached_environment())
+    licenses = {}
+    for pkg in metadata["packages"]:
+        if pkg["source"] is not None:
+            licenses[f"licenses/{pkg['name']}-{pkg['version']}.txt"] = Path(pkg["manifest_path"]).parent / "LICENSE-MIT"
+    for file in [rust_docs / "COPYRIGHT-library.html", *sorted((rust_docs / "licenses").glob("*.txt"))]:
+        licenses[f"licenses/rust/{file.name}"] = file
+    sources = {name: ROOT / source for name, source in delivery.kit_sources(files).items()}
+    deterministic_zip(archive, {"lite.exe": compiler, "native.exe": native, "README.md": delivery.usage(),
+                                **sources, **tools, **licenses}, checksums=True)
+    return dict(licenses={name: describe_file(file) for name, file in licenses.items()},
+                native_build=dict(argv=args, result=build), native_sha256=describe_file(native)["sha256"])
 
 
 def detached_environment():
     # These programs only need Windows and their explicit input files.
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TEMP", "TMP") if k in os.environ}
     env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
+    return env
+
+
+def build_environment():
+    env = detached_environment()
+    link = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostx64/x64/link.exe"
+    assert link.is_file() and os.environ["LIB"], "need x64 MSVC and Windows SDK"
+    env.update(LITE_LINK=str(link), LIB=os.environ["LIB"])
     return env
 
 
@@ -126,7 +145,7 @@ def launch(exe, name, probe=False, env=None):
             assert any(e["event"] == "Expression" and e["start"] == 32 and e["type"] == "int"
                        for e in records)
     else:
-        p = run(exe, cwd=exe.parent, code=code, env=env)
+        p = run(exe, *(["--version"] if name == "native" else []), cwd=exe.parent, code=code, env=env)
         if name == "parser":
             assert [json.loads(s) for s in p.stdout.splitlines()] == [
                 dict(event="Node", kind="File", role="root", start=0, end=0, children=0),
@@ -152,10 +171,13 @@ def inspect(exe, build_dir, name):
     assert b"8664 machine" in headers
     imports = run("dumpbin.exe", "/dependents", exe).stdout
     deps = re.findall(rb"(?im)^\s*([\w.-]+\.dll)\s*$", imports)
-    assert [s.upper() for s in deps] == [b"KERNEL32.DLL"], imports
+    allowed = {b"KERNEL32.DLL"}
+    if name in ("resolver", "checker", "native"):
+        allowed.update((b"BCRYPT.DLL", b"NTDLL.DLL"))
+    assert b"KERNEL32.DLL" in {s.upper() for s in deps} <= allowed, imports
     gc = name == "cycle"
     io = name in ("player", "builder", *DRIVERS)
-    lists = name in ("parser", "resolver", "checker")
+    lists = name in ("parser", "resolver", "checker", "native")
     mapping = (build_dir / "program.map").read_bytes().lower()
     ir = (build_dir / "program.ll").read_bytes()
     assert (b"gc.obj" in mapping) == (b"lite_gc_" in mapping) == gc
@@ -167,20 +189,27 @@ def inspect(exe, build_dir, name):
     assert (build_dir / "list.obj").is_file() == (b"list.obj" in mapping.split()) == lists
     assert (b"@lite_list_" in ir) == lists
     for obj in ("fs.obj","args.obj","table.obj"):
-        assert (build_dir / obj).is_file() == (obj.encode() in mapping.split()) == (name in ("resolver", "checker"))
+        assert (build_dir / obj).is_file() == (obj.encode() in mapping.split()) == (name in ("resolver", "checker", "native"))
     assert b"@lite_report" not in ir and b"lite_gc_probe" not in mapping
     if not gc:
         # Relink only the actual dependencies, with no GC object available.
         only_core = build_dir.parent / (name + "-relink")
         only_core.mkdir()
         objects = ["program.obj", "core.obj"] + (["io.obj"] if io else []) + (["list.obj"] if lists else [])
-        if name in ("resolver", "checker"):
+        if name in ("resolver", "checker", "native"):
             objects.extend(["fs.obj","args.obj","table.obj"])
+        # Additional Windows runtime members are pulled only by reachable uses.
+        for stem in ("process", "debug", "write", "env", "binary"):
+            obj = stem + ".obj"
+            if (build_dir / obj).is_file():
+                assert obj.encode() in mapping.split(), obj
+                objects.append(obj)
         assert sorted(objects) == sorted(f.name for f in build_dir.glob("*.obj")), name
         for file in objects:
             shutil.copyfile(build_dir / file, only_core / file)
+        runtime = build_dir.parents[2] / "toolchain/lib/lite_rt.lib"
         run("link.exe", "/nologo", "/out:again.exe", "/map:again.map", "/subsystem:console", "/stack:67108864",
-            *objects, cwd=only_core)
+            *objects, runtime, "kernel32.lib", "bcrypt.lib", "ntdll.lib", cwd=only_core)
         assert b"lite_gc_" not in (only_core / "again.map").read_bytes().lower()
         if name == "unused":
             assert not run(only_core / "again.exe", cwd=only_core).stdout
@@ -277,31 +306,57 @@ def documented_queries(isolated, examples, env):
     return evidence
 
 
+def practice_inputs(folder):
+    # Replay the v0.5 refactorings on the exact four-target source shape they edit.
+    # Fetch tracked blobs directly. Never execute scripts from an unverified ZIP.
+    names = delivery.git("ls-tree", "-r", "--name-only", "-z", "2bbf492",
+                         "selfhost", "std", "tests/v04_protocol", "tools/practice_v05.py").decode().split("\0")[:-1]
+    requests = "".join(f"2bbf492:{name}\n" for name in names).encode()
+    stream = io.BytesIO(subprocess.check_output(["git", "cat-file", "--batch"], cwd=ROOT, input=requests))
+    for name in names:
+        _, kind, size = stream.readline().split()
+        data = stream.read(int(size))
+        assert kind == b"blob" and stream.read(1) == b"\n", name
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    assert len(list((folder / "selfhost/src").rglob("*.lite"))) == 67
+    for name in ("checker", "fixtures/v03", "fixtures/v04", "v04_names", "v04_provider"):
+        shutil.copytree(ROOT / "tests" / name, folder / "tests" / name,
+                        ignore=shutil.ignore_patterns(".lite", "__pycache__", "*.exe"))
+    for name in ("checker_bench.py", "parse_bench.py", "cost_v03.py"):
+        shutil.copyfile(TOOLS / name, folder / "tools" / name)
+    # The frozen loader embeds v0.5's exact standard-library bytes. In
+    # particular the scope of std.env ends at 212, before the new API.
+    assert len((folder / "std/env.lite").read_bytes()) == 212
+
+
 def prepare_harnesses(clean, stage):
-    # Run A29 against the staged ZIPs, even when dist/ holds an older candidate.
+    # Run v0.5 A29 against the staged ZIPs, even when dist/ holds an older candidate.
     # Its ROOT comes from __file__. Copy its inputs and the historical drivers
     # next to the clean sources. Do not install any tools beside the samples.
     for folder in ("checker", "fixtures/v04", "cost", "ai_v04", "v04_perf", "v04_names",
-                   "fixtures/v03"):
+                   "fixtures/v03", "ai_v05"):
         shutil.copytree(ROOT / "tests" / folder, clean / "tests" / folder,
                         ignore=shutil.ignore_patterns(".lite", "__pycache__", "*.exe"))
     for name in ("history-0.4.0/resolve.json", "lite-0.4.0-windows-x64.zip",
                  "lite-samples-0.4.0-windows-x64.zip", delivery.KIT, delivery.SAMPLES):
         dest = clean / "dist" / name
         dest.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile((stage if name in (delivery.KIT, delivery.SAMPLES) else DIST) / name, dest)
+        shutil.copyfile((stage.parent if name in (delivery.KIT, delivery.SAMPLES) else DIST) / name, dest)
     tools = {}
-    for script in ("checker_bench", "parse_bench", "trials_v04", "cost_v03", "resolver_bench"):
+    for script in ("checker_bench", "parse_bench", "trials_v04", "trials_v05", "cost_v03", "resolver_bench"):
         path = TOOLS / (script + ".py")
         code = path.read_bytes()
-        if script in ("trials_v04", "cost_v03", "resolver_bench"):
+        if script != "parse_bench":
             # The old harnesses pin the seed version, independently of the
             # corpus version. Retarget just their exact --version string in
             # the disposable copy, retaining the strict equality and all tests.
             pin = f"lite {VERSION}".encode()
             code = code.replace(b'"lite 0.4.0"', b'"' + pin + b'"')
             code = code.replace(b"expected lite 0.4.0,", b"expected " + pin + b",")
-            assert pin in code and b"lite 0.4.0" not in code, path
+            code = code.replace(b'"lite 0.5.0"', b'"' + pin + b'"')
+            assert pin in code and b"lite 0.4.0" not in code and b"lite 0.5.0" not in code, path
         target = clean / "tools" / path.name
         target.write_bytes(code)
         if script != "parse_bench":
@@ -310,20 +365,16 @@ def prepare_harnesses(clean, stage):
 
 
 def verify(work, clean, stage):
-    package_path, samples = stage / delivery.KIT, stage / delivery.SAMPLES
+    package_path, samples = stage.parent / delivery.KIT, stage.parent / delivery.SAMPLES
     with zipfile.ZipFile(package_path) as archive:
-        assert archive.testzip() is None
+        inventory(archive)
         assert archive.read("SHA256SUMS") == delivery.checksum_list(archive)
         archive.extractall(work)
         package_bytes = sum(info.file_size for info in archive.infolist())
     compiler = work / "lite.exe"
     src = work / "examples"
-    env = {**os.environ, "LITE_PYTHON": sys.executable}
-    env.pop("LITE_LLC", None)
-    # The compiler must work without the source tree on PATH or an adjacent
-    # std/ directory. Only the embedded standard modules are trusted.
-    env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
-                                  if str(ROOT).lower() not in p.lower())
+    env = build_environment()
+    # Only embedded standard modules are trusted. Offline queries need no build tools.
     alone = work.parent / "compiler-only"
     alone.mkdir()
     isolated = alone / "lite.exe"
@@ -331,7 +382,7 @@ def verify(work, clean, stage):
     detached = detached_environment()
     disabled = {**detached, "LITE_PYTHON": str(alone / "missing.exe"), "LITE_LLC": str(alone / "missing.exe")}
     assert run(isolated, "--version", cwd=alone, env=disabled).stdout == f"lite {VERSION}\n".encode()
-    for module in ("std.io", "std.ascii", "std.identity", "std.env", "std.fs", "std.path"):
+    for module in ("std.io", "std.ascii", "std.identity", "std.env", "std.fs", "std.path", "std.binary", "std.process"):
         api = json.loads(run(isolated, "api", module, "--json", cwd=alone, env=disabled).stdout)
         assert api["stdlib_version"] == VERSION and not api["requires_gc"]
     manifest = work / "selfhost/lite.toml"
@@ -344,6 +395,17 @@ def verify(work, clean, stage):
             assert status["version"] == 1 and status["ok"] and not status["truncated"], status
             assert sorted(t["target"] for t in status["targets"]) == sorted(DRIVERS), status
             assert all(t["ok"] and not t["requires_gc"] for t in status["targets"]), status
+    # All three historical callers remain. The MIR query scanner is the fourth.
+    # Check the exact original spans so a duplicate cannot hide a missing use.
+    next_calls = {
+        ("src/cmd/lexer/main.lite", 4479),
+        ("src/semantics/resolve/headers.lite", 5112),
+        ("src/syntax/parse/parse.lite", 933),
+        ("src/semantics/check/mir_query.lite", 1100),
+    }
+    next_edits = next_calls | {("src/syntax/scanner/scan.lite", 4032)}
+    for filename, start in next_edits:
+        assert (manifest.parent / filename).read_bytes()[start:start + 4] == b"Next"
     for verb in ("definition", "references", "resolve", "implementations", "context", "impact", "rename"):
         symbol = "semantics.source.SourceProvider" if verb == "implementations" else "syntax.scanner.Next"
         options = {"context": ["--intent", "change-signature"], "rename": ["--to", "Advance"]}.get(verb, [])
@@ -351,9 +413,11 @@ def verify(work, clean, stage):
                                 "--symbol", symbol, *options, "--json", cwd=alone, env=disabled).stdout)
         assert answer["coverage"]["complete"] and answer["query"] == verb
         if verb == "rename":
-            assert not answer["applied"] and len(answer["changeset"]["files"]) == 4
+            edits = [(f["file"], edit["start"]) for f in answer["changeset"]["files"] for edit in f["edits"]]
+            assert not answer["applied"] and len(edits) == len(next_edits) and set(edits) == next_edits
         if verb == "references":
-            assert len(answer["references"]) == 3
+            uses = [(ref["file"], ref["start"]) for ref in answer["references"] if ref["role"] == "call"]
+            assert len(answer["references"]) == len(uses) == len(next_calls) and set(uses) == next_calls
         if verb == "implementations":
             assert len(answer["implementations"]) == 2
     migration = migration_checks(compiler, work, isolated, disabled, env)
@@ -399,44 +463,46 @@ def verify(work, clean, stage):
         "system": platform.platform(), "cpu": platform.processor(),
         "rust": run("rustc", "--version").stdout.decode().strip(),
         "cargo": run("cargo", "--version").stdout.decode().strip(),
-        "python": platform.python_version(), "llvm": "20.1.8 (llvmlite 0.46.0)",
+        "python": platform.python_version(), "llvm": "20.1.8 (opt, llc, lld-link)",
         "msvc": re.search(rb"\d+\.\d+\.\d+(?:\.\d+)?", run("cl.exe", "/?").stderr)[0].decode(),
         "sdk": os.getenv("WindowsSDKVersion", "").rstrip("\\"), "compiler_bytes": compiler.stat().st_size,
         "version": VERSION, "compiler_sha256": digest(compiler.read_bytes()), "migration": migration,
         "offline_queries": queries,
         "package_bytes": package_bytes, "package_zip_bytes": package_path.stat().st_size,
-        "programs": {},
+        "programs": {}, "link_environment": {"link": env["LITE_LINK"], "lib": env["LIB"].split(";")},
+        "native_sha256": describe_file(work / "native.exe")["sha256"],
     }
-    with zipfile.ZipFile(samples, "x", zipfile.ZIP_DEFLATED) as archive:
-        for name in CASES:
-            folder = work / "selfhost" if name in DRIVERS else src
-            build_dir = folder / ".lite" / name
-            exe = (build_dir if name in DRIVERS else folder) / (name + ".exe")
-            flags = [] if name == "cycle" else ["--no-gc"]
-            build(name, *flags, "--test-runtime")
-            probes = launch(exe, name, probe=True)
-            counts = re.fullmatch(r"lite:alloc calls=(\d+) live=0", probes[-1])
-            assert counts, probes
-            if name == "cycle":
-                assert probes[:-1] == ["lite:gc live=2", "lite:gc live=0"]
-            else:
-                assert len(probes) == 1
-            # One warm-up build/run before each series. Timings include
-            # process startup and output capture; probes are always disabled.
-            build(name, *flags)
-            launch(exe, name)
-            builds = measure(lambda: build(name, *flags), 5)
-            imports = inspect(exe, build_dir, name)
-            launch(exe, name)
-            launches = measure(lambda: launch(exe, name), 21)
-            result["programs"][name] = {
-                "build": builds, "run": launches, **sizes(exe), "sha256": digest(exe.read_bytes()),
-                "imports": imports, "extra_deployment_bytes": 0,
-                "alloc_calls": int(counts[1]), "probes": probes, "exit": CASES[name][0],
-                "objects": sorted(p.name for p in build_dir.glob("*.obj")),
-                "instances": len(json.loads((build_dir / "instances.json").read_bytes())),
-            }
-            archive.write(exe, exe.name)
+    sample_files = {}
+    for name in CASES:
+        folder = work / "selfhost" if name in DRIVERS else src
+        build_dir = folder / ".lite" / name
+        exe = (build_dir if name in DRIVERS else folder) / (name + ".exe")
+        flags = [] if name == "cycle" else ["--no-gc"]
+        build(name, *flags, "--test-runtime")
+        probes = launch(exe, name, probe=True)
+        counts = re.fullmatch(r"lite:alloc calls=(\d+) live=0", probes[-1])
+        assert counts, probes
+        if name == "cycle":
+            assert probes[:-1] == ["lite:gc live=2", "lite:gc live=0"]
+        else:
+            assert len(probes) == 1
+        # One warm-up build/run before each series. Timings include
+        # process startup and output capture; probes are always disabled.
+        build(name, *flags)
+        launch(exe, name)
+        builds = measure(lambda: build(name, *flags), 5)
+        imports = inspect(exe, build_dir, name)
+        launch(exe, name)
+        launches = measure(lambda: launch(exe, name), 21)
+        result["programs"][name] = {
+            "build": builds, "run": launches, **sizes(exe), "sha256": digest(exe.read_bytes()),
+            "imports": imports, "extra_deployment_bytes": 0,
+            "alloc_calls": int(counts[1]), "probes": probes, "exit": CASES[name][0],
+            "objects": sorted(p.name for p in build_dir.glob("*.obj")),
+            "instances": len(json.loads((build_dir / "instances.json").read_bytes())),
+        }
+        sample_files[exe.name] = exe
+    deterministic_zip(samples, sample_files)
 
     cycle = (src / "cycle.lite").read_text(encoding="utf-8")
     source = src / "dependency.lite"
@@ -453,14 +519,14 @@ def verify(work, clean, stage):
     result["samples_zip_bytes"] = samples.stat().st_size
     isolated_tools = work.parent / "独立 程序"
     with zipfile.ZipFile(samples) as archive:
-        assert archive.testzip() is None
+        assert inventory(archive) == set(sample_files)
         for name in CASES:
             output = isolated_tools / name
             archive.extract(name + ".exe", output)
             launch(output / (name + ".exe"), name, env=detached)
-    references = {n: clean / f"target/release/{n}-reference.exe" for n in DRIVERS}
+    references = {n: clean / f"target/release/{n}-reference.exe" for n in FRONTENDS}
     result["references"] = {k: describe(p.read_bytes()) for k, p in references.items()}
-    binaries = {n: isolated_tools / n / (n + ".exe") for n in DRIVERS}
+    binaries = {n: isolated_tools / n / (n + ".exe") for n in FRONTENDS}
     # Only the copied manifest and raw sources are visible in the working directory.
     standalone = work.parent / "独立 源码"
     shutil.copytree(work / "selfhost/src", standalone / "src")
@@ -526,28 +592,99 @@ def verify(work, clean, stage):
         p = run(identity / (name + ".exe"), cwd=identity)
         assert p.stdout == (text + "\n").encode() and p.stderr.strip().endswith(b"live=0"), p
         result["identity"][name] = p.stderr.decode().strip()
-    run_reports(work, clean, stage, env, binaries, references, result)
+    rebuild_lexer(work, stage, sources, binaries["lexer"], env)
+    # The test harnesses themselves require Python, Cargo and the MSVC developer shell.
+    harness_env = os.environ.copy()
+    for key in ("LITE_PYTHON", "LITE_TOOLCHAIN", "LITE_LLC", "LITE_OPT", "LITE_NATIVE", "LITE_LINK", "LITE_LLD"):
+        harness_env.pop(key, None)
+    run_reports(work, clean, stage, harness_env, binaries, references, result)
     return result
+
+
+def write_json(path, data):
+    path.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
+
+
+def rebuild_lexer(work, stage, sources, seed_lexer, env):
+    # A35 is a package check. A32 separately traces the entire build process tree.
+    root = work.parent / "独立 重建"
+    root.mkdir()
+    manifest = "selfhost/lite.toml"
+    lock = "selfhost/lite.toolchain.lock"
+    driver = root / "native.exe"
+    lock_args = ["toolchain", "lock", "--project", manifest]
+    run(work / "lite.exe", *lock_args, cwd=work, env=env)
+    for name in ("native.exe", manifest, lock):
+        (root / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(work / name, root / name)
+    for name in ("selfhost/src", "std", "toolchain"):
+        shutil.copytree(work / name, root / name)
+    assert not (root / "lite.exe").exists() and not (root / "selfhost/.lite").exists()
+    args = ["build", "--project", manifest, "--target", "lexer", "--no-gc", "--profile", "release",
+            "--locked", "--reproducible", "--no-cache", "--json", "--json-version", "2"]
+    built = subprocess.run([driver, *args], cwd=root, env=env, input=b"", capture_output=True, timeout=1800)
+    (root / "build.json").write_bytes(built.stdout)
+    (root / "build.stderr").write_bytes(built.stderr)
+    write_json(root / "invocation.json", dict(argv=[str(driver), *args], exit=built.returncode))
+    if built.returncode:
+        raise RuntimeError(f"native build exited {built.returncode} in {root}: {built.stdout[:1024]!r}")
+    status = json.loads(built.stdout, object_pairs_hook=unique)
+    assert status["version"] == 2 and status["ok"] is True and status["backend"] == "selfhost", status
+    exe = published_exe(status, root / "selfhost/.lite")
+    assert status["cache"] == "disabled" and status["status"] == "passed" and status["target"] == "lexer"
+    assert status["config"]["no_gc"] and not status["config"]["gc"]
+    assert status["config"]["locked"] and status["config"]["reproducible"]
+    pointer = read_json(Path(status["manifest"]))
+    for key in ("generation", "output", "sha256", "artifacts", "backend", "snapshot"):
+        assert pointer[key] == status[key], key
+    for key in ("exe", "ir", "object", "map", "instances"):
+        path = Path(status["artifacts"][key])
+        assert path.parent.samefile(exe.parent) and describe_file(path)["sha256"] == status["sha256"][key], key
+    assert b"lite_gc_" not in Path(status["artifacts"]["map"]).read_bytes().lower()
+    assert not built.stderr and (root / lock).read_bytes() == (work / lock).read_bytes()
+    detached = detached_environment()
+    launch(exe, "lexer", env=detached)
+    arrow = run(exe, cwd=root, env=detached, data=b"->")
+    assert not arrow.stderr and [json.loads(line) for line in arrow.stdout.splitlines()] == [
+        {"kind": "Symbol", "start": 0, "end": 2}, {"kind": "Eof", "start": 2, "end": 2}]
+    streams = {}
+    for source in sources:
+        data = source.read_bytes()
+        actual = run(exe, cwd=root, env=detached, data=data)
+        expected = run(seed_lexer, cwd=root, env=detached, data=data)
+        if actual.stderr or expected.stderr or actual.stdout != expected.stdout:
+            for name, output in (("expected", expected), ("actual", actual)):
+                (root / (name + ".out")).write_bytes(output.stdout)
+                (root / (name + ".err")).write_bytes(output.stderr)
+            at = next((i for i, (a, b) in enumerate(zip(actual.stdout, expected.stdout)) if a != b),
+                      min(len(actual.stdout), len(expected.stdout)))
+            raise ValueError(f"reconstructed lexer differs on {source} at byte {at}")
+        streams[source.relative_to(work.parent).as_posix()] = dict(source=describe(data), events=describe(actual.stdout))
+    write_json(stage / "native-rebuild.json", dict(status="passed", native_sha256=describe_file(driver)["sha256"],
+               lock_argv=lock_args, lock=(root / lock).read_text(encoding="utf8"), argv=args, build=status,
+               lexer=describe_file(exe), arrow=arrow.stdout.decode(), compared_files=len(streams), streams=streams))
 
 
 def run_reports(work, clean, stage, env, binaries, references, result):
     compiler = work / "lite.exe"
     manifest = work / "selfhost/lite.toml"
-    package_path, samples = stage / delivery.KIT, stage / delivery.SAMPLES
+    package_path, samples = stage.parent / delivery.KIT, stage.parent / delivery.SAMPLES
     # Keep v0.4's exact three-target source shape and recorded edit positions.
     legacy_project = work / "tests/fixtures/v04/selfhost/lite.toml"
-    result["reports"] = {}
+    result["reports"] = {"native-rebuild.json": describe_file(stage / "native-rebuild.json")}
     result["commands"] = []
     legacy_tools = prepare_harnesses(clean, stage)
+    practice = clean.parent / "v05"
+    practice_inputs(practice)
     for tool, name, args in (
         ("history_v04", "checker-history", ["--reference", references["checker"],
                                             "--checker", binaries["checker"], "--lite", compiler, "--reports"]),
         ("checker_hand", "checker-hand", ["--reference", references["checker"],
                                           "--checker", binaries["checker"], "--lite", compiler, "--native"]),
-        ("practice_v05", "practice-v05", ["--lite", compiler, "--source", manifest.parent]),
+        ("practice_v05", "practice-v05", ["--lite", compiler, "--source", practice / "selfhost"]),
     ):
         print(f"Running {tool} ...", flush=True)
-        script = TOOLS / f"{tool}.py"
+        script = (practice / "tools" if tool == "practice_v05" else TOOLS) / f"{tool}.py"
         argv = [sys.executable, "-I", "-X", "utf8", script, *args]
         start = time.monotonic()
         p = run(*argv, env=env, cwd=ROOT, timeout=1800)
@@ -608,7 +745,7 @@ def run_reports(work, clean, stage, env, binaries, references, result):
         result["reports"][path.name] = describe(raw)
         obj = json.loads(raw)
         assert obj, path
-        if script in legacy_tools:
+        if script in legacy_tools and script != "trials_v05":
             assert obj["compiler"] == f"lite {VERSION}", path
         if report in ("cost", "resolve"):
             assert obj["compiler_sha256"] == result["compiler_sha256"], path
@@ -673,19 +810,54 @@ def run_reports(work, clean, stage, env, binaries, references, result):
                                               for c in dual if not c["name"].startswith("generated-")}}
         result[report] = obj
 
+    for label, option, source in (("history", "--baseline", TARGET / "v06/baseline.zip"),
+                                  ("current", "--reports", stage)):
+        path = stage / f"events-{label}.json"
+        script = TOOLS / "v06_events.py"
+        args = [sys.executable, "-I", "-X", "utf8", script, option, source, "--out", path]
+        start = time.monotonic()
+        p = run(*args, env=env, cwd=ROOT, timeout=7200)
+        result["commands"].append(dict(argv=list(map(str, args)), script=describe_file(script),
+                                       exit=p.returncode, seconds=round(time.monotonic() - start, 3),
+                                       stdout=p.stdout.decode(), stderr=p.stderr.decode()))
+        assert read_json(path)["ok"] is True, path
+        result["reports"][path.name] = describe_file(path)
 
-def publish(stage, report):
-    # Keep old archives and every versioned baseline in place. Only install
-    # files from this run, after validating both ZIPs and the raw reports.
-    copies = DIST / delivery.RECORDS
-    copies.mkdir(exist_ok=True)
-    for name in [delivery.KIT, delivery.SAMPLES, *report["reports"], "baseline.json"]:
-        source = stage / name
-        if name.endswith(".json"):
-            duplicate = stage / (name + ".copy")
-            shutil.copyfile(source, duplicate)
-            duplicate.replace(copies / name)
-        source.replace(DIST / name)
+
+def finalize(stage, index):
+    stage = stage.absolute()
+    assert stage.parent == WORK and stage.name.startswith("candidate-"), "not a release staging directory"
+    files = delivery.source_files()
+    delivery.check_sources(files)
+    delivery.check_final_docs(files)
+    release = delivery.check_packages(files, stage)
+    records = stage / RECORDS
+    if not index.is_file():
+        raise ValueError(f"no A01-A36 evidence at {index}. After review use "
+                         f'python -I tools/release.py --finalize "{stage}" --evidence <index>')
+    # Validate the exact bytes before installing them, including on a retry.
+    data = index.read_bytes()
+    evidence = json.loads(data, object_pairs_hook=unique)
+    delivery.check_evidence(evidence, read_json(records / "baseline.json"), ROOT, stage)
+    for name in ("evidence.json", "delivery.json"):
+        dest = records / name
+        if os.path.lexists(dest):
+            assert regular(dest).st_nlink == 1, dest
+        with tempfile.NamedTemporaryFile(dir=stage, prefix=name, delete=False) as out:
+            temp = Path(out.name)
+            if name == "delivery.json":
+                out.write((json.dumps(delivery.receipt(stage, release), indent=2) + "\n").encode())
+            else:
+                out.write(data)
+        temp.replace(dest)
+    # Recheck the staged bytes immediately before the no-overwrite renames.
+    for name, expected in release["archives"].items():
+        assert describe_file(stage / name) == expected, name
+    for name, expected in {**release["reports"], "baseline.json": release["baseline"]}.items():
+        assert describe_file(records / name) == expected, name
+    assert read_json(records / "delivery.json") == delivery.receipt(stage, release)
+    assert delivery.fingerprint(delivery.source_files()) == evidence["sources_sha256"], "source changed during review"
+    install(stage, DIST)
 
 
 def main():
@@ -694,42 +866,53 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checks", type=Path, help="PowerShell check log from tools/verify.ps1 -Release")
     parser.add_argument("--source-sha256", help="worktree digest taken before the PowerShell checks")
+    parser.add_argument("--finalize", type=Path, help="recheck and install an already verified staging directory")
+    parser.add_argument("--evidence", type=Path, default=TARGET / "v06/evidence.json")
     args = parser.parse_args()
+    if args.finalize:
+        if args.checks or args.source_sha256:
+            parser.error("--finalize uses the original embedded verification log")
+        finalize(args.finalize, args.evidence)
+        return
     if bool(args.checks) != bool(args.source_sha256):
         parser.error("--checks and --source-sha256 must be supplied together")
     checks = []
     if args.checks:
-        checks = [json.loads(row) for row in args.checks.read_bytes().splitlines()]
+        checks = [json.loads(row, object_pairs_hook=unique) for row in args.checks.read_bytes().splitlines()]
         delivery.check_log(checks, args.source_sha256)
     delivery.check_history()
     files = delivery.source_files()
     before = delivery.fingerprint(files)
     if checks:
         assert before == args.source_sha256, "sources changed since verification started"
+        delivery.check_final_docs(files)
     assert set(CASES) == set(delivery.PROGRAMS)
-    for name in ("checker_bench", "checker_conformance"):
-        assert (TOOLS / f"{name}.py").is_file(), name
+    toolchain(TARGET / "toolchain", ROOT / "runtime")
     WORK.mkdir(exist_ok=True, parents=True)
     stage = Path(tempfile.mkdtemp(dir=WORK, prefix="candidate-"))
-    print("Candidate reports (kept on failure):", stage, flush=True)
+    records = stage / RECORDS
+    records.mkdir()
+    print("Staging directory (kept on failure):", stage, flush=True)
     try:
-        with tempfile.TemporaryDirectory(dir=WORK, prefix="干净 构建 ") as directory:
-            clean = Path(directory) / "clean"
-            binaries, seconds = clean_build(clean, files)
-            package(binaries / "lite.exe", stage / delivery.KIT, files)
-            archives = {delivery.KIT: describe((stage / delivery.KIT).read_bytes())}
-            report = verify(Path(directory) / "解压 复测", clean, stage)
-            assert report["compiler_sha256"] == digest((binaries / "lite.exe").read_bytes())
-            assert sorted(files) == sorted(delivery.source_files()), "release input file set changed"
-            archives[delivery.SAMPLES] = describe((stage / delivery.SAMPLES).read_bytes())
-            report.update(clean_cargo_build_seconds=seconds, sources_sha256=before,
-                          archives=archives, checks=checks, command=list(sys.argv))
-        (stage / "baseline.json").write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode())
-        delivery.check_packages(files, stage)
+        # Retain the actual harness inputs, measurements and first failure for review.
+        directory = stage / "干净 构建"
+        clean = directory / "clean"
+        binaries, seconds = clean_build(clean, files)
+        kit = package(binaries / "lite.exe", stage / delivery.KIT, files, clean)
+        archives = {delivery.KIT: describe_file(stage / delivery.KIT)}
+        report = verify(directory / "解压 复测", clean, records)
+        assert report["compiler_sha256"] == describe_file(binaries / "lite.exe")["sha256"]
+        assert report["native_sha256"] == kit["native_sha256"]
+        assert files == delivery.source_files(), "release input file set changed"
+        archives[delivery.SAMPLES] = describe_file(stage / delivery.SAMPLES)
+        report.update(clean_cargo_build_seconds=seconds, sources_sha256=before, archives=archives,
+                      checks=checks, command=list(sys.argv), **kit)
+        write_json(records / "baseline.json", report)
+        print("Staged archives:", json.dumps(archives), flush=True)
         if checks:
-            delivery.check_final_docs(files)
-            publish(stage, report)
+            finalize(stage, args.evidence)
         else:
+            delivery.check_packages(files, stage, staged=True)
             print("Staged only. Use tools/verify.ps1 -Release for a complete run.")
     except Exception:
         (stage / "failure.txt").write_text(traceback.format_exc(), encoding="utf8")

@@ -1,0 +1,52 @@
+// Empty strings denote omitted fields. Explicit empty values in the
+// manifest are rejected before a BuildOptions can be returned.
+pub type BuildOptions {
+    pub string Platform;
+    pub string Gc;
+    pub string Dev;
+    pub string Release;
+}
+
+pub type BuildConfig {
+    pub string Platform;
+    pub string Profile;
+    pub string Optimize;
+    pub bool NoGc;
+}
+
+pub BuildOptions DefaultBuildOptions() {
+    return BuildOptions("", "", "", "");
+}
+
+bool Optimization(string value) {
+    return value == "fast-build" || value == "speed" || value == "size";
+}
+
+// The command parser rejects duplicate flags and missing arguments.
+// A profile is only selected by an explicit request.
+pub BuildConfig ResolveBuild(BuildOptions options, string platform, string profile,
+                             string optimize, bool noGc) throws SourceError {
+    var machine = platform;
+    if (machine == "") { machine = options.Platform; }
+    if (machine == "") { machine = "windows-x64"; }
+    if (machine != "windows-x64") { throw SourceError.Failure("invalid --platform"); }
+
+    var selected = profile;
+    var policy = "legacy";
+    if (profile == "") {
+        selected = "legacy";
+    } else if (profile == "dev") {
+        policy = options.Dev;
+        if (policy == "") { policy = "fast-build"; }
+    } else if (profile == "release") {
+        policy = options.Release;
+        if (policy == "") { policy = "speed"; }
+    } else {
+        throw SourceError.Failure("invalid --profile");
+    }
+    if (optimize != "") {
+        if (!Optimization(optimize)) { throw SourceError.Failure("invalid --optimize"); }
+        policy = optimize;
+    }
+    return BuildConfig(machine, selected, policy, noGc || options.Gc == "forbid");
+}

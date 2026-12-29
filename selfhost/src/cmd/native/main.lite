@@ -1,0 +1,5 @@
+import driver;
+
+int Main(List<string> args) {
+    return driver.Run(args);
+}

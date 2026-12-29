@@ -1,0 +1,6 @@
+int Length(string s) { return s.ByteLength; }
+
+int Main() {
+    let s = "Li" + "te";
+    return 38 + Length(s);
+}

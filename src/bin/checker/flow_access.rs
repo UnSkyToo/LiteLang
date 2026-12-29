@@ -81,7 +81,7 @@ impl Accesses<'_, '_> {
         let mut data = json!({"mode":mode,"path":p.path,"declaration":self.view.definition(p.def),
             "related":related.map(|site|self.view.s.location(site)),
             "ordinal":ordinal(&mut self.ordinals,at)});
-        if p.backedge && !matches!(mode, "activate" | "cancel" | "release" | "reinitialize") {
+        if p.backedge && mode == "move" {
             data["backedge"] = json!(true);
         }
         self.rows.add("Access", at, data);

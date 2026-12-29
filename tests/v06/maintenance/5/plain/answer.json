@@ -1,0 +1,6 @@
+{
+  "diagnosis": "诊断报告清理后的 MIR 缺少根 3。MFPrepare 显式排除了所有 Temp，导致自有且布局要求追踪的临时槽也无法登记。由触发式推断，首个 Leaf 的结果可能保存在这样的槽中，分配第二个 Leaf 或 Pair 前发生收集时，先前的实参仍需可达。",
+  "before": "            if (MFOwn(local) && local.Kind != MStorage.Temp && s.Abi.Get(local.Type).Trace) {",
+  "after": "            if (MFOwn(local) && s.Abi.Get(local.Type).Trace) {",
+  "proof": "仅去掉对 Temp 的排除。s.Gc 为假时仍跳过整个登记循环。启用 GC 时，非临时槽的判定不变，临时槽只在自有且需追踪时按原行号加入 s.Roots。按题述，入口注册的根使收集器能在后续分配前追踪槽中已有的实参，退出时仍逆序撤销。收集和验证逻辑均未改动。以上为静态推断，未运行测试。"
+}

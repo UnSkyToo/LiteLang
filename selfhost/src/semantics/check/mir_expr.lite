@@ -1,0 +1,132 @@
+import syntax.ast;
+
+// A location is not yet a copy. Only a whole compiler-owned temporary
+// can change hands implicitly. Projections keep the owner's duty intact.
+bool MExprTemporary(MBuilder b, MPlace p) {
+    if (!MPresent(p) || p.Path.Count != 0) { return false; }
+    return match (b.Locals[p.Root.Row].Kind) {
+        MStorage.Temp => true,
+        MStorage.Input(_) => false,
+        MStorage.Capture(_) => false,
+        MStorage.Binding => false,
+        MStorage.Value(_) => false
+    };
+}
+
+MArg MTake(MBuilder b, MPlace p) {
+    if (MExprTemporary(b, p)) { return MMove(p); }
+    return MCopy(p);
+}
+
+MPlace MExprResult(mut MBuilder b, Ty t, MOp op, List<MArg> args, Site at, string role) {
+    if (b.Current < 0 || b.Failure != "") { return MNone(); }
+    let result = b.Temp(t, at);
+    b.Emit(op, result, args, at, role);
+    return result;
+}
+
+MPlace MCoerce(mut World w, mut MBuilder b, MPlace p, Ty t, Site at) {
+    if (!MPresent(p) || !Known(t) || p.Type == t) { return p; }
+    if (!CanAssign(w, p.Type, t)) {
+        b.Fail(at, "incompatible expression conversion");
+        return MNone();
+    }
+    return MExprResult(mut b, t, MOp.Convert, [MRead(p)], at, "implicit_conversion");
+}
+
+// Expressions are lowered at their intrinsic type. The consumer chooses
+// whether to convert: e.g. a byte yield can feed an int join even when
+// no expected type was available at the time the arm was checked.
+MPlace MExprInput(mut World w, mut MBuilder b, ast.Node node) {
+    let p = MExpr(mut w, mut b, node);
+    let at = At(b.File, node);
+    if (let info = w.Expressions.TryGet(at)) {
+        if (Known(info.Expected) && info.Type != info.Expected) {
+            let t = MSpecial(mut w, b, info.Expected);
+            return MCoerce(mut w, mut b, p, t, at);
+        }
+    }
+    return p;
+}
+
+// The right operand can rebind or modify the storage of the left. Read
+// the value now, without duplicating a temporary that is already stable.
+MPlace MExprSave(mut MBuilder b, MPlace p, Site at) {
+    if (!MPresent(p) || MExprTemporary(b, p)) { return p; }
+    return MExprResult(mut b, p.Type, MOp.Assign, [MCopy(p)], at, "snapshot");
+}
+
+MPlace MExprBinary(mut World w, mut MBuilder b, ast.Node node, Ty t) {
+    let tree = b.Tree;
+    let at = At(b.File, node);
+    let lhs = Part(tree, node, "left");
+    let rhs = Part(tree, node, "right");
+    let value = MExprInput(mut w, mut b, lhs);
+    let start = At(b.File, lhs);
+    var saved = value;
+    if (rhs.Kind != "Name" && rhs.Kind != "Integer" && rhs.Kind != "Byte" &&
+        rhs.Kind != "Char" && rhs.Kind != "String" && rhs.Kind != "Null" && rhs.Kind != "Boolean") {
+        saved = MExprSave(mut b, value, start);
+    }
+    let right = MExprInput(mut w, mut b, rhs);
+    return MExprResult(mut b, t, MOp.Binary(node.Data), [MRead(saved), MRead(right)], at, "binary");
+}
+
+MPlace MExprUnary(mut World w, mut MBuilder b, ast.Node node, Ty t) {
+    let at = At(b.File, node);
+    let child = Part(b.Tree, node, "operand");
+    if (node.Data == "-" && child.Kind == "Integer" && BodyMinimum(child.Data)) {
+        return MExprResult(mut b, t, MOp.Integer(-2147483647 - 1), [], at, "minimum");
+    }
+    let value = MExprInput(mut w, mut b, child);
+    if (node.Data == "move") {
+        return MExprResult(mut b, t, MOp.Assign, [MMove(value)], at, "explicit_move");
+    }
+    return MExprResult(mut b, t, MOp.Unary(node.Data), [MRead(value)], at, "unary");
+}
+
+MPlace MExpr(mut World w, mut MBuilder b, ast.Node node) {
+    if (b.Current < 0 || b.Failure != "") { return MNone(); }
+    let at = At(b.File, node);
+    let kind = node.Kind;
+    let t = MType(mut w, b, node);
+    if (!Known(t)) {
+        b.Fail(at, "missing expression type: " + kind);
+        return MNone();
+    }
+    if (kind == "Integer" || kind == "Byte" || kind == "Char") {
+        if (let n = BodyDigits(node.Data)) {
+            return MExprResult(mut b, t, MOp.Integer(n), [], at, "literal");
+        }
+        b.Fail(at, "invalid checked literal");
+        return MNone();
+    }
+    if (kind == "Boolean" || kind == "Null") {
+        var n = 0;
+        if (node.Data == "true") { n = 1; }
+        return MExprResult(mut b, t, MOp.Integer(n), [], at, "literal");
+    }
+    if (kind == "String") {
+        return MExprResult(mut b, t, MOp.Text(node.Data), [], at, "literal");
+    }
+    if (kind == "Name" || kind == "Member" || kind == "Lambda") {
+        return MExprReference(mut w, mut b, node, t);
+    }
+    if (kind == "Unary") { return MExprUnary(mut w, mut b, node, t); }
+    if (kind == "BlockExpr" || kind == "MatchExpr" || kind == "Propagate" ||
+        kind == "OptionalMember" || (kind == "Call" && Part(b.Tree, node, "target").Kind == "OptionalMember") ||
+        (kind == "Binary" && (node.Data == "&&" || node.Data == "||" || node.Data == "??"))) {
+        return MControl(mut w, mut b, node);
+    }
+    if (kind == "Binary") { return MExprBinary(mut w, mut b, node, t); }
+    if (kind == "Call" || kind == "Shared") {
+        return MExprCall(mut w, mut b, node, MNone(), t);
+    }
+    if (kind == "With") { return MExprWith(mut w, mut b, node); }
+    if (kind == "Index" || kind == "Slice") { return MExprIndex(mut w, mut b, node, t); }
+    if (kind == "List" || kind == "Collection" || kind == "Interpolate") {
+        return MExprCollection(mut w, mut b, node, t);
+    }
+    b.Fail(at, "unsupported expression: " + kind);
+    return MNone();
+}

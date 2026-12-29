@@ -147,7 +147,7 @@ fn inspect(
 ) -> Result<CheckedProgram, FailedAnalysis> {
     collections(&mut program);
     let mut errors = std::mem::take(&mut sources.diagnostics);
-    let (mut facts, semantic) = sema::analyze(&program);
+    let (mut facts, semantic) = sema::analyze_loaded(&program, &sources);
     let failed = |sources, errors, program, facts, native| {
         Box::new((
             source_errors(sources, errors, budget),
@@ -209,7 +209,14 @@ fn inspect(
                 "std$io$RawWriteErrorLine" => "stderr",
                 "std$identity$RawNext" => continue,
                 _ => {
-                    errors.push(Diagnostic::new("E0604", f.name.span, "未授权的平台入口"));
+                    // The resolver may already have rejected the declaration
+                    // in an untrusted source. Keep its precise explanation.
+                    if !errors
+                        .iter()
+                        .any(|d| d.code == "E0604" && d.primary == f.name.span)
+                    {
+                        errors.push(Diagnostic::new("E0604", f.name.span, "未授权的平台入口"));
+                    }
                     continue;
                 }
             };

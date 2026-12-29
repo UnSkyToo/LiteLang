@@ -1,0 +1,49 @@
+; Read the second element of a C array and publish a changed element to C.
+; The only layout constants below are replaced from the live TypeLayout.
+declare i32 @lite_io_read_full(ptr, ptr)
+define i32 @roundtrip(ptr %array, ptr %error, ptr %out) {
+  %second = getelementptr i8, ptr %array, i64 $stride
+  %count = getelementptr i8, ptr %second, i64 $count
+  %flag = getelementptr i8, ptr %second, i64 $flag
+  %old = load i32, ptr %count
+  %valid = load i1, ptr %flag
+  %inc = zext i1 %valid to i32
+  %new = add i32 %old, %inc
+  store i32 %new, ptr %count
+  store i1 false, ptr %flag
+  %status = call i32 @lite_io_read_full(ptr %out, ptr %error)
+  %failed = icmp eq i32 %status, 0
+  br i1 %failed, label %read, label %unexpected
+read:
+  %tag = load i32, ptr %error
+  %utf8 = icmp eq i32 %tag, 0
+  br i1 %utf8, label %range, label %unexpected
+range:
+  %payload = getelementptr i8, ptr %error, i64 $payload
+  %end = getelementptr i8, ptr %payload, i64 $end
+  %length = getelementptr i8, ptr %payload, i64 $length
+  %a = load i32, ptr %payload
+  %b = load i32, ptr %end
+  %c = load i32, ptr %length
+  %a1 = icmp eq i32 %a, 2
+  %b1 = icmp eq i32 %b, 3
+  %c1 = icmp eq i32 %c, 5
+  %ab = and i1 %a1, %b1
+  %ok = and i1 %ab, %c1
+  br i1 %ok, label %publish, label %wrong
+publish:
+  store i32 9, ptr %payload
+  store i32 11, ptr %end
+  store i32 17, ptr %length
+  ret i32 0
+unexpected:
+  ret i32 30
+wrong:
+  ret i32 31
+}
+
+; The callback's physical arguments come from the actual indirect plan.
+define i32 @relay(ptr %fn, ptr %out, ptr %error, ptr %env, i32 %arg) {
+  %result = call $ret %fn($arguments)
+  ret i32 %result
+}

@@ -1,235 +1,333 @@
-//! Build tools are looked up only after a successful check. Never use a shell
-//! to invoke the toolchain or interpolate user-controlled paths into commands.
-use std::env;
+//! Seed backend. Each action runs in the caller's private staging directory.
+//! Only the compatibility adapter publishes files here. The build scheduler
+//! owns publication and cache keys for configured builds.
+use crate::toolchain::Toolchain;
+use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-const TRIPLE: &str = "x86_64-pc-windows-msvc";
-const LLVM_DRIVER: &str = include_str!("../tools/llvm.py");
+mod binary;
+mod compat;
+#[cfg(test)]
+mod tests;
+#[allow(unused_imports)]
+pub use compat::{build, build_target, build_target_with_instances, build_with_instances};
 
-fn run(command: &mut Command, name: &str) -> Result<(), String> {
-    let output = command
-        .output()
-        .map_err(|e| format!("无法启动 {name} ({:?})，{e}", command.get_program()))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{name} 失败 ({})\n{}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub optimize: String,
+    pub debug: bool,
+    pub reproducible: bool,
+    pub gc: bool,
+    pub probe: bool,
+}
+
+impl Options {
+    fn pipeline(&self) -> Result<(&'static str, u8), String> {
+        match self.optimize.as_str() {
+            "legacy" | "" => Ok(("verify,verify", 2)),
+            "fast-build" => Ok(("verify,verify", 0)),
+            "speed" => Ok(("verify,default<O2>,verify", 2)),
+            "size" => Ok(("verify,default<Oz>,verify", 2)),
+            s => Err(format!("无效的优化配置 {s}")),
+        }
     }
 }
 
-#[cfg(windows)]
-fn msvc(tool: &str) -> Result<Command, String> {
-    find_msvc_tools::find(TRIPLE, tool)
-        .ok_or_else(|| format!("找不到 {tool}，请安装 MSVC x64 Build Tools 和 Windows SDK"))
-}
-
-#[cfg(not(windows))]
-fn msvc(_: &str) -> Result<Command, String> {
-    Err("原生构建仅支持 Windows x64".into())
-}
-
-fn run_llc(exe: impl AsRef<std::ffi::OsStr>, ir: &Path, obj: &Path) -> Result<(), String> {
-    run(
-        Command::new(exe)
-            .args(["-filetype=obj", "-O=2", &format!("-mtriple={TRIPLE}")])
-            .arg(ir)
-            .arg("-o")
-            .arg(obj),
-        "LLVM llc",
-    )
-}
-
-fn llvm(ir: &Path, obj: &Path) -> Result<(), String> {
-    if let Some(llc) = env::var_os("LITE_LLC") {
-        return run_llc(llc, ir, obj);
+fn fresh(path: &Path) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("无法检查 {}，{e}", path.display())),
+        Ok(_) => Err(format!("拒绝复用已有产物 {}", path.display())),
     }
+}
 
-    // Packaged binaries have llvm/ alongside lite.exe. A Cargo build normally
-    // has the compiler in target/{debug,release} and bindings in target/llvm.
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let packages = exe
-        .ancestors()
-        .skip(1)
-        .take(2)
-        .map(|dir| dir.join("llvm"))
-        .find(|p| p.join("llvmlite").is_dir());
-    if let Some(packages) = packages {
-        let python = env::var_os("LITE_PYTHON").unwrap_or_else(|| "python".into());
-        return run(
-            Command::new(python)
-                .args(["-I", "-B", "-S", "-c", LLVM_DRIVER])
-                .arg(ir)
-                .arg(obj)
-                .arg(packages),
-            "LLVM 20.1.8 (llvmlite 0.46.0)",
-        );
+fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+    fs::File::create_new(path)
+        .and_then(|mut f| {
+            f.write_all(data)?;
+            f.sync_all()
+        })
+        .map_err(|e| format!("无法写入 {}，{e}", path.display()))
+}
+
+const LIMIT: u64 = 256 * 1024 * 1024;
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let info = path
+        .symlink_metadata()
+        .map_err(|e| format!("缺少产物 {}，{e}", path.display()))?;
+    if !info.is_file() || info.len() == 0 || info.len() > LIMIT {
+        return Err(format!(
+            "{} 不是有效文件或超限（{} 字节）",
+            path.display(),
+            info.len()
+        ));
     }
-    run_llc("llc", ir, obj)
-        .map_err(|s| format!("{s}\n请运行 tools/setup-llvm.ps1，或将 LITE_LLC 设为 llc.exe 的路径"))
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("无法读取 {}，{e}", path.display()))?;
+    if bytes.len() as u64 != info.len() {
+        return Err(format!("读取时文件发生变化 {}", path.display()));
+    }
+    Ok(bytes)
 }
 
-fn write(path: &Path, contents: &str) -> Result<(), String> {
-    fs::write(path, contents).map_err(|e| format!("无法写入 {}，{e}", path.display()))
+// Use files for both diagnostic streams: large LLVM diagnostics cannot block
+// the child on a full pipe or cause unbounded allocations in the driver.
+fn run(dir: &Path, stage: &str, cmd: &mut Command) -> Result<Value, String> {
+    let started = Instant::now();
+    let out = dir.join(format!("{stage}.stdout"));
+    let err = dir.join(format!("{stage}.stderr"));
+    let log = |p: &Path| fs::File::create_new(p).map_err(|e| format!("{}: {e}", p.display()));
+    let exe = Path::new(cmd.get_program());
+    if !exe.is_absolute() {
+        return Err(format!("{stage} 需要已解析的绝对路径"));
+    }
+    let invocation = json!({
+        "stage":stage, "tool":exe,
+        "argv":cmd.get_args().map(|s|s.to_string_lossy()).collect::<Vec<_>>(),
+    });
+    let mut child = cmd
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(log(&out)?)
+        .stderr(log(&err)?)
+        .spawn()
+        .map_err(|e| format!("无法启动 {invocation}，{e}"))?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < Duration::from_secs(600) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state => {
+                let _ = child.kill();
+                let waited = child.wait();
+                return Err(format!(
+                    "{invocation} 超时或等待失败 {state:?}，回收 {waited:?}"
+                ));
+            }
+        }
+    };
+    let diagnostic = |p: &Path| -> Result<String, String> {
+        let mut buf = Vec::new();
+        fs::File::open(p)
+            .and_then(|f| f.take(65537).read_to_end(&mut buf))
+            .map_err(|e| format!("读取 {stage} 诊断失败，{e}"))?;
+        let mut s = String::from_utf8_lossy(&buf).into_owned();
+        if buf.len() > 65536 {
+            s.push_str("…（已截断）");
+        }
+        Ok(s)
+    };
+    let stdout = diagnostic(&out)?;
+    let stderr = diagnostic(&err)?;
+    if !status.success() {
+        return Err(format!("{invocation} 失败 ({status})\n{stdout}{stderr}"));
+    }
+    // LLVM can silently drop malformed debug information after a warning.
+    if stderr.contains("ignoring invalid debug info") {
+        return Err(format!("{invocation} 调试信息无效\n{stderr}"));
+    }
+    let mut record = invocation;
+    record["exit"] = json!(status.code());
+    record["elapsed_us"] = json!(started.elapsed().as_micros());
+    if !stdout.is_empty() {
+        record["stdout"] = json!(stdout);
+    }
+    if !stderr.is_empty() {
+        record["stderr"] = json!(stderr);
+    }
+    for log in [out, err] {
+        fs::remove_file(&log).map_err(|e| format!("清理 {} 失败，{e}", log.display()))?;
+    }
+    Ok(record)
 }
 
-fn clear_generated(dir: &Path, name: &str) -> Result<(), String> {
-    if let Err(error) = fs::remove_file(dir.join(name))
-        && error.kind() != std::io::ErrorKind::NotFound
+fn command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.env_clear();
+    for key in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd
+}
+
+fn entry(ir: &str) -> Result<&'static str, String> {
+    if ir.is_empty()
+        || ir.len() as u64 > LIMIT
+        || ir.contains('\0')
+        || !ir
+            .lines()
+            .any(|l| l.trim() == r#"target triple = "x86_64-pc-windows-msvc""#)
     {
-        return Err(format!("无法清除上次的 {name}，{error}"));
+        return Err("LLVM IR 无效、超限或目标平台不符".into());
     }
-    Ok(())
+    let mut found = None;
+    for def in ir.lines().filter(|l| l.starts_with("define ")) {
+        let name = if def.contains(" @main(") {
+            "main"
+        } else if def.contains(" @wmain(") {
+            "wmain"
+        } else {
+            continue;
+        };
+        if found.replace(name).is_some() {
+            return Err("LLVM IR 重复入口".into());
+        }
+    }
+    found.ok_or_else(|| "LLVM IR 缺少入口".into())
 }
 
-pub fn build(
-    path: &Path,
-    ir: &str,
-    gc: bool,
-    instrumented: bool,
-    io: bool,
-    lists: bool,
-) -> Result<PathBuf, String> {
-    let dir = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let stem = path
-        .file_stem()
-        .filter(|s| *s != "." && *s != "..")
-        .ok_or_else(|| "源文件名无效".to_owned())?;
-    let dir = dir.parent().unwrap().join(".lite").join(stem);
-    build_in(
-        &dir,
-        path.with_extension("exe"),
-        ir,
-        gc,
-        instrumented,
-        io,
-        lists,
-    )
+fn runtime_calls(ir: &str) -> (bool, bool) {
+    let mut gc = false;
+    let mut report = false;
+    for line in ir.lines().filter(|l| l.starts_with(' ')) {
+        gc |= line.contains("call void @lite_gc_collect(")
+            || line.contains("call void @lite_gc_probe(");
+        report |= line.contains("call void @lite_report(");
+    }
+    (gc, report)
 }
 
-/// Project mode already has a dedicated directory for each manifest target.
-pub fn build_target(
+fn module(
     dir: &Path,
-    name: &str,
     ir: &str,
-    gc: bool,
-    instrumented: bool,
-    io: bool,
-) -> Result<PathBuf, String> {
-    if !name.starts_with(|c: char| c.is_ascii_lowercase())
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err("无效的构建目标名".into());
+    tools: &Toolchain,
+    opts: &Options,
+    passes: &str,
+) -> Result<Value, String> {
+    let expected = entry(ir)?;
+    if runtime_calls(ir) != (opts.gc, opts.probe) {
+        return Err("LLVM IR 的 GC 或探针与计划不符".into());
     }
-    build_in(
+    fresh(&dir.join("verified.ll"))?;
+    write(&dir.join("program.ll"), ir.as_bytes())?;
+    let evidence = run(
         dir,
-        dir.join(format!("{name}.exe")),
-        ir,
-        gc,
-        instrumented,
-        io,
-        ir.contains("@lite_list_"),
+        "opt",
+        command(&tools.opt)
+            .arg("-S")
+            .arg(format!("-passes={passes}"))
+            .args(["program.ll", "-o", "verified.ll"]),
+    )?;
+    let bytes = read(&dir.join("verified.ll"))?;
+    let verified = std::str::from_utf8(&bytes).map_err(|_| "verified.ll 不是 UTF-8")?;
+    if entry(verified)? != expected || !verified.ends_with('\n') {
+        return Err("verified.ll 入口不符或输出不完整".into());
+    }
+    let (collect, report) = runtime_calls(verified);
+    Ok(
+        json!({"opt":evidence,"pipeline":passes,"entry":expected,"verified_bytes":bytes.len(),
+        "verified_collect":collect,"verified_report":report}),
     )
 }
 
-fn build_in(
+pub fn verify(dir: &Path, ir: &str, tools: &Toolchain, opts: &Options) -> Result<Value, String> {
+    opts.pipeline()?;
+    module(dir, ir, tools, opts, "verify,verify")
+}
+
+pub fn object(dir: &Path, ir: &str, tools: &Toolchain, opts: &Options) -> Result<Value, String> {
+    let (passes, level) = opts.pipeline()?;
+    fresh(&dir.join("program.obj"))?;
+    let mut evidence = module(dir, ir, tools, opts, passes)?;
+    evidence["llc"] = run(
+        dir,
+        "llc",
+        command(&tools.llc)
+            .args([
+                "-filetype=obj",
+                "-mtriple=x86_64-pc-windows-msvc",
+                "-mcpu=x86-64",
+            ])
+            .arg(format!("-O={level}"))
+            .args(["verified.ll", "-o", "program.obj"]),
+    )?;
+    let info = binary::object(&read(&dir.join("program.obj"))?, opts)?;
+    if info["entry"] != evidence["entry"] {
+        return Err("COFF 与 LLVM 入口不符".into());
+    }
+    if evidence["verified_report"] != info["report"]
+        || (evidence["verified_collect"] == true && info["tracing"] != true)
+    {
+        return Err("COFF 缺少已验证的运行库调用".into());
+    }
+    evidence["machine_level"] = json!(level);
+    evidence["coff"] = info;
+    Ok(evidence)
+}
+
+pub fn link(dir: &Path, tools: &Toolchain, opts: &Options) -> Result<Value, String> {
+    link_with(dir, tools, opts, &[])
+}
+
+fn link_with(
     dir: &Path,
-    output: PathBuf,
-    ir: &str,
-    gc: bool,
-    instrumented: bool,
-    io: bool,
-    lists: bool,
-) -> Result<PathBuf, String> {
-    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建 {}，{e}", dir.display()))?;
-    let tables = ir.contains("@lite_table_") || ir.contains("@lite_hash_string(");
-    let files = ir.contains("@lite_fs_");
-    let args = ir.contains("@lite_args(");
-    // Code retained solely for its address may have relocations even when
-    // the entry point's execution summary contains no stream operations.
-    let io = io || ir.contains("@lite_io_") || ir.contains("@lite_print(");
-    // Both platform objects use the list ABI internally. Tables never do.
-    let lists = lists || files || args;
-    let runtime = [
-        (true, "core", include_str!("../runtime/core.c")),
-        (gc, "gc", include_str!("../runtime/gc.c")),
-        (io, "io", include_str!("../runtime/io.c")),
-        (lists, "list", include_str!("../runtime/list.c")),
-        (tables, "table", include_str!("../runtime/table.c")),
-        (files, "fs", include_str!("../runtime/fs.c")),
-        (args, "args", include_str!("../runtime/args.c")),
-    ];
-    // Never feed a previous result to the next stage, even if a broken
-    // tool exits successfully without writing its advertised output. Stage
-    // under a name that cannot collide with the valid target "program".
-    for name in ["program.obj", "program.map", "program.tmp.exe"] {
-        clear_generated(&dir, name)?;
+    tools: &Toolchain,
+    opts: &Options,
+    members: &[&str],
+) -> Result<Value, String> {
+    let info = binary::object(&read(&dir.join("program.obj"))?, opts)?;
+    for output in ["program.exe", "program.map", "program.pdb"] {
+        fresh(&dir.join(output))?;
     }
-    for (_, name, _) in runtime {
-        clear_generated(&dir, &format!("{name}.obj"))?;
-    }
-    let ll = dir.join("program.ll");
-    write(&ll, ir)?;
-    llvm(&ll, &dir.join("program.obj"))?;
-    write(&dir.join("lite.h"), include_str!("../runtime/lite.h"))?;
-    let mut cl = msvc("cl.exe")?;
-    cl.current_dir(&dir).args([
-        "/nologo", "/c", "/std:c11", "/utf-8", "/W4", "/O2", "/Gy", "/MT",
-    ]);
-    let mut link = msvc("link.exe")?;
-    link.current_dir(&dir).args([
+    let mut cmd = command(&tools.link);
+    cmd.env("LIB", &tools.lib).args([
         "/NOLOGO",
+        "/WX",
         "/MACHINE:X64",
         "/SUBSYSTEM:CONSOLE",
-        // Reserve address space for recursive parser frames. Windows commits
-        // stack pages on demand, including for programs with shallow calls.
         "/STACK:67108864",
         "/INCREMENTAL:NO",
         "/OPT:REF",
-        "/OPT:ICF",
+        if opts.optimize == "fast-build" {
+            "/OPT:NOICF"
+        } else {
+            "/OPT:ICF"
+        },
+        "/OUT:program.exe",
         "/MAP:program.map",
-        "/OUT:program.tmp.exe",
-        "program.obj",
     ]);
-    if instrumented {
-        cl.arg("/DLITE_TEST");
+    if opts.reproducible || members.is_empty() {
+        cmd.arg("/Brepro");
     }
-    for (enabled, header, contents) in [
-        (tables, "table.h", include_str!("../runtime/table.h")),
-        (
-            files || args,
-            "platform.h",
-            include_str!("../runtime/platform.h"),
-        ),
-    ] {
-        if enabled {
-            write(&dir.join(header), contents)?;
-        } else {
-            clear_generated(&dir, header)?;
+    if opts.debug {
+        cmd.args(["/DEBUG:FULL", "/PDB:program.pdb", "/PDBALTPATH:program.pdb"]);
+        if tools.report()["linker"] == "lld" {
+            // Otherwise LLD folds the random staging directory into the PDB
+            // and consequently into the executable's CodeView GUID.
+            cmd.arg(r"/pdbsourcepath:C:\lite");
         }
     }
-    for (enabled, name, contents) in runtime {
-        let source = format!("{name}.c");
-        if enabled {
-            write(&dir.join(&source), contents)?;
-            cl.arg(source);
-            link.arg(format!("{name}.obj"));
-        } else {
-            clear_generated(&dir, &source)?;
-        }
+    cmd.arg("program.obj").args(members).arg(&tools.runtime);
+    if opts.gc {
+        cmd.arg(&tools.gc_runtime);
     }
-    run(&mut cl, "MSVC cl")?;
-    run(&mut link, "MSVC link")?;
-    fs::rename(dir.join("program.tmp.exe"), &output)
-        .map_err(|e| format!("无法生成 {}，{e}", output.display()))?;
-    Ok(output)
+    cmd.args(["libcmt.lib", "kernel32.lib"]);
+    let invocation = run(dir, "link", &mut cmd)?;
+    let map = read(&dir.join("program.map"))?;
+    let map = String::from_utf8_lossy(&map);
+    let entry = info["entry"].as_str().unwrap();
+    if !map
+        .lines()
+        .any(|line| line.contains("program.obj") && line.split_whitespace().any(|s| s == entry))
+        || info["tracing"] != map.split_whitespace().any(|s| s.starts_with("lite_gc_"))
+        || info["report"] != map.split_whitespace().any(|s| s == "lite_report")
+    {
+        return Err("program.map 入口、GC 或探针符号与计划不符".into());
+    }
+    let pdb = opts
+        .debug
+        .then(|| read(&dir.join("program.pdb")))
+        .transpose()?;
+    let pe = binary::image(&read(&dir.join("program.exe"))?, pdb.as_deref())?;
+    Ok(json!({"link":invocation,"image":pe,"coff":info,"gc":opts.gc,"probe":opts.probe}))
 }

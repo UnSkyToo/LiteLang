@@ -176,6 +176,8 @@ def totals(stderr):
 def relink(build, probe):
     # Compile a separate object, keeping both the original executable and list.obj intact.
     shutil.copyfile(FIXTURES / "probe.c", build / "probe.c")
+    for name in ("list.c", "lite.h"):
+        shutil.copyfile(FIXTURES.parents[1] / "runtime" / name, build / name)
     flags = ["/DLITE_TEST"] if probe else []
     run(build, "cl.exe", "/nologo", "/std:c11", "/utf-8", "/O2", "/Gy", "/MT", "/W4",
         "/WX", "/c", *flags, "probe.c")

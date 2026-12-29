@@ -1,0 +1,8 @@
+import std.fs;
+
+void Finish(move fs.FileWriter writer) throws fs.WriteError {
+    fs.Commit(move writer)?;
+    fs.Abort(move writer)?;
+}
+
+int Main() { return 0; }

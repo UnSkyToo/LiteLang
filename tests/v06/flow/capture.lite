@@ -1,0 +1,16 @@
+// A writable capture can replace a dynamic string twice. The caller
+// keeps the last value and its independent copy of the original.
+void Twice(borrow mut fn() -> void visit) { visit(); visit(); }
+
+int Main() {
+    var value = "o" + "k";
+    let saved = value;
+    Twice([mut value] () => {
+        value = value;
+        value = value + "!";
+    });
+    print(saved);
+    print(value);
+    if (saved != "ok" || value != "ok!!") { return 1; }
+    return 42;
+}

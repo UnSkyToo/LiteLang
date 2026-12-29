@@ -1,0 +1,24 @@
+int Main() {
+    var d = DictionaryBuilder<int, string>();
+    d.Add(2, "x" + "y");
+    d.Add(0, "a" + "b");
+    d.Add(1, "c" + "d");
+    if (d.TryAdd(1, "duplicate")) { return 1; }
+    let snapshot = d.ToDictionary();
+    let old = d.Remove(0) ?? "missing";
+    if (old != "ab" || d.ContainsKey(0)) { return 2; }
+    d.Add(0, old);
+    d[2] = "z" + "z";
+    let table = Dictionary<int, string>.From(move d);
+    let more = Dictionary { ..table, 5: "next" };
+    foreach (let pair in more) { print($"{pair.Key}={pair.Value}"); }
+    if (snapshot[2] != "xy" || table[0] != old) { return 3; }
+
+    var keys = SetBuilder { 8, 3, 8, 5 };
+    if (!keys.Remove(8) || keys.Remove(8) || !keys.Add(8)) { return 4; }
+    let saved = keys.ToSet();
+    keys.Clear();
+    foreach (let item in Set { ..saved, 3, 9 }) { print($"{item}"); }
+    if (keys.Count != 0 || !saved.Contains(8)) { return 5; }
+    return 42;
+}

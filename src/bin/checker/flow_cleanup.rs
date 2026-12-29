@@ -3,6 +3,7 @@
 //! ownership. A move access alone is too early: later arguments can fail.
 use super::*;
 use lite::facts::{Access, Cleanup};
+use std::collections::HashSet;
 
 struct Projection<'v, 'a> {
     view: &'v View<'a>,
@@ -11,6 +12,7 @@ struct Projection<'v, 'a> {
     writes: HashMap<Span, &'a Access>,
     moves: HashMap<Span, &'a Access>,
     discards: HashMap<Span, (usize, &'a Access)>,
+    uninitialized: HashSet<Span>,
     ordinals: HashMap<Span, usize>,
     resources: HashMap<Ty, bool>,
 }
@@ -24,6 +26,7 @@ impl View<'_> {
             writes: HashMap::new(),
             moves: HashMap::new(),
             discards: HashMap::new(),
+            uninitialized: HashSet::new(),
             ordinals: HashMap::new(),
             resources: HashMap::new(),
         };
@@ -107,6 +110,9 @@ impl Projection<'_, '_> {
         };
         for op in group {
             let origin = op.definition;
+            if self.uninitialized.contains(&origin) {
+                continue;
+            }
             let named =
                 self.view.facts.locals.contains_key(&origin) || op.action == "drop_parameter";
             let path = if let Some((_, field)) = self.discards.get(&site) {
@@ -217,7 +223,23 @@ impl Projection<'_, '_> {
                     self.result(at, "yield", e);
                     self.edge(at, "yield");
                 }
-                Bind { init, .. } => self.expr(init),
+                Bind {
+                    name,
+                    annotation,
+                    init,
+                    mutable,
+                } => {
+                    self.expr(init);
+                    // A rejected call can still supply an inferred type,
+                    // but it never produced an owned result to drop.
+                    // A mutable slot may acquire a value on a later path.
+                    if !mutable
+                        && annotation.is_none()
+                        && self.view.facts.invalid_calls.contains(&init.span)
+                    {
+                        self.uninitialized.insert(name.span);
+                    }
+                }
                 Destructure { fields, value, .. } => {
                     self.expr(value);
                     // Field destruction follows layout, not pattern spelling.

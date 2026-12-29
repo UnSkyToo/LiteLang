@@ -1,0 +1,163 @@
+import std.path;
+import std.fs;
+import semantics.check;
+
+type Artifact {
+    string Key;
+    string Name;
+}
+
+List<Artifact> Products(Request r) {
+    let ir = Artifact("ir", "program.ll");
+    let obj = Artifact("object", "program.obj");
+    if (r.Emit() == "mir") { return [Artifact("mir", "program.mir.json")]; }
+    if (r.Emit() == "llvm-ir") { return [ir]; }
+    if (r.Emit() == "obj") { return [obj]; }
+    var files = ListBuilder<Artifact>();
+    files.Add(Artifact("exe", "program.exe"));
+    files.Add(ir);
+    files.Add(obj);
+    files.Add(Artifact("map", "program.map"));
+    files.Add(Artifact("instances", "instances.json"));
+    if (r.Value("--debug", "") == "lines") { files.Add(Artifact("pdb", "program.pdb")); }
+    return List<Artifact>.From(move files);
+}
+
+string ProductsJson(Request r, path.Path dir, bool hashes) throws Fault {
+    var json = StringBuilder();
+    json.Append("{");
+    var first = true;
+    foreach (let item in Products(r)) {
+        let file = Join(dir, item.Name)?;
+        var value = path.ToString(file);
+        if (hashes) { value = Digest(file)?; }
+        if (!first) { json.Append(","); }
+        first = false;
+        json.Append($"\"{item.Key}\":{Quote(value)}");
+    }
+    json.Append("}");
+    return string.From(move json);
+}
+
+type Candidate {
+    Build Build;
+    Tools Tools;
+    bool Gc;
+    string Previous;
+    path.Path Dir;
+    string Identity;
+}
+
+void SwitchVersion(mut Report report, Candidate item) throws Fault {
+    let build = item.Build;
+    let pointer = build.Pointer;
+    if (fs.Generation(pointer)?(Fault.Read) != item.Previous) {
+        report.Publication = "superseded";
+        throw Fault.Invalid("another build changed current.json");
+    }
+    report.Stage = "recheck";
+    if (Snapshot(build, build.Load()?)? != report.Snapshot) {
+        throw Fault.Invalid("source snapshot changed before publication");
+    }
+    if ((Discover(build, item.Gc)?).Identity != item.Tools.Identity) {
+        throw Fault.Invalid("toolchain changed before publication");
+    }
+    if (fs.FileIdentity(item.Dir)?(Fault.Read) != item.Identity ||
+        ProductsJson(build.Args, item.Dir, true)? != report.Hashes) {
+        throw Fault.Invalid("candidate changed before publication");
+    }
+    report.Stage = "publish";
+    report.Artifacts = ProductsJson(build.Args, item.Dir, false)?;
+    report.Output = path.ToString(Join(item.Dir, Products(build.Args)[0].Name)?);
+    let text = $"{{\"version\":2,\"backend\":\"selfhost\",{report.Record()}}}\n";
+    if (fs.Generation(pointer)?(Fault.Read) != item.Previous) {
+        report.Publication = "superseded";
+        throw Fault.Invalid("publication entry changed during recheck");
+    }
+    match (fs.WriteUtf8(pointer, text, fs.WriteMode.CreateOrReplace)) {
+        Err(e) => {
+            match (e) {
+                fs.WriteError.Failed(f) => {
+                    if (f.State == 1) { report.Publication = "published"; }
+                    if (f.State == 2) { report.Publication = "needs_review"; }
+                    if (f.State != 0) { report.Keep = true; }
+                    throw Fault.Write(e);
+                }
+            }
+        }
+        Ok => {
+            // After the switch, every exit must preserve this generation.
+            report.Keep = true;
+            report.Publication = "needs_review";
+            if (Read(pointer)? != text || fs.Generation(pointer)?(Fault.Read) == item.Previous ||
+                fs.FileIdentity(item.Dir)?(Fault.Read) != item.Identity) {
+                throw Fault.Invalid("cannot confirm published generation");
+            }
+            report.Publication = "published";
+        }
+    }
+}
+
+void Publish(mut Report report, Candidate item) throws Fault {
+    report.Stage = "lock";
+    let guard = fs.Lock(item.Build.Pointer)?(Fault.Write);
+    var failure: Fault? = None;
+    match (SwitchVersion(mut report, item)) {
+        Ok => {}
+        Err(e) => { failure = Some(e); }
+    }
+    match (fs.Unlock(move guard)) {
+        Ok => {}
+        Err(e) => {
+            report.Cleanup = Describe(Fault.Write(e));
+            if (let problem = failure) { throw problem; }
+            throw Fault.Write(e);
+        }
+    }
+    if (let problem = failure) { throw problem; }
+}
+
+void Stage(mut Report report, Candidate item, check.NativeResult result) throws Fault {
+    Compile(mut report, item.Build, item.Dir, item.Tools, result)?;
+    report.Hashes = ProductsJson(item.Build.Args, item.Dir, true)?;
+    Publish(mut report, item)?;
+}
+
+void BuildOne(mut Report report, Build build, Tools tools, string previous, check.NativeResult result) throws Fault {
+    report.Stage = "stage";
+    fs.EnsureDirectory(build.Directory)?(Fault.Write);
+    let work = fs.CreateTempDirIn(build.Directory, "v-")?(Fault.Temp);
+    let dir = work.Path();
+    report.Generation = path.FileName(dir);
+    var failure: Fault? = None;
+    match (fs.FileIdentity(dir)) {
+        Err(e) => { failure = Some(Fault.Read(e)); }
+        Ok(identity) => {
+            let item = Candidate(build, tools, result.Gc, previous, dir, identity);
+            match (Stage(mut report, item, result)) {
+                Ok => {}
+                Err(e) => { failure = Some(e); }
+            }
+        }
+    }
+    var cleanup = "closed";
+    var cleanupFailed = false;
+    if (report.Keep) {
+        match (fs.KeepTempDir(move work)) {
+            Ok(_) => { cleanup = "kept"; }
+            Err(e) => { cleanup = Describe(Fault.Temp(e)); cleanupFailed = true; }
+        }
+    } else {
+        match (fs.CloseTempDir(move work)) {
+            Ok => {}
+            Err(e) => { cleanup = Describe(Fault.Temp(e)); cleanupFailed = true; }
+        }
+        report.Output = "";
+        report.Artifacts = "{}";
+        report.Hashes = "{}";
+    }
+    if (report.Cleanup != "none") { cleanup = $"{report.Cleanup}, {cleanup}"; }
+    report.Cleanup = cleanup;
+    if (let problem = failure) { throw problem; }
+    if (cleanupFailed) { throw Fault.Invalid(cleanup); }
+}

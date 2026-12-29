@@ -330,15 +330,7 @@ impl Emitter<'_, '_> {
                 } else {
                     receiver.addr.clone()
                 };
-                let (line, col) = self.module.position(span)?;
-                let op = if method == "ByteAt" {
-                    "byte_at"
-                } else {
-                    "char_at"
-                };
-                let result = self.result(format!(
-                    "call i32 @lite_{op}(ptr {view}, i32 {i}, i32 {line}, i32 {col})"
-                ));
+                let result = self.text_read(method, &view, &i, span)?;
                 if method == "ByteAt" {
                     self.result(format!("trunc i32 {result} to i8"))
                 } else {
@@ -349,13 +341,12 @@ impl Emitter<'_, '_> {
                 let start = self.int_arg(&args[0])?;
                 let end = self.int_arg(&args[1])?;
                 let s = self.load(receiver);
-                let (line, col) = self.module.position(span)?;
                 let addr = if method == "ViewBytes" {
                     dst.addr.clone()
                 } else {
                     self.alloca("%View")
                 };
-                self.line(format!("call void @lite_view_range(ptr {addr}, ptr {s}, i32 {start}, i32 {end}, i32 {line}, i32 {col})"));
+                self.text_range(&addr, &s, &start, &end, span)?;
                 if method == "ViewBytes" {
                     return Ok(());
                 }

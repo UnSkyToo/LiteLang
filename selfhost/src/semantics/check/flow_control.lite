@@ -110,7 +110,8 @@ FlowView FlowBlockExpr(mut World w, mut FlowGraph g, ast.Node node) {
     let at = At(g.File, node);
     g.Yields.Add(FlowYield(FlowTarget(stop, mark), FlowNoView()));
     FlowStatements(mut w, mut g, node);
-    g.Op(at, -1, "no_yield", "", Absent());
+    let last = BodyLastStatement(g.Tree, at, node);
+    g.Op(at, -1, "no_yield", "", last);
     FlowFinish(mut g, mark, at);
     let result = g.Yields.RemoveLast();
     g.Begin(stop);

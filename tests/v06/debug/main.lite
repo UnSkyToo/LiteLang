@@ -1,0 +1,40 @@
+import left;
+import right;
+
+int Run(int n) {
+    let text = "中𐐀";
+    let items = [41, 42];
+    let min = -2147483648;
+    if (n == 1) {
+	print("中𐐀"); return 2147483647 + n;
+    }
+    if (n == 2) { return min - n; }
+    if (n == 3) { return 1073741824 * n; }
+    if (n == 4) { return min / (n - 5); }
+    if (n == 5) { return min % (n - 6); }
+    if (n == 6) { return 7 / (n - 6); }
+    if (n == 7) { return 7 % (n - 7); }
+    if (n == 8) { return items[n]; }
+    if (n == 9) { return items.View(0, 1)[n]; }
+    if (n == 10) { return text.ByteAt(n); }
+    if (n == 11) { return text.CharAtByte(n - 10).ToInt(); }
+    if (n == 12) { return text.ViewBytes(0, n - 8).ByteLength; }
+    if (n == 13) { return text.SliceBytes(n, 3).ByteLength; }
+    if (n == 14) { return items[1..n].Count; }
+    if (n == 15) { return -(min + (n - 15)); }
+    if (n == 16) { return text.CharAtByte(n).ToInt(); }
+    if (n == 17) { return items[-n]; }
+    if (n != 0 && text.ByteAt(n) == 0) { return 99; }
+    if (n == 0 || items[n - 1] == 0) {
+        print("safe");
+        return (items.TryGet(-1) ?? 38) + text.CharAtByte(3).Utf8Length;
+    }
+    return 98;
+}
+
+int Main(List<string> args) {
+    let n = right.Step(left.Step(args.Count));
+    let result = Run(n);
+    print("after");
+    return result;
+}

@@ -471,11 +471,15 @@ impl<'a, 'out> Checker<'a, 'out> {
                 | ExprKind::Match(..)
                 | ExprKind::Block(_)
         ) {
-            self.error(
+            let mut diagnostic = Diagnostic::new(
                 "E0203",
                 e.span,
                 "不能复制独占值，请新建或用 move 移交整个所有者",
             );
+            if let Some(id) = root_name(e).and_then(|name| self.index(name)) {
+                diagnostic = diagnostic.related(self.locals[id].name.span, "binding_declaration");
+            }
+            self.errors.push(diagnostic);
         }
     }
 

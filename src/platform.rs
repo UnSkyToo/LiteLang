@@ -11,13 +11,33 @@ pub fn binding(f: &Function) -> Option<&'static str> {
         || !f.borrowed.is_empty()
         || !f.constraints.is_empty()
         || !f.error_params.is_empty()
-        || f.params.iter().any(|p| p.mode != Mode::Read)
     {
         return None;
     }
     let path = || Ty::Named("std$path$Path".into());
     let path_error = Some("std$path$PathError");
     let fs_error = Some("std$fs$FsError");
+    let write = Some("std$fs$WriteError");
+    let temp = Some("std$fs$TempError");
+    let named = |key: &str| Ty::Named(key.into());
+    let writer = || named("std$fs$FileWriter");
+    let directory = || named("std$fs$TempDir");
+    let first = match f.name.text.as_str() {
+        "std$fs$RawWriteUtf8" | "std$fs$RawWriteBytes" => Mode::Mut,
+        "std$fs$RawCommit"
+        | "std$fs$RawAbort"
+        | "std$fs$RawCloseTempDir"
+        | "std$fs$RawKeepTempDir"
+        | "std$fs$RawUnlock" => Mode::Move,
+        _ => Mode::Read,
+    };
+    if f.params
+        .iter()
+        .enumerate()
+        .any(|(i, p)| p.mode != if i == 0 { first } else { Mode::Read })
+    {
+        return None;
+    }
     let (name, ret, err, args) = match f.name.text.as_str() {
         "std$path$RawParse" => ("lite_fs_parse", path(), path_error, vec![Ty::String]),
         "std$path$RawResolve" => ("lite_fs_resolve", path(), path_error, vec![path(), path()]),
@@ -47,6 +67,80 @@ pub fn binding(f: &Function) -> Option<&'static str> {
             ("lite_fs_is_reparse_point", Ty::Bool, fs_error, vec![path()])
         }
         "std$fs$RawFileIdentity" => ("lite_fs_file_identity", Ty::String, fs_error, vec![path()]),
+        "std$fs$RawReadPrefix" => (
+            "lite_fs_read_prefix",
+            Ty::List(Box::new(Ty::Byte)),
+            fs_error,
+            vec![path(), Ty::Int],
+        ),
+        "std$fs$RawFileDigest" => ("lite_fs_file_digest", Ty::String, fs_error, vec![path()]),
+        "std$fs$RawTextDigest" => (
+            "lite_fs_text_digest",
+            Ty::String,
+            fs_error,
+            vec![Ty::String],
+        ),
+        "std$fs$RawGeneration" => ("lite_fs_generation", Ty::String, fs_error, vec![path()]),
+        "std$fs$RawEnsureDirectory" => ("lite_fs_ensure_directory", Ty::Void, write, vec![path()]),
+        "std$fs$RawBeginWrite" => (
+            "lite_fs_begin_write",
+            writer(),
+            write,
+            vec![path(), named("std$fs$WriteMode")],
+        ),
+        "std$fs$RawWriteUtf8" => (
+            "lite_fs_write_utf8",
+            Ty::Void,
+            write,
+            vec![writer(), Ty::String],
+        ),
+        "std$fs$RawWriteBytes" => (
+            "lite_fs_write_bytes",
+            Ty::Void,
+            write,
+            vec![writer(), Ty::ListView(Box::new(Ty::Byte))],
+        ),
+        "std$fs$RawCommit" => ("lite_fs_commit", Ty::Void, write, vec![writer()]),
+        "std$fs$RawAbort" => ("lite_fs_abort", Ty::Void, write, vec![writer()]),
+        "std$fs$RawCreateTempDirIn" => (
+            "lite_fs_create_temp_dir_in",
+            directory(),
+            temp,
+            vec![path(), Ty::String],
+        ),
+        "std$fs$RawTempPath" => ("lite_fs_temp_path", path(), None, vec![directory()]),
+        "std$fs$RawCloseTempDir" => ("lite_fs_close_temp_dir", Ty::Void, temp, vec![directory()]),
+        "std$fs$RawKeepTempDir" => ("lite_fs_keep_temp_dir", path(), temp, vec![directory()]),
+        "std$fs$RawLock" => (
+            "lite_fs_lock",
+            named("std$fs$FileLock"),
+            write,
+            vec![path()],
+        ),
+        "std$fs$RawUnlock" => (
+            "lite_fs_unlock",
+            Ty::Void,
+            write,
+            vec![named("std$fs$FileLock")],
+        ),
+        "std$env$RawExecutablePath" => (
+            "lite_env_executable_path",
+            path(),
+            Some("std$env$EnvError"),
+            vec![],
+        ),
+        "std$env$RawGet" => (
+            "lite_env_get",
+            named("std$env$EnvValue"),
+            Some("std$env$EnvError"),
+            vec![Ty::String],
+        ),
+        "std$process$RawRun" => (
+            "lite_process_run",
+            named("std$process$RunResult"),
+            Some("std$process$ProcessError"),
+            vec![named("std$process$RunSpec")],
+        ),
         _ => return None,
     };
     (f.ret.ty == ret
@@ -55,11 +149,34 @@ pub fn binding(f: &Function) -> Option<&'static str> {
     .then_some(name)
 }
 
+pub fn resource_drop(name: &str) -> Option<&'static str> {
+    match name {
+        "std$fs$FileWriter" => Some("lite_fs_drop_writer"),
+        "std$fs$TempDir" => Some("lite_fs_drop_temp_dir"),
+        "std$fs$FileLock" => Some("lite_fs_drop_lock"),
+        _ => None,
+    }
+}
+
 pub fn effect(key: &str) -> Option<&'static str> {
     match key {
         "std$env$RawCurrentDirectory" => Some("env.cwd"),
+        "std$env$RawExecutablePath" | "std$env$RawGet" => Some("env.read"),
+        "std$process$RawRun" => Some("process.run"),
+        "std$fs$RawEnsureDirectory"
+        | "std$fs$RawBeginWrite"
+        | "std$fs$RawWriteUtf8"
+        | "std$fs$RawWriteBytes"
+        | "std$fs$RawCreateTempDirIn"
+        | "std$fs$RawLock"
+        | "std$fs$RawUnlock" => Some("fs.write"),
+        "std$fs$RawCommit" => Some("fs.publish"),
+        "std$fs$RawAbort" | "std$fs$RawCloseTempDir" => Some("fs.remove"),
         "std$fs$RawReadDir" => Some("fs.list"),
         "std$fs$RawReadBytes"
+        | "std$fs$RawReadPrefix"
+        | "std$fs$RawFileDigest"
+        | "std$fs$RawGeneration"
         | "std$fs$RawReadUtf8"
         | "std$fs$RawIsReparsePoint"
         | "std$fs$RawFileIdentity" => Some("fs.read"),
@@ -79,6 +196,28 @@ declare i32 @lite_fs_read_utf8(ptr, ptr, ptr, ptr)
 declare i32 @lite_fs_read_dir(ptr, ptr, ptr)
 declare i32 @lite_fs_is_reparse_point(ptr, ptr, ptr)
 declare i32 @lite_fs_file_identity(ptr, ptr, ptr)
+declare i32 @lite_fs_read_prefix(ptr, ptr, ptr, ptr)
+declare i32 @lite_fs_file_digest(ptr, ptr, ptr)
+declare i32 @lite_fs_text_digest(ptr, ptr, ptr)
+declare i32 @lite_fs_generation(ptr, ptr, ptr)
+declare i32 @lite_fs_ensure_directory(ptr, ptr)
+declare i32 @lite_fs_begin_write(ptr, ptr, ptr, ptr)
+declare i32 @lite_fs_write_utf8(ptr, ptr, ptr)
+declare i32 @lite_fs_write_bytes(ptr, ptr, ptr)
+declare i32 @lite_fs_commit(ptr, ptr)
+declare i32 @lite_fs_abort(ptr, ptr)
+declare i32 @lite_fs_create_temp_dir_in(ptr, ptr, ptr, ptr)
+declare void @lite_fs_temp_path(ptr, ptr)
+declare i32 @lite_fs_close_temp_dir(ptr, ptr)
+declare i32 @lite_fs_keep_temp_dir(ptr, ptr, ptr)
+declare i32 @lite_fs_lock(ptr, ptr, ptr)
+declare i32 @lite_fs_unlock(ptr, ptr)
+declare void @lite_fs_drop_writer(ptr)
+declare void @lite_fs_drop_temp_dir(ptr)
+declare void @lite_fs_drop_lock(ptr)
+declare i32 @lite_env_executable_path(ptr, ptr)
+declare i32 @lite_env_get(ptr, ptr, ptr)
+declare i32 @lite_process_run(ptr, ptr, ptr)
 "
 }
 
@@ -89,16 +228,28 @@ mod tests {
     #[test]
     fn embedded_signatures_match_the_llvm_declarations() {
         let checked =
-            crate::check("import std.fs; import std.env; int Main(){return 0;}", true).unwrap();
+            crate::check("import std.fs; import std.env; import std.process; import std.binary; int Main(){return 0;}", true).unwrap();
         assert!(checked.deps.effects("Main").is_empty());
         let mut remaining = declarations().lines().collect::<Vec<_>>();
+        for ty in &checked.program.types {
+            if let Some(drop) = resource_drop(&ty.name.text) {
+                assert!(ty.unique);
+                assert_eq!(ty.fields.len(), 1);
+                assert_eq!(ty.fields[0].ty.ty, Ty::Builder);
+                let line = format!("declare void @{drop}(ptr)");
+                let index = remaining.iter().position(|s| *s == line).expect(&line);
+                remaining.swap_remove(index);
+            }
+        }
         for f in &checked.program.functions {
             if !f.external || f.name.text.starts_with("std$io$") {
                 continue;
             }
             let symbol = binding(f).unwrap();
             let (ret, extra) = if f.throws.is_some() {
-                ("i32", 2)
+                ("i32", 1 + usize::from(f.ret.ty != Ty::Void))
+            } else if matches!(f.ret.ty, Ty::Named(_)) {
+                ("void", 1)
             } else {
                 ("ptr", 0)
             };
@@ -110,7 +261,10 @@ mod tests {
             changed.public = true;
             assert_eq!(binding(&changed), None);
             changed = f.clone();
-            changed.ret.ty = Ty::Void;
+            changed.ret.ty = Ty::Bool;
+            if f.ret.ty == Ty::Bool {
+                changed.ret.ty = Ty::Void;
+            }
             assert_eq!(binding(&changed), None);
             if f.throws.is_some() {
                 changed = f.clone();
@@ -119,7 +273,11 @@ mod tests {
             }
             if !f.params.is_empty() {
                 changed = f.clone();
-                changed.params[0].mode = Mode::Mut;
+                changed.params[0].mode = if f.params[0].mode == Mode::Read {
+                    Mode::Mut
+                } else {
+                    Mode::Read
+                };
                 assert_eq!(binding(&changed), None);
                 changed = f.clone();
                 changed.params[0].ty.ty = Ty::Bool;

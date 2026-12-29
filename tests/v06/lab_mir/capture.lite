@@ -1,0 +1,27 @@
+enum Fault { Bad }
+
+int Twice(borrow mut fn(int) -> int throws Fault visit, int n) throws Fault {
+    let first = visit(20)?;
+    print($"first {first}");
+    return visit(n)?;
+}
+
+int Main(List<string> args) {
+    var state = 0;
+    var n = 21;
+    if (args.Count > 0) { n = -1; }
+    match (Twice([mut state] (x) => {
+        state += x;
+        if (x < 0) { throw Fault.Bad; }
+        return state + 1;
+    }, n)) {
+        Ok(value) => {
+            print($"ok {value} {state}");
+            return value;
+        }
+        Err(_) => {
+            print($"bad {state}");
+            return state + 3;
+        }
+    }
+}

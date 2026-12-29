@@ -1,0 +1,287 @@
+// A row identifies an instruction, or -1 for a terminator. Block is a
+// physical index for accessing the table only. Edges always use logical IDs.
+type MQFocus { int Block; int Row; Site At; int Priority; }
+type MQAction { int Priority; string Rule; int Loan; MCallee? Callee; }
+
+MQAction MQClass(MOp op) {
+    let value = MQAction(2, "evaluate", -1, None);
+    return match (op) {
+        MOp.Integer(_) => value, MOp.Text(_) => value, MOp.Binary(_) => value,
+        MOp.Unary(_) => value, MOp.Convert => value, MOp.Record => value,
+        MOp.Variant(_) => value, MOp.Tag => value,
+        MOp.Assign => MQAction(1, "initialize", -1, None),
+        MOp.Replace => MQAction(2, "replace_after_rhs", -1, None),
+        MOp.Allocate => MQAction(3, "protect_live_roots", -1, None),
+        MOp.Address(n) => MQAction(3, "address_taken", -1, Some(MCallee.Direct(n))),
+        MOp.Invoke(c) => MQAction(3, "call_after_arguments", -1, Some(c)),
+        MOp.Reserve(id) => MQAction(1, "reserve_receiver", id.Row, None),
+        MOp.Activate(id) => MQAction(0, "activate_receiver", id.Row, None),
+        MOp.Cancel(id) => MQAction(0, "cancel_reservation", id.Row, None),
+        MOp.EndLoan(id) => MQAction(0, "end_loan", id.Row, None),
+        MOp.End => MQAction(0, "end_storage", -1, None),
+        MOp.Retain => MQAction(0, "retain_copy", -1, None),
+        MOp.Release => MQAction(0, "release_owner", -1, None),
+        MOp.ReleaseIfLive => MQAction(0, "release_if_live", -1, None),
+        MOp.Root => MQAction(0, "register_root", -1, None),
+        MOp.Unroot => MQAction(0, "remove_root", -1, None)
+    };
+}
+
+MTry? MQTry(MTerm term) {
+    return match (term) {
+        MTerm.TryCall(call) => Some(call),
+        MTerm.Open => None, MTerm.Unreachable => None, MTerm.Goto(_) => None,
+        MTerm.Branch(_) => None, MTerm.Switch(_) => None, MTerm.Return(_) => None,
+        MTerm.Throw(_) => None
+    };
+}
+
+MQFocus MQBetter(MQFocus best, MQFocus other) {
+    let width = other.At.End - other.At.Start;
+    let old = best.At.End - best.At.Start;
+    if (best.Block < 0 || width < old || (width == old && other.Priority > best.Priority)) {
+        return other;
+    }
+    return best;
+}
+
+MQFocus? MQPick(World w, MirBody body, Site selected) {
+    var best = MQFocus(-1, -1, Absent(), -1);
+    var index = 0;
+    foreach (let block in body.Blocks) {
+        // Propagation has a wider origin than the call. Resolve the '?'
+        // through its parent expression instead of picking one of the
+        // implicit throw/cleanup operations on only the failure edge.
+        if (block.At.File == selected.File && block.At.End <= selected.Start &&
+            selected.End - selected.Start == 1 && w.Project.Files[selected.File].Text.ByteAt(selected.Start) == b'?') {
+            if (let call = MQTry(block.Term)) {
+                if (let expr = w.Expressions.TryGet(Site(selected.File, block.At.Start, selected.End))) {
+                    let node = ReportValueNode(w, expr);
+                    let tree = w.Project.Files[selected.File].Tree;
+                    if (node.Kind == "Propagate" && At(selected.File, Part(tree, node, "target")) == block.At) {
+                        return Some(MQFocus(index, -1, block.At, 4));
+                    }
+                }
+            }
+        }
+        if (MQIncludes(block.At, selected)) {
+            var priority = 1;
+            if (let call = MQTry(block.Term)) { priority = 4; }
+            best = MQBetter(best, MQFocus(index, -1, block.At, priority));
+        }
+        var i = block.First;
+        while (i < block.End) {
+            let inst = body.Code[i];
+            if (MQIncludes(inst.At, selected)) {
+                let priority = MQClass(inst.Op).Priority;
+                if (priority > 0) { best = MQBetter(best, MQFocus(index, i, inst.At, priority)); }
+            }
+            i += 1;
+        }
+        index += 1;
+    }
+    if (best.Block < 0) { return None; }
+    return Some(best);
+}
+
+void MQIncoming(World w, MirBody body, MBlockId target, mut ListBuilder<string> result) {
+    foreach (let block in body.Blocks) {
+        let head = $"{{\"kind\":\"predecessor\",\"instance\":{body.Instance},\"from\":{block.Id.Row},\"to\":{target.Row}";
+        let at = MQSite(w, block.At);
+        match (block.Term) {
+            MTerm.Goto(id) => {
+                if (id == target) { result.Add($"{head},\"edge\":\"goto\",\"source\":{at}}}"); }
+            }
+            MTerm.Branch(b) => {
+                if (b.Yes == target || b.No == target) {
+                    let condition = MQText(w, block.At);
+                    let rule = "evaluate_selected_edge_only";
+                    result.Add($"{head},\"edge\":\"branch\",\"rule\":\"{rule}\",\"condition\":{condition},\"source\":{at},\"test\":{b.Test.Root.Row},\"yes\":{b.Yes.Row},\"no\":{b.No.Row}}}");
+                }
+            }
+            MTerm.Switch(s) => {
+                foreach (let arm in s.Arms) {
+                    if (arm.Target == target) {
+                        result.Add($"{head},\"edge\":\"case\",\"source\":{at},\"tag\":{arm.Tag},\"local\":{s.Place.Root.Row}}}");
+                    }
+                }
+            }
+            MTerm.TryCall(call) => {
+                if (call.Ok == target || call.Err == target) {
+                    result.Add($"{head},\"edge\":\"try\",\"source\":{at},\"ok\":{call.Ok.Row},\"err\":{call.Err.Row}}}");
+                }
+            }
+            MTerm.Open => {} MTerm.Return(_) => {} MTerm.Throw(_) => {} MTerm.Unreachable => {}
+        }
+    }
+}
+
+void MQReservation(World w, MirBody body, int loan, mut ListBuilder<string> result) {
+    foreach (let block in body.Blocks) {
+        var i = block.First;
+        while (i < block.End) {
+            let action = MQClass(body.Code[i].Op);
+            if (action.Loan == loan && action.Rule == "reserve_receiver") {
+                let op = MQInstruction(w, body, i);
+                result.Add($"{{\"kind\":\"reservation\",\"instance\":{body.Instance},\"block\":{block.Id.Row},\"operation\":{op}}}");
+                return;
+            }
+            i += 1;
+        }
+    }
+}
+
+// Only follow unconditional jumps. A later branch has its own decision,
+// and may lead to another call or around a loop, not a guaranteed cleanup.
+void MQExit(World w, MirBody body, MBlockId target, string edge, mut ListBuilder<string> result) {
+    var visited = SetBuilder<MBlockId>();
+    var id = target;
+    while (visited.Add(id)) {
+        var next = id;
+        foreach (let block in body.Blocks) {
+            if (block.Id != id) { continue; }
+            let tag = $"\"instance\":{body.Instance},\"edge\":\"{edge}\",\"block\":{id.Row}";
+            var i = block.First;
+            while (i < block.End) {
+                let item = body.Code[i];
+                let action = MQClass(item.Op);
+                if (action.Rule == "release_owner" || action.Rule == "release_if_live" ||
+                    action.Rule == "remove_root" || action.Loan >= 0) {
+                    var origin = "";
+                    if (item.Args.Count > 0) {
+                        let slot = item.Args[0].Place.Root.Row;
+                        let local = body.Locals[slot];
+                        let ty = MJson(Display(w, local.Type));
+                        origin = $",\"local\":{slot},\"type\":{ty},\"origin\":{MQSite(w, local.At)},\"expression\":{MQText(w, local.At)}";
+                        if (action.Rule == "release_owner" || action.Rule == "release_if_live") {
+                            origin = origin + ",\"cleanup_by\":\"caller\"";
+                        }
+                    }
+                    let op = MQOp(w, item.Op);
+                    result.Add($"{{\"kind\":\"edge_action\",{tag},\"instruction\":{i},\"op\":{op},\"rule\":\"{action.Rule}\",\"source\":{MQSite(w, item.At)}{origin}}}");
+                    if (action.Rule == "cancel_reservation") { MQReservation(w, body, action.Loan, mut result); }
+                }
+                i += 1;
+            }
+            result.Add($"{{\"kind\":\"continuation\",{tag},\"term\":{MQTerm(w, block)}}}");
+            match (block.Term) {
+                MTerm.Goto(dest) => { next = dest; }
+                MTerm.Open => {} MTerm.Unreachable => {} MTerm.Return(_) => {}
+                MTerm.Throw(_) => {} MTerm.Branch(_) => {} MTerm.Switch(_) => {} MTerm.TryCall(_) => {}
+            }
+            break;
+        }
+        id = next;
+    }
+}
+
+void MQCallAbi(World w, AbiPlan abi, int caller, MCallee callee, mut ListBuilder<string> result) {
+    match (callee) {
+        MCallee.Direct(id) => {
+            let identity = MQInstance(w, id);
+            let plan = MQAbi(w, abi.Functions[id]);
+            result.Add($"{{\"kind\":\"callee\",\"instance\":{caller},\"identity\":{identity},\"abi\":{plan}}}");
+        }
+        MCallee.Indirect(t) => {
+            if (let plan = abi.Callbacks.TryGet(t)) {
+                result.Add($"{{\"kind\":\"callback\",\"instance\":{caller},\"signature\":{MQType(w, t)},\"abi\":{MQAbi(w, plan)}}}");
+            }
+        }
+        MCallee.Builtin(_) => {}
+    }
+}
+
+void MQTrack(MPlace p, mut SetBuilder<int> slots, mut SetBuilder<Ty> types) {
+    if (MPresent(p)) {
+        slots.Add(p.Root.Row);
+        types.Add(p.Type);
+        foreach (let step in p.Path) { types.Add(step.Type); }
+    }
+}
+
+void MQDetails(World w, MirBody body, AbiPlan abi, MQFocus focus, mut ListBuilder<string> result) {
+    var slots = SetBuilder<int>();
+    var types = SetBuilder<Ty>();
+    let block = body.Blocks[focus.Block];
+    let index = body.Instance;
+    if (focus.Row >= 0) {
+        let inst = body.Code[focus.Row];
+        MQTrack(inst.Out, mut slots, mut types);
+        foreach (let arg in inst.Args) { MQTrack(arg.Place, mut slots, mut types); }
+        if (let callee = MQClass(inst.Op).Callee) { MQCallAbi(w, abi, index, callee, mut result); }
+    } else {
+        match (block.Term) {
+            MTerm.TryCall(t) => {
+                MQTrack(t.Call.Out, mut slots, mut types);
+                MQTrack(t.Error, mut slots, mut types);
+                foreach (let arg in t.Call.Args) { MQTrack(arg.Place, mut slots, mut types); }
+                MQCallAbi(w, abi, index, t.Call.Target, mut result);
+            }
+            MTerm.Branch(b) => { MQTrack(b.Test, mut slots, mut types); }
+            MTerm.Switch(s) => { MQTrack(s.Place, mut slots, mut types); }
+            MTerm.Return(p) => { MQTrack(p, mut slots, mut types); }
+            MTerm.Throw(p) => { MQTrack(p, mut slots, mut types); }
+            MTerm.Goto(_) => {} MTerm.Unreachable => {} MTerm.Open => {}
+        }
+    }
+    foreach (let slot in slots) {
+        let local = MQLocal(w, body, slot);
+        result.Add($"{{\"kind\":\"local\",\"instance\":{index},\"value\":{local}}}");
+        types.Add(body.Locals[slot].Type);
+    }
+    foreach (let ty in types) {
+        if (abi.Has(ty)) {
+            let layout = MQLayout(w, abi.Get(ty));
+            result.Add($"{{\"kind\":\"layout\",\"instance\":{index},\"value\":{layout}}}");
+        }
+    }
+    let plan = MQAbi(w, abi.Functions[index]);
+    result.Add($"{{\"kind\":\"function_abi\",\"instance\":{index},\"abi\":{plan}}}");
+
+    // Structural witnesses, not a dynamic trace. Include every path using
+    // the selected slots and roots protecting other live values at a GC.
+    foreach (let other in body.Blocks) {
+        var i = other.First;
+        while (i < other.End) {
+            let item = body.Code[i];
+            let action = MQClass(item.Op);
+            var relevant = slots.Contains(item.Out.Root.Row) || action.Rule == "register_root";
+            foreach (let arg in item.Args) {
+                if (slots.Contains(arg.Place.Root.Row)) { relevant = true; }
+            }
+            if (i != focus.Row && (relevant || other.Id == block.Id)) {
+                let op = MQInstruction(w, body, i);
+                result.Add($"{{\"kind\":\"related\",\"instance\":{index},\"block\":{other.Id.Row},\"rule\":\"{action.Rule}\",\"operation\":{op}}}");
+            }
+            i += 1;
+        }
+    }
+    if (focus.Row >= 0) {
+        result.Add($"{{\"kind\":\"terminator\",\"instance\":{index},\"block\":{block.Id.Row},\"term\":{MQTerm(w, block)}}}");
+    }
+}
+
+void MQDescribe(World w, MirBody body, AbiPlan abi, MQFocus focus, mut ListBuilder<string> result) {
+    let block = body.Blocks[focus.Block];
+    let identity = MQInstance(w, body.Instance);
+    let stage = MQStage(body.Stage);
+    var operation = "";
+    var rule = "control_transfer";
+    if (focus.Row >= 0) {
+        operation = MQInstruction(w, body, focus.Row);
+        rule = MQClass(body.Code[focus.Row].Op).Rule;
+    } else {
+        operation = MQTerm(w, block);
+        if (let call = MQTry(block.Term)) { rule = "only_selected_result_initialized"; }
+    }
+    let excerpt = MQText(w, focus.At);
+    result.Add($"{{\"kind\":\"focus\",\"identity\":{identity},\"stage\":\"{stage}\",\"block\":{block.Id.Row},\"rule\":\"{rule}\",\"expression\":{excerpt},\"operation\":{operation}}}");
+    if (focus.Row < 0) {
+        if (let call = MQTry(block.Term)) {
+            MQExit(w, body, call.Err, "failure", mut result);
+            MQExit(w, body, call.Ok, "success", mut result);
+        }
+    }
+    MQIncoming(w, body, block.Id, mut result);
+    MQDetails(w, body, abi, focus, mut result);
+}

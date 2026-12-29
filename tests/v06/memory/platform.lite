@@ -1,0 +1,33 @@
+import std.env;
+import std.fs;
+import std.path;
+
+void Discard(path.Path file) throws fs.WriteError {
+    let guard = fs.Lock(file)?;
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?;
+    writer.WriteUtf8("must never be published")?;
+}
+
+int Test(path.Path directory) {
+    return match (fs.CreateTempDirIn(directory, "memory")) {
+        Ok(temp) => {
+            yield match (path.Join(directory, "discarded.txt")) {
+                Ok(file) => {
+                    yield match (Discard(file)) {
+                        Ok => match (Discard(file)) { Ok => 42, Err(_) => 1 },
+                        Err(_) => 2
+                    };
+                },
+                Err(_) => 3
+            };
+        },
+        Err(_) => 4
+    };
+}
+
+int Main() {
+    return match (env.CurrentDirectory()) {
+        Ok(directory) => Test(directory),
+        Err(_) => 5
+    };
+}

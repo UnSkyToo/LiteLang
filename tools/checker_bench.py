@@ -2,7 +2,7 @@ r"""A29 Windows x64 checker measurements, Python 3.11+, run from the repo root.
 
 python -I tools/checker_bench.py --lite target/release/lite.exe \
     --reference target/release/checker-reference.exe \
-    --checker selfhost/.lite/checker/checker.exe --out target/v05/bench/a29.json
+    --checker selfhost/.lite/checker/checker.exe --out target/v06/events/bench/a29.json
 
 --quick reduces generated workloads and sample counts. Use --only analysis
 --case deep for a single comparison without building anything. --only query
@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / "tests/checker"))
 from protocol import compare, verify
 from protocol.suite import inventory as source_inventory
 
-WORK = ROOT / "target/v05/bench"
+WORK = ROOT / "target/v06/events/bench"
 FIX = ROOT / "tests/checker/bench"
 HISTORY = ROOT / "tests/fixtures/v04"
 ENTRY = "src/cmd/resolver/main.lite"
@@ -92,18 +92,11 @@ def history():
 
 
 def toolchain(lite):
-    info = dict(python_exe=sys.executable, llvm_driver=fingerprint(ROOT / "tools/llvm.py"),
-                msvc_version=os.getenv("VCToolsVersion"), sdk_version=os.getenv("WindowsSDKVersion"),
-                LITE_LLC_set="LITE_LLC" in os.environ, LITE_PYTHON_set="LITE_PYTHON" in os.environ)
-    if not info["LITE_LLC_set"]:
-        for root in list(lite.parents)[:2]:
-            dll = root / "llvm/llvmlite/binding/llvmlite.dll"
-            if dll.is_file():
-                info.update(backend="llvmlite 0.46.0 / LLVM 20.1.8 (driver checked at build)",
-                            dll=str(dll), **fingerprint(dll))
-                return info
-    info["backend"] = "llc"
-    return info
+    raw = subprocess.check_output([lite, "toolchain", "show", "--json", "--json-version", "2"], timeout=60)
+    report = json.loads(raw)
+    require(report["version"] == 2 and report["ok"] is True, "unverified native toolchain")
+    return dict(python_exe=sys.executable, msvc_version=os.getenv("VCToolsVersion"),
+                sdk_version=os.getenv("WindowsSDKVersion"), backend="native LLVM", tools=report)
 
 
 def inputs(name, quick):
@@ -114,7 +107,7 @@ def inputs(name, quick):
             require(inventory(sources) == history()["cases"]["selfhost"]["inputs"],
                     "frozen dd9983c project differs from measured v0.4.0 inputs")
         else:
-            targets.append("checker")
+            targets.extend(("checker", "native"))
         spec = tomllib.loads(sources["lite.toml"].decode("utf-8-sig"))
         require(spec["project"]["source"] == "src"
                 and spec["targets"] == {t: "cmd." + t for t in targets}, "unexpected selfhost manifest")
@@ -372,7 +365,7 @@ class Bench:
                 "Hot samples are fresh processes in rotating order. Builds use fresh source directories.",
                 "Wall time covers launch through exit, redirected files, no parsing. Peak is the Windows "
                 "working set of the measured process, excluding compiler subprocesses.",
-                "Same v0.5 tools and --no-gc for both source snapshots. Source bytes exclude manifest and std.",
+                "Same v0.6 tools and --no-gc for both source snapshots. Source bytes exclude manifest and std.",
                 "Count-only includes summary encoding. Event time includes analysis and full serialization.",
                 "Runtime probes use separate --test-runtime images. Calls include realloc. Text bytes and "
                 "list elements count explicit copies only. They exclude compiler and OS allocations.",
@@ -600,7 +593,7 @@ class Bench:
         versions = self.report["packages"] = {}
         frozen = json.loads((HISTORY / "inventory.json").read_bytes())["packages"]
         for stem in ("lite", "lite-samples"):
-            for version in ("0.4.0", "0.5.0"):
+            for version in ("0.4.0", "0.6.0"):
                 path = ROOT / f"dist/{stem}-{version}-windows-x64.zip"
                 if path.is_file():
                     versions[path.name] = fingerprint(path)
@@ -691,7 +684,7 @@ class Bench:
     def version(self):
         out = subprocess.check_output([self.args.lite, "--version"], timeout=10).decode().strip()
         self.report["compiler"] = out
-        require(out == "lite 0.5.0", f"unexpected compiler {out}")
+        require(out == "lite 0.6.0", f"unexpected compiler {out}")
 
     def finish(self):
         # Preserve raw observations even when one condition is unmet.

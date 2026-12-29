@@ -1,0 +1,137 @@
+import std.fs;
+
+// LLVM string escapes encode bytes, including NUL and non-ASCII UTF-8.
+string LlEscape(string text) {
+    let hex = "0123456789ABCDEF";
+    var result = StringBuilder();
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        if (c >= 32 && c < 127 && c != b'"' && c != b'\\') {
+            result.AppendChar(text.CharAtByte(i));
+        } else {
+            result.AppendChar('\\');
+            result.AppendChar(hex.CharAtByte(c / 16));
+            result.AppendChar(hex.CharAtByte(c % 16));
+        }
+        i += 1;
+    }
+    return string.From(move result);
+}
+
+type LlCoord { int Line; int Column; }
+
+LlCoord LlPosition(mut LlWriter e, World w, Site at) {
+    let text = w.Project.Files[at.File].Text;
+    if (at.Start < 0 || at.Start > text.ByteLength) {
+        e.Fail("invalid source offset");
+        return LlCoord(0, 0);
+    }
+    if (!e.Starts.ContainsKey(at.File)) {
+        var rows = ListBuilder<int>();
+        rows.Add(0);
+        var offset = 0;
+        while (offset < text.ByteLength) {
+            if (text.ByteAt(offset) == b'\n') { rows.Add(offset + 1); }
+            offset += 1;
+        }
+        e.Starts.Add(at.File, List<int>.From(move rows));
+    }
+    let starts = e.Starts[at.File];
+    var lo = 0;
+    var hi = starts.Count;
+    while (hi - lo > 1) {
+        let middle = lo + (hi - lo) / 2;
+        if (starts[middle] <= at.Start) { lo = middle; }
+        else { hi = middle; }
+    }
+    var i = starts[lo];
+    var col = 1;
+    while (i < at.Start) {
+        let c = text.ByteAt(i);
+        if (c < 128 || c >= 192) { col += 1; }
+        i += 1;
+    }
+    return LlCoord(lo + 1, col);
+}
+
+// Runtime fault locations also exist when line tables are disabled.
+string LlSite(mut LlWriter e, World w) {
+    let at = e.At;
+    if (!w.Project.Files.IsValidIndex(at.File)) {
+        e.Fail("missing runtime fault location");
+        return "null";
+    }
+    let name = $"@site.{at.File}.{at.Start}";
+    if (e.Once(name)) {
+        let file = $"@file.{at.File}";
+        if (e.Once(file)) {
+            let path = w.Project.Files[at.File].Path;
+            e.Global($"{file} = private constant [{path.ByteLength + 1} x i8] c\"{LlEscape(path)}\\00\"");
+        }
+        let pos = LlPosition(mut e, w, at);
+        e.Global(name + " = private constant { ptr, i32, i32 } { ptr " + file +
+                 $", i32 {pos.Line}, i32 {pos.Column} }}");
+    }
+    return name;
+}
+
+void LlLocation(mut LlWriter e, World w, Site at) {
+    if (!w.Project.Files.IsValidIndex(at.File)) { return; }
+    if (at == e.At && e.DebugSuffix != "") { return; }
+    e.At = at;
+    if (!e.Debug) { return; }
+    let pos = LlPosition(mut e, w, at);
+    var col = pos.Column;
+    if (col > 65535) { col = 0; }
+    let loc = e.Number();
+    let span = e.Number();
+    e.Metadata.Add($"!{loc} = !DILocation(line: {pos.Line}, column: {col}, scope: !{e.Scope})");
+    e.Metadata.Add($"!{span} = !{{i64 {at.Start}, i64 {at.End}}}");
+    e.DebugSuffix = $", !dbg !{loc}, !lite.span !{span}";
+}
+
+// Checksum the same in-memory snapshot that supplied the MIR. The file on
+// disk could have changed between analysis and debug information emission.
+int LlDebugFile(mut LlWriter e, World w, int index) {
+    if (let existing = e.DebugFiles.TryGet(index)) { return existing; }
+    let input = w.Project.Files[index];
+    let hash = match (fs.TextDigest(input.Text)) { Ok(value) => value, Err(_) => "" };
+    if (hash == "") { e.Fail("cannot fingerprint debug source"); return 0; }
+    let file = e.Number();
+    e.DebugFiles.Add(index, file);
+    if (e.Once("debug:unit")) {
+        e.Metadata.Add("!llvm.module.flags = !{!0, !1}\n!llvm.dbg.cu = !{!2}");
+        e.Metadata.Add("!0 = !{i32 2, !\"CodeView\", i32 1}\n!1 = !{i32 2, !\"Debug Info Version\", i32 3}");
+        e.Metadata.Add($"!2 = distinct !DICompileUnit(language: DW_LANG_C99, file: !{file}, producer: \"LiteLang\", isOptimized: false, runtimeVersion: 0, emissionKind: LineTablesOnly)");
+        e.Metadata.Add("!3 = !DISubroutineType(types: !4)\n!4 = !{}");
+    }
+    let path = LlEscape(input.Path);
+    e.Metadata.Add($"!{file} = !DIFile(filename: \"{path}\", directory: \".\", checksumkind: CSK_SHA256, checksum: \"{hash}\")");
+    return file;
+}
+
+string LlDebugFunction(mut LlWriter e, World w, Site at, string name, bool local) {
+    e.At = at;
+    if (!e.Debug) { return ""; }
+    let file = LlDebugFile(mut e, w, at.File);
+    let pos = LlPosition(mut e, w, at);
+    let scope = e.Number();
+    e.Scope = scope;
+    var flags = "DISPFlagDefinition";
+    var display = name;
+    if (local) {
+        flags = "DISPFlagLocalToUnit | DISPFlagDefinition";
+        let def = w.Bodies[w.Instances[e.Instance].Body].Def;
+        if (def >= 0) {
+            let module = w.Project.Files[at.File].Module;
+            display = "F." + w.Name(def);
+            if (module != "" && module != w.Project.Entries[0]) {
+                display = $"F.{module}$" + w.Name(def);
+            }
+        }
+    }
+    e.Metadata.Add($"!{scope} = distinct !DISubprogram(name: \"{LlEscape(display)}\", linkageName: \"{name}\", scope: !{file}, file: !{file}, line: {pos.Line}, type: !3, scopeLine: {pos.Line}, spFlags: {flags}, unit: !2)");
+    LlLocation(mut e, w, at);
+    return $" !dbg !{scope}";
+}

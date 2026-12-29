@@ -1,0 +1,6 @@
+{
+  "diagnosis": "显式 move 将源值移入 pending，MExprResult 已把这个新所有者登记到 b.Live 尾部。紧接着的 RemoveLast 在调用入口前就撤销了登记，导致后续实参求值失败时，调用方的退出清理遗漏 pending。这与给出的 missing cleanup 诊断一致。",
+  "before": "            b.Live.RemoveLast();\n",
+  "after": "",
+  "proof": "仅删除提前撤销登记的语句，保留 MMove(pending) 和原有验证。按题给规则推断，若 Step 失败，Take 尚未进入，调用方沿错误边逆序清理 Live 中仍存活的 pending，释放原 b 的值。若 Take 成功，入口已消耗 pending，由 Take 在正常退出时清理 b。若 Take 进入后抛错，同样由 Take 在错误退出时清理 b，调用方传播错误时跳过已消耗的 pending。两次移交均为移动，源位置不再拥有该值，因此无需复制，每条路径只有一方清理。未运行测试。"
+}

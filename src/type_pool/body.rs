@@ -28,6 +28,7 @@ pub enum Status {
 #[derive(Debug)]
 pub struct Operand {
     pub site: Span,
+    name: bool,
     pub mode: Mode,
     pub actual: Option<TypeId>,
     pub expected: Option<TypeId>,
@@ -107,6 +108,11 @@ impl crate::analysis::Analysis {
         let errors = self.target_diagnostics.get(target)?;
         let mut status = v.status;
         for d in errors {
+            // Link policy rejects the target, not the type of an allocation
+            // or any operand that consumes its result.
+            if d.code == "E0501" {
+                continue;
+            }
             let s = d.primary;
             if s == v.site {
                 return Some(Status::Error);
@@ -116,6 +122,10 @@ impl crate::analysis::Analysis {
                 && s.end <= v.site.end
                 && status != Status::Error
             {
+                // A grouped name has a wider operand span than its token.
+                if v.name && d.code == "E0205" {
+                    return Some(Status::Error);
+                }
                 status = Status::Blocked;
             }
         }
@@ -394,6 +404,7 @@ impl Recorder<'_, '_> {
         let n = index(body.operands.len());
         body.operands.push(Operand {
             site,
+            name: matches!(e.kind, ExprKind::Name(_)),
             mode,
             actual,
             expected,

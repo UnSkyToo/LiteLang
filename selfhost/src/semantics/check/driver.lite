@@ -36,12 +36,17 @@ void IndexInput(mut World w) {
 
 // The four passes share the original file and declaration identities. An
 // error in one body must not erase independent facts about another body.
-pub int Run(source.Project project, bool noGc, bool countOnly, bool library) throws io.OutputError {
+World Analyze(source.Project project, bool noGc, bool library) {
     var w = Start(project, library);
     IndexInput(mut w);
     DeclareAll(mut w);
     CheckBodies(mut w);
     CheckFlow(mut w);
     CollectInstances(mut w, noGc);
+    return move w;
+}
+
+pub int Run(source.Project project, bool noGc, bool countOnly, bool library) throws io.OutputError {
+    let w = Analyze(project, noGc, library);
     return Report(w, countOnly)?;
 }

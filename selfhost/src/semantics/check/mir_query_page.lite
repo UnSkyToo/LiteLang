@@ -1,0 +1,146 @@
+import std.fs;
+
+// The driver writes exactly one LF. Return no stdout if even the diagnostic
+// cannot fit. The stderr message still names the minimum for a useful page.
+NativeResult MQFailure(NativeOptions options, string reason, int required) {
+    var extra = "";
+    var message = reason;
+    if (required > 0) {
+        extra = $",\"required_bytes\":{required}";
+        message = $"{reason} required_bytes={required}";
+    }
+    var json = $"{{\"version\":2,\"command\":\"mir\",\"ok\":false,\"resolution\":\"error\"{extra},\"diagnostics\":[{{\"code\":\"E9001\",\"reason\":{MJson(reason)},\"severity\":\"error\"}}]}}";
+    if (json.ByteLength + 1 > options.Budget) { json = ""; }
+    return NativeResult(2, message, "", json, "", false, "[]");
+}
+
+string MQDigest(string value) {
+    return match (fs.TextDigest(value)) { Ok(hash) => hash, Err(_) => "" };
+}
+
+string MQTarget(World w) {
+    if (w.Project.Targets.Count > 0) { return w.Project.Targets[0]; }
+    if (w.Project.Entries.Count > 0) { return w.Project.Entries[0]; }
+    return "";
+}
+
+type MQSnapshot { string Key; List<string> Hashes; bool Complete; }
+
+MQSnapshot MQInputs(World w, NativeOptions options) {
+    var hashes = ListBuilder<string>();
+    var key = StringBuilder();
+    var complete = true;
+    key.Append($"[2,\"native-0.6.0\",{w.Project.Manifest},{MJson(MQTarget(w))},{options.NoGc},{options.Optimize},{options.Probe},{options.Debug}");
+    foreach (let entry in w.Project.Entries) { key.Append($",{MJson(entry)}"); }
+    foreach (let file in w.Project.Files) {
+        let hash = MQDigest(file.Text);
+        if (hash == "") { return MQSnapshot("", List<string>(), false); }
+        hashes.Add(hash);
+        key.Append($",[{MJson(file.Path)},{MJson(file.Module)},{MJson(hash)}");
+        // Invalid byte sequences are not available in the decoded snapshot.
+        // Never mint a reusable cursor from that incomplete identity.
+        if (let bad = file.Invalid) {
+            key.Append($",{bad.Start},{bad.End},{bad.InputLength}");
+            complete = false;
+        }
+        key.Append("]");
+    }
+    key.Append("]");
+    return MQSnapshot(MQDigest(string.From(move key)), List<string>.From(move hashes), complete);
+}
+
+type MQRows { List<string> Result; List<string> Diagnostics; }
+
+string MQToken(string key, int index) {
+    let digest = MQDigest($"{key}/{index}");
+    if (digest == "") { return ""; }
+    return $"{index}.{digest}";
+}
+
+int MQStart(string cursor, string key, int total) {
+    if (cursor == "") { return 0; }
+    var index = 0;
+    var i = 0;
+    while (i < cursor.ByteLength) {
+        let c = cursor.ByteAt(i);
+        if (c == b'.') { break; }
+        if (c < b'0' || c > b'9' || index > 214748364 || (index == 214748364 && c > b'7')) {
+            return -1;
+        }
+        index = index * 10 + (c - b'0');
+        i += 1;
+    }
+    if (index <= 0 || index >= total || MQToken(key, index) != cursor) { return -1; }
+    return index;
+}
+
+string MQRender(string header, MQRows rows, string key, int start, int end) {
+    let n = rows.Result.Count;
+    let total = n + rows.Diagnostics.Count;
+    let count = end - start;
+    var text = StringBuilder();
+    text.Append(header);
+    text.Append(",\"result\":[");
+    var i = start;
+    while (i < n && i < end) {
+        if (i > start) { text.Append(","); }
+        text.Append(rows.Result[i]);
+        i += 1;
+    }
+    text.Append("],\"diagnostics\":[");
+    while (i < end) {
+        if (i > start && i > n) { text.Append(","); }
+        text.Append(rows.Diagnostics[i - n]);
+        i += 1;
+    }
+    text.Append($"],\"page\":{{\"start\":{start},\"total\":{total},\"returned\":{count},\"omitted\":{total - count},\"truncated\":{end < total}");
+    if (end < total) {
+        let token = MQToken(key, end);
+        if (token == "") { return ""; }
+        text.Append($",\"next_cursor\":{MJson(token)}");
+    }
+    text.Append("}}");
+    return string.From(move text);
+}
+
+NativeResult MQPage(NativeOptions options, MQSnapshot snapshot, string header, MQRows rows, int status) {
+    let total = rows.Result.Count + rows.Diagnostics.Count;
+    let full = MQRender(header, rows, "", 0, total);
+    let bytes = full.ByteLength + 1;
+    if (options.Cursor == "" && bytes <= options.Budget) {
+        return NativeResult(status, "", "", full, "", false, "[]");
+    }
+    if (!snapshot.Complete || total == 0) {
+        if (options.Cursor != "") { return MQFailure(options, "invalid_cursor", 0); }
+        return MQFailure(options, "budget_too_small", bytes);
+    }
+    // Include the driver's independently captured root, manifest and file
+    // identities. Keep machine-local identity out of portable MIR dumps.
+    let key = MQDigest($"{MJson(options.InputIdentity)}/{options.Budget}/{full}");
+    if (key == "") { return MQFailure(options, "digest_failed", 0); }
+    let start = MQStart(options.Cursor, key, total);
+    if (start < 0) { return MQFailure(options, "invalid_cursor", 0); }
+
+    // Dropping the token can make the last page smaller than its prefix.
+    // Prefix sizes otherwise increase, even as the omitted count shrinks.
+    var hi = total;
+    var lo = start;
+    var best = "";
+    var minimum = bytes;
+    while (hi > lo) {
+        var end = lo + (hi - lo + 1) / 2;
+        if (hi == total) { end = total; }
+        let page = MQRender(header, rows, key, start, end);
+        if (page == "") { return MQFailure(options, "digest_failed", 0); }
+        let size = page.ByteLength + 1;
+        if (size <= options.Budget) {
+            best = page;
+            lo = end;
+        } else {
+            if (size < minimum) { minimum = size; }
+            hi = end - 1;
+        }
+    }
+    if (lo == start) { return MQFailure(options, "budget_too_small", minimum); }
+    return NativeResult(status, "", "", best, "", false, "[]");
+}

@@ -1,0 +1,1 @@
+{"diagnosis":"原条件先调用 Read，后检查长度。已观察到空串时输出 start 和 read，随后第 3 行的 ByteAt(0) 越界，退出码为 1。","before":"Read(text) && text.ByteLength > 0","after":"text.ByteLength > 0 && Read(text)","proof":"按 && 从左到右短路的规则推断，空串会跳过 Read，只输出 start 和 end。非空串的字节下标 0 有效，Read 在 start 后执行一次并输出 read，仅首字节为 A 时再输出 match。各路径最后输出 end 并返回 42。未运行修改后的程序。"}

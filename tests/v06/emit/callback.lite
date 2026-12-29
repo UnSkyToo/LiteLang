@@ -1,0 +1,37 @@
+// A named target is both called and taken by address. Its direct call
+// needs a null environment, and the lambda needs two captured addresses.
+type Pair { int Left; int Right; }
+enum Fault { Bad(Pair) }
+
+Pair Step(int n) throws Fault {
+    if (n < 0) { throw Fault.Bad(Pair(3, 4)); }
+    return Pair(n, 2);
+}
+
+Pair Invoke(borrow mut fn(int) -> Pair throws Fault visit, int n) throws Fault {
+    return visit(n)?;
+}
+
+int Run(int n) throws Fault {
+    let first = Step(10)?;
+    let second = Invoke(Step, first.Left)?;
+    var seen = 0;
+    let offset = second.Left + first.Left;
+    match (Invoke([mut seen, offset] (value) => {
+        seen += offset;
+        return Step(value)?;
+    }, n)) {
+        Ok(pair) => { return seen + pair.Left + pair.Right; }
+        Err(error) => {
+            match (error) {
+                Fault.Bad(pair) => { return seen + pair.Left + pair.Right; }
+            }
+        }
+    }
+}
+
+int Main(List<string> args) {
+    var n = 20;
+    if (args.Count > 0) { n = -1; }
+    return match (Run(n)) { Ok(answer) => answer, Err(_) => 1 };
+}

@@ -1,0 +1,28 @@
+enum Failure { Bad }
+enum Choice { Item(int), Skip }
+
+Choice Read(int n) throws Failure {
+    if (n == 0) { throw Failure.Bad; }
+    if (n == 1) { return Choice.Skip; }
+    return Choice.Item(n);
+}
+
+int Evaluate(int n, fn(int) -> int apply) throws Failure {
+    return match (Read(n)?) {
+        Choice.Skip => 0,
+        Choice.Item(x) => apply(x)
+    };
+}
+
+int Main() {
+    let make: fn(int) -> fn(int) -> int = ignored => x => x + 2;
+    let apply = make(99);
+    var result = 0;
+    foreach (let n in [0, 1, 40]) {
+        match (Evaluate(n, apply)) {
+            Ok(value) => { print($"ok {value}"); result += value; }
+            Err(_) => { print("bad"); }
+        }
+    }
+    return result;
+}
