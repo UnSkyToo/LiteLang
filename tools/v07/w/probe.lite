@@ -1,0 +1,141 @@
+import semantics.source;
+import std.io;
+import workspace;
+
+void Line(string value) throws source.SourceError {
+    match (io.WriteLine(value)) {
+        Ok => {}
+        Err(_) => { throw source.SourceError.Failure("stdout"); }
+    }
+}
+
+string Input() throws source.SourceError {
+    match (io.FlushStdout()) {
+        Ok => {}
+        Err(_) => { throw source.SourceError.Failure("flush"); }
+    }
+    match (io.ReadStdinUtf8()) {
+        Ok(text) => { return text; }
+        Err(_) => { throw source.SourceError.Failure("stdin"); }
+    }
+}
+
+void Show(workspace.Snapshot snap) throws source.SourceError {
+    Line($"snapshot {snap.Fingerprint} {snap.Guard} {snap.Tool} {snap.Content}")?;
+    Line($"work {snap.Reads} {snap.Listings} {snap.Parses}")?;
+    Line($"available {snap.Available.Count} selected {snap.Project.Targets.Count}")?;
+    foreach (let missing in snap.Missing) { Line($"missing {missing}")?; }
+    var i = 0;
+    foreach (let file in snap.Project.Files) {
+        let hash = workspace.InputDigest(snap, i);
+        Line($"file {file.Path} {file.Module} {file.Text.ByteLength} {file.Targets.Count} {hash}")?;
+        if (let at = file.Invalid) { Line($"invalid {at.Start} {at.End} {at.InputLength}")?; }
+        i += 1;
+    }
+}
+
+void Run(List<string> args) throws source.SourceError {
+    var inputs = ListBuilder<string>();
+    var i = 3;
+    while (i < args.Count) {
+        inputs.Add(args[i]);
+        i += 1;
+    }
+    let command = List<string>.From(move inputs);
+    let base = workspace.Open(command, args[2])?;
+    Show(base)?;
+    if (args[0] == "compat") {
+        let disk = source.Load(command)?;
+        var texts = DictionaryBuilder<string, string>();
+        if (base.Project.Manifest) { texts.Add(base.Entry, base.ManifestText); }
+        foreach (let file in disk.Files) { texts.Add(file.Path, file.Text); }
+        let provider = source.Memory(Dictionary<string, string>.From(move texts));
+        let memory = source.LoadFrom(provider, command)?;
+        if (disk.Files.Count != memory.Files.Count || disk.Files.Count != base.Project.Files.Count) {
+            throw source.SourceError.Failure("different file count");
+        }
+        var row = 0;
+        foreach (let file in disk.Files) {
+            let copy = memory.Files[row];
+            let frozen = base.Project.Files[row];
+            if (copy.Path != file.Path || copy.Text != file.Text || copy.Module != file.Module ||
+                frozen.Path != file.Path || frozen.Text != file.Text || frozen.Module != file.Module ||
+                copy.Targets.Count != file.Targets.Count || frozen.Targets.Count != file.Targets.Count) {
+                throw source.SourceError.Failure($"provider difference {row}");
+            }
+            row += 1;
+        }
+    }
+    if (args[0] == "write") { workspace.CheckWrite(base)?; }
+    if (args[0] == "group") {
+        let group = workspace.OpenGroup(command,["f","b"],args[2])?;
+        if (group.Complete || group.Guard != "" || group.Project.Targets[0] != "b" ||
+            group.Project.Files.Count != 4 || group.Fingerprint == base.Fingerprint) {
+            throw source.SourceError.Failure("unexpected group projection");
+        }
+        workspace.WithChanges(group,Dictionary<string,string>())?;
+    }
+    if (args[0] == "impact") {
+        let patch = workspace.WithImpactChanges(base,Dictionary { args[1]: Input()? })?;
+        if (!patch.AnalysisOnly || !patch.Candidate || patch.Guard != "") {
+            throw source.SourceError.Failure("writable impact candidate");
+        }
+        Show(patch)?;
+        workspace.WithChanges(patch,Dictionary<string,string>())?;
+    }
+    if (args[0] == "wait") {
+        Line("ready")?;
+        Input()?;
+        workspace.Recheck(base)?;
+    }
+    if (args[0] == "candidate" || args[0] == "reject") {
+        Line("ready")?;
+        var edits = DictionaryBuilder<string, string>();
+        edits.Add(args[1], Input()?);
+        let candidate = workspace.WithChanges(base, Dictionary<string, string>.From(move edits))?;
+        if (base.Owner == candidate.Owner || !candidate.Candidate || candidate.Guard != "") {
+            throw source.SourceError.Failure("wrong owner");
+        }
+        let tree = candidate.Project.Files[0].Tree;
+        if (let foreign = tree.Get(base.Project.Files[0].Tree.Root)) {
+            throw source.SourceError.Failure("foreign node accepted");
+        }
+        Show(candidate)?;
+        Show(base)?;
+        if (args[0] == "reject") { workspace.CheckWrite(candidate)?; }
+    }
+    if (args[0] == "batch" || args[0] == "project") {
+        var requests = [args[1]];
+        if (args[0] == "batch") { requests = [args[1], args[1], args[1]]; }
+        foreach (let target in requests) {
+            let selected = workspace.ForTarget(base, target)?;
+            Line($"project {selected.Entries[0]} {selected.Files.Count}")?;
+            foreach (let file in selected.Files) {
+                Line($"member {file.Path} {file.Targets.Count}")?;
+            }
+        }
+    }
+}
+
+int Main(List<string> args) {
+    if (args.Count < 4) { return 3; }
+    match (Run(args)) {
+        Ok => { return 0; }
+        Err(error) => {
+            match (error) {
+                source.SourceError.InvalidUtf8(at) => {
+                    match (io.WriteErrorLine($"UTF8 {at.Start} {at.End}")) {
+                        Ok => { return 2; }
+                        Err(_) => { return 3; }
+                    }
+                }
+                source.SourceError.Failure(message) => {
+                    match (io.WriteErrorLine(message)) {
+                        Ok => { return 2; }
+                        Err(_) => { return 3; }
+                    }
+                }
+            }
+        }
+    }
+}

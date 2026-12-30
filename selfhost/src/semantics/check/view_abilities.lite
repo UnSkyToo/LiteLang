@@ -1,0 +1,95 @@
+// DeclCapability can intern substituted field types while checking a call.
+// For a read query, compute the conjunction symbolically instead. A proof
+// for a generic declaration depends only on the arguments actually stored
+// in comparable fields. Unused arguments impose no equality requirement.
+pub type ViewAbility {
+    pub bool Possible;
+    pub List<int> Required;
+}
+
+unique mutable type ViewProof {
+    bool Key;
+    mut SetBuilder<int> Active;
+    mut DictionaryBuilder<int, List<int>> Needed;
+}
+
+bool ViewFields(World w, int def, int depth, mut ViewProof proof) {
+    if (proof.Needed.ContainsKey(def)) { return true; }
+    if (!proof.Active.Add(def)) { return false; }
+    let decl = w.Get(def);
+    if (proof.Key && w.Kind(def) == "type" && !decl.IsKey) { return false; }
+    var params = SetBuilder<int>();
+    foreach (let member in decl.Members) {
+        let field = w.Get(member);
+        if (field.Node.Kind == "Function" ||
+            (field.Node.Kind == "Variant" && field.Node.Children.Count == 1)) { continue; }
+        if (field.Mutable || (proof.Key && !decl.IsKey) ||
+            !ViewRequires(w, field.Type, depth + 1, mut proof, mut params)) { return false; }
+    }
+    var needed = ListBuilder<int>();
+    var i = 0;
+    foreach (let param in decl.Params) {
+        if (params.Contains(param)) { needed.Add(i); }
+        i += 1;
+    }
+    if (needed.Count != params.Count) { return false; }
+    proof.Active.Remove(def);
+    proof.Needed.Add(def, List<int>.From(move needed));
+    return true;
+}
+
+bool ViewRequires(World w, Ty t, int depth, mut ViewProof proof, mut SetBuilder<int> required) {
+    if (depth > 64 || !w.Types.Valid(t)) { return false; }
+    let info = w.Types.Get(t);
+    if (info.Def < 0) {
+        let name = info.Name;
+        if (name == "Option" || (!proof.Key && (name == "KeyValuePair" || name == "InsertResult"))) {
+            foreach (let arg in info.Args) {
+                if (!ViewRequires(w, arg, depth + 1, mut proof, mut required)) { return false; }
+            }
+            return true;
+        }
+        return name == "int" || name == "bool" || name == "byte" || name == "char" ||
+               name == "string" || (!proof.Key && (name == "ByteError" || name == "ScalarError"));
+    }
+    if (w.Kind(info.Def) == "type_parameter") {
+        required.Add(info.Def);
+        return true;
+    }
+    if (!Storable(w, t) || !ViewFields(w, info.Def, depth, mut proof)) { return false; }
+    foreach (let i in proof.Needed[info.Def]) {
+        if (!info.Args.IsValidIndex(i) ||
+            !ViewRequires(w, info.Args[i], depth + 1, mut proof, mut required)) { return false; }
+    }
+    return true;
+}
+
+bool ViewBound(World w, int param, bool key) {
+    foreach (let req in w.Get(w.Get(param).Owner).Bounds) {
+        if (req.Param == param) {
+            let bound = w.Types.Get(req.Bound);
+            if (bound.Def < 0 && (bound.Name == "Key" || (!key && bound.Name == "Equatable"))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+pub ViewAbility ViewRequirements(World w, Ty t, bool key) {
+    var proof = ViewProof(key, SetBuilder<int>(), DictionaryBuilder<int, List<int>>());
+    var params = SetBuilder<int>();
+    if (!ViewRequires(w, t, 0, mut proof, mut params)) {
+        return ViewAbility(false, List<int>());
+    }
+    var required = ListBuilder<int>();
+    foreach (let param in params) {
+        if (!ViewBound(w, param, key)) { required.Add(param); }
+    }
+    return ViewAbility(true, List<int>.From(move required));
+}
+
+pub bool ViewCapability(World w, Ty t, bool key) {
+    let ability = ViewRequirements(w, t, key);
+    return ability.Possible && ability.Required.Count == 0;
+}

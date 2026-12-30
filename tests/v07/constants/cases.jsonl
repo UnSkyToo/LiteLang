@@ -1,0 +1,43 @@
+{"name":"literal","source":"int Main() { return 2147483647 + 1; }","overflow":"2147483647 + 1"}
+{"name":"let","source":"int Main() { let x = 2147483647; return x + 1; }","overflow":"x + 1"}
+{"name":"division","source":"int Main() { let n = 2 - 2; return 1 / n; }","zero":"1 / n","operand":"n"}
+{"name":"var","source":"int Main() { var x = 2147483647; return x + 1; }","runtime":"integer overflow"}
+{"name":"valid","source":"int Main() { let x = 6; return x * 7; }","runtime":42}
+{"name":"via-fn","source":"int Increment(int n) { return n + 1; }\nint Main() { return Increment(2147483647); }","runtime":"integer overflow"}
+{"name":"range","source":"int Main() { return 2147483648; }","range":"2147483648"}
+{"name":"huge","source":"int Main() { return 9223372036854775808; }","parser":"9223372036854775808"}
+{"name":"min-div","source":"int Main() { return -2147483648 / -1; }","overflow":"-2147483648 / -1"}
+{"name":"min-rem","source":"int Main() { return -2147483648 % -1; }","overflow":"-2147483648 % -1"}
+{"name":"zero-literal","source":"int Main() { return 42 / 0; }","zero":"42 / 0","operand":"0"}
+{"name":"alias","source":"int Main() { let x: int = 7; let y = x; let z = (y - x); return 42 % (z); }","zero":"42 % (z)","operand":"(z)"}
+{"name":"negative","source":"int Main() { let x = -0002147483648; let y = (x); return -y; }","overflow":"-y"}
+{"name":"subtract","source":"int Main() { let x = -2147483648; return x - 1; }","overflow":"x - 1"}
+{"name":"multiply","source":"int Main() { let n = -46341; return n * n; }","overflow":"n * n"}
+{"name":"divide-min","source":"int Main() { let n = -2147483648; let k = -1; return n / k; }","overflow":"n / k"}
+{"name":"remainder-min","source":"int Main() { let n = -2147483648; let k = -1; return n % k; }","overflow":"n % k"}
+{"name":"byte","source":"int Main() { let b = b'\\xFF'; let i: int = b; return 1 / (i - 255); }","zero":"1 / (i - 255)","operand":"(i - 255)"}
+{"name":"truncate","source":"int Main() { let q = -7 / 4; let r = -7 % 4; return 46 + q + r; }","runtime":42}
+{"name":"dynamic-left","source":"int Main() { var n = 42; let k = 0; return n % k; }","zero":"n % k","operand":"k"}
+{"name":"mutable-copy","source":"int Main() { var x = 0; let k = x; x = 1; return 1 / k; }","runtime":"division by zero"}
+{"name":"changed","source":"int Main() { var x = 0; x = 1; let n = x; return 42 / n; }","runtime":42}
+{"name":"call","source":"int Zero() { return 0; } int Main() { let k = Zero(); return 42 / k; }","runtime":"division by zero"}
+{"name":"scope","source":"int Main() { { let n = 0; } { let n = 1; return 42 / n; } }","runtime":42}
+{"name":"function-scope","source":"int F() { let n = 0; return n; } int Main() { let n = 1; return 42 / n; }","runtime":42}
+{"name":"nested","source":"int Main() { let n = 1; { let x = n - 1; return 1 / x; } }","zero":"1 / x","operand":"x"}
+{"name":"unicode","source":"// 中文😀\r\nint Main() {\r\n    let n = 0;\r\n    return 42 / (// n\r\n        n);\r\n}","zero":"42 / (// n\r\n        n)","operand":"(// n\r\n        n)"}
+{"name":"no-cascade","source":"int Main() { let n = 0; let x: int = 1 / n; return 42 / x; }","zero":"1 / n","operand":"n"}
+{"name":"dead","source":"int Main() { let n = 0; if (false) { return 42 / n; } return 42; }","zero":"42 / n","operand":"n"}
+{"name":"short-constant","source":"int Main() { let n = 0; if (false && 1 / n == 0) { return 0; } return 42; }","zero":"1 / n","operand":"n"}
+{"name":"short-dynamic","source":"int Main() { var n = 0; let stop = true; if (stop || 1 / n == 0) { return 42; } return 0; }","runtime":42}
+{"name":"condition","source":"int Main() { let n = 7; let ok = n * 6 == 42; if (ok && n > 0) { return 42; } }","runtime":42}
+{"name":"while","source":"int Main() { let no = false; while (!no) { return 42; } }","runtime":42}
+{"name":"side-effect","source":"mutable type Counter { mut int N; } bool Touch(mut Counter c) { c.N += 42; return false; } int Main() { var count = Counter(0); let yes = true; if ((Touch(mut count) || yes) == yes) { return count.N; } }","runtime":42}
+{"name":"short-skip","source":"mutable type Counter { mut int N; } bool Touch(mut Counter c) { c.N += 42; return false; } int Main() { var count = Counter(42); let no = false; if (no && Touch(mut count)) { return 0; } return count.N; }","runtime":42}
+{"name":"index","source":"int Main() { let items = [42]; let i = 1; return items[i]; }","index":"i"}
+{"name":"index-valid","source":"int Main() { let items = [42]; let i = 1 - 1; return items[i]; }","runtime":42}
+{"name":"index-dynamic","source":"int Main() { let items = [42]; var i = 1; i = 0; return items[i]; }","runtime":42}
+{"name":"scope-sibling","source":"int Main() { { let z = 1; } { let z = 0; return 42 / z; } }","zero":"42 / z","operand":"z"}
+{"name":"callback","source":"int Use(borrow fn(int) -> int f) { return f(1); } int Main() { let z = 0; return Use([z] (x) => x / z); }","runtime":"division by zero"}
+{"name":"callback-local","source":"int Use(borrow fn(int) -> int f) { return f(1); } int Main() { return Use((x) => { let z = 0; return x / z; }); }","zero":"x / z","operand":"z"}
+{"name":"throws","source":"enum E { Stop } int Read() throws E { throw E.Stop; } int F() throws E { let n = Read()?; return 42 / n; } int Main() { return match (F()) { Ok(v) => v, Err(_) => 42 }; }","runtime":42}
+{"name":"throws-zero","source":"enum E { Stop } int Read() throws E { throw E.Stop; } int F() throws E { let z = 0; return Read()? / z; } int Main() { return match (F()) { Ok(v) => v, Err(_) => 42 }; }","zero":"Read()? / z","operand":"z"}

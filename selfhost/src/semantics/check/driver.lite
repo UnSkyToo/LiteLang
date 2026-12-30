@@ -4,6 +4,10 @@ import semantics.resolve;
 import semantics.source;
 
 World Start(source.Project project, bool library) {
+    return StartAnalysis(project, false, library);
+}
+
+World StartAnalysis(source.Project project, bool noGc, bool library) {
     let owner = identity.Next();
     var index = resolve.Build(project);
     var pool = NewPool(owner);
@@ -15,7 +19,8 @@ World Start(source.Project project, bool library) {
                  ListBuilder<Capture>(), ListBuilder<Access>(), ListBuilder<Cleanup>(),
                  ListBuilder<Issue>(), ListBuilder<Instance>(), ListBuilder<CallEdge>(),
                  ListBuilder<Effect>(), 0, truncated, SetBuilder<IssueKey>(),
-                 DictionaryBuilder<Site, int>(), false, DictionaryBuilder<Site, Ty>(), library);
+                 DictionaryBuilder<Site, int>(), false, DictionaryBuilder<Site, Ty>(), library, noGc, 0,
+                 DictionaryBuilder<int, int>(), DictionaryBuilder<int, HandleLimit>());
 }
 
 void IndexInput(mut World w) {
@@ -27,17 +32,20 @@ void IndexInput(mut World w) {
         i += 1;
     }
     i = 0;
+    var missingImports = false;
     while (i < w.Index.ProblemCount()) {
         let problem = w.Index.ProblemAt(i);
+        if (problem.Code == "E0601") { missingImports = true; }
         w.Error(Site(problem.File, problem.Start, problem.End), problem.Code, "source", Absent());
         i += 1;
     }
+    if (missingImports) { CoreMissingImports(mut w); }
 }
 
 // The four passes share the original file and declaration identities. An
 // error in one body must not erase independent facts about another body.
-World Analyze(source.Project project, bool noGc, bool library) {
-    var w = Start(project, library);
+pub World Analyze(source.Project project, bool noGc, bool library) {
+    var w = StartAnalysis(project, noGc, library);
     IndexInput(mut w);
     DeclareAll(mut w);
     CheckBodies(mut w);

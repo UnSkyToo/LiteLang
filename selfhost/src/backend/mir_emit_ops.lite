@@ -1,0 +1,175 @@
+import semantics.check;
+
+void LlGuard(mut LlWriter e, check.CoreInput w, string bad, int kind) {
+    let trap = e.Label();
+    let ok = e.Label();
+    e.Line($"br i1 {bad}, label %{trap}, label %{ok}");
+    e.Raw(trap + ":\n");
+    if (e.Legacy) {
+        let at = e.At;
+        let pos = LlPosition(mut e, w, at);
+        e.Declare("declare void @lite_panic(i32, i32, i32) noreturn");
+        e.Line($"call void @lite_panic(i32 {pos.Line}, i32 {pos.Column}, i32 {kind})");
+    } else {
+        let site = LlSite(mut e, w);
+        e.Declare("declare void @lite_panic_site(ptr, i32) noreturn");
+        e.Line($"call void @lite_panic_site(ptr {site}, i32 {kind})");
+    }
+    e.Line("unreachable");
+    e.Raw(ok + ":\n");
+}
+
+string LlArithmetic(mut LlWriter e, check.CoreInput w, string op, string x, string y) {
+    if (op == "/" || op == "%") {
+        let zero = e.Let($"icmp eq i32 {y}, 0");
+        LlGuard(mut e, w, zero, 2);
+        // Both sdiv and srem require the quotient to be representable.
+        let minimum = e.Let($"icmp eq i32 {x}, -2147483648");
+        let negative = e.Let($"icmp eq i32 {y}, -1");
+        let overflow = e.Let($"and i1 {minimum}, {negative}");
+        LlGuard(mut e, w, overflow, 1);
+        if (op == "/") { return e.Let($"sdiv i32 {x}, {y}"); }
+        return e.Let($"srem i32 {x}, {y}");
+    }
+    var kind = "";
+    if (op == "+") { kind = "sadd"; }
+    else if (op == "-") { kind = "ssub"; }
+    else if (op == "*") { kind = "smul"; }
+    else { e.Fail("invalid arithmetic operation " + op); return "0"; }
+    let name = $"@llvm.{kind}.with.overflow.i32";
+    e.Declare("declare { i32, i1 } " + name + "(i32, i32)");
+    let pair = e.Let($"call {{ i32, i1 }} {name}(i32 {x}, i32 {y})");
+    let bad = e.Let($"extractvalue {{ i32, i1 }} {pair}, 1");
+    LlGuard(mut e, w, bad, 1);
+    return e.Let($"extractvalue {{ i32, i1 }} {pair}, 0");
+}
+
+string LlPromote(mut LlWriter e, AbiPlan abi, MPlace p) {
+    let value = e.Value(abi, p);
+    if (abi.Get(p.Type).Ll == "i8") { return e.Let($"zext i8 {value} to i32"); }
+    return value;
+}
+
+string LlPredicate(string op) {
+    if (op == "==") { return "eq"; }
+    if (op == "!=") { return "ne"; }
+    if (op == "<") { return "slt"; }
+    if (op == ">") { return "sgt"; }
+    if (op == "<=") { return "sle"; }
+    if (op == ">=") { return "sge"; }
+    return "";
+}
+
+void LlBinary(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst, string op) {
+    let left = inst.Args[0].Place;
+    let right = inst.Args[1].Place;
+    let layout = abi.Get(left.Type);
+    if (op == "+" && w.Info(left.Type).Name == "string") {
+        LlConcat(mut e, w, abi, inst.Out, left, right);
+        return;
+    }
+    if ((op == "==" || op == "!=") && layout.Kind != "scalar" && !layout.Trace &&
+        w.Info(left.Type).Name != "null") {
+        var equal = LlEqual(mut e, w, abi, left, right);
+        if (op == "!=") { equal = e.Let($"xor i1 {equal}, true"); }
+        e.Put(abi, inst.Out, equal);
+        return;
+    }
+    let x = LlPromote(mut e, abi, left);
+    let y = LlPromote(mut e, abi, right);
+    let pred = LlPredicate(op);
+    var result = "";
+    if (pred != "") {
+        var ll = layout.Ll;
+        if (ll == "i8") { ll = "i32"; }
+        result = e.Let($"icmp {pred} {ll} {x}, {y}");
+    } else { result = LlArithmetic(mut e, w, op, x, y); }
+    e.Put(abi, inst.Out, result);
+}
+
+void LlUnary(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst, string op) {
+    let input = LlPromote(mut e, abi, inst.Args[0].Place);
+    var result = input;
+    if (op == "!") { result = e.Let($"xor i1 {input}, true"); }
+    else if (op == "-") { result = LlArithmetic(mut e, w, "-", "0", input); }
+    else if (op != "+") { e.Fail("invalid unary operation " + op); }
+    e.Put(abi, inst.Out, result);
+}
+
+void LlConversion(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace dest, MPlace src) {
+    let from = w.Info(src.Type).Name;
+    let to = w.Info(dest.Type).Name;
+    if (to == "string") { LlConvert(mut e, w, abi, dest, src); return; }
+    if (to == "ListView" || (from == "ListView" && to == "List")) {
+        var name = "View";
+        if (to == "List") { name = "ToOwned"; }
+        if (!LlCollection(mut e, w, abi, name, [MRead(src)], dest, MNone())) {
+            e.Fail("missing list conversion");
+        }
+        return;
+    }
+    if (!w.Assignable(src.Type, dest.Type)) { e.Fail($"unsupported conversion {from} to {to}"); return; }
+    var value = e.Value(abi, src);
+    if (from == "byte" && to == "int") { value = e.Let($"zext i8 {value} to i32"); }
+    e.Put(abi, dest, value);
+}
+
+void LlCopy(mut LlWriter e, AbiPlan abi, MPlace dest, MPlace src) {
+    let value = e.Value(abi, src);
+    e.Put(abi, dest, value);
+}
+
+// MIR has completed evaluation and inserted retain/release operations.
+// Clear each transferred place only after the consuming instruction.
+void LlConsumed(mut LlWriter e, AbiPlan abi, List<MArg> args) {
+    foreach (let arg in args) {
+        match (arg.Mode) {
+            MMode.Move => { e.Put(abi, arg.Place, "zeroinitializer"); }
+            MMode.Copy => {}
+            MMode.Read => {}
+            MMode.Mut => {}
+        }
+    }
+}
+
+void LlRecord(mut LlWriter e, AbiPlan abi, MInst inst) {
+    let layout = abi.Get(inst.Out.Type);
+    let ptr = e.Ptr(abi, inst.Out);
+    e.Store(layout.Ll, "zeroinitializer", ptr);
+    var i = 0;
+    foreach (let arg in inst.Args) {
+        let field = layout.Fields[i];
+        let dst = e.Gep(ptr, field.Offset);
+        let value = e.Value(abi, arg.Place);
+        e.Store(abi.Get(field.Type).Ll, value, dst);
+        i += 1;
+    }
+}
+
+void LlVariant(mut LlWriter e, AbiPlan abi, MInst inst, int tag) {
+    let layout = abi.Get(inst.Out.Type);
+    if (layout.Ll == "ptr") {
+        if (tag == 0) { e.Put(abi, inst.Out, "null"); }
+        else { LlCopy(mut e, abi, inst.Out, inst.Args[0].Place); }
+        return;
+    }
+    let ptr = e.Ptr(abi, inst.Out);
+    if (layout.Payload >= 0) { e.Store(layout.Ll, "zeroinitializer", ptr); }
+    e.Store("i32", $"{tag}", ptr);
+    if (inst.Args.Count > 0) {
+        let dst = e.Gep(ptr, layout.Payload);
+        let src = inst.Args[0].Place;
+        let value = e.Value(abi, src);
+        e.Store(abi.Get(src.Type).Ll, value, dst);
+    }
+}
+
+string LlTag(mut LlWriter e, AbiPlan abi, MPlace place) {
+    if (abi.Get(place.Type).Ll == "ptr") {
+        let value = e.Value(abi, place);
+        let some = e.Let($"icmp ne ptr {value}, null");
+        return e.Let($"zext i1 {some} to i32");
+    }
+    let ptr = e.Ptr(abi, place);
+    return e.Load("i32", ptr);
+}

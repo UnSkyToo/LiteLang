@@ -1,0 +1,133 @@
+import semantics.check;
+
+// Runtime strings have an eight-byte reference count and byte length.
+// Literals are immortal (rc=0). The array length excludes the header and
+// uses the source bytes, not the length of the LLVM escape sequence.
+void LlText(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace dest, string value) {
+    let symbol = "@.text." + e.Label();
+    let bytes = $"[{value.ByteLength} x i8]";
+    e.Global(symbol + " = private unnamed_addr constant { i64, i64, " + bytes +
+             " } { i64 0, i64 " +
+             $"{value.ByteLength}, {bytes} c\"" + LlEscape(value) + "\" }, align 8");
+    e.Put(abi, dest, symbol);
+}
+
+void LlConcat(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace dest, MPlace left, MPlace right) {
+    e.Declare("declare ptr @lite_concat(ptr, ptr)");
+    let a = e.Value(abi, left);
+    let b = e.Value(abi, right);
+    let result = e.Let($"call ptr @lite_concat(ptr {a}, ptr {b})");
+    e.Put(abi, dest, result);
+}
+
+string LlTextBuilder(mut LlWriter e) {
+    e.Declare("declare ptr @lite_builder()");
+    return e.Let("call ptr @lite_builder()");
+}
+
+void LlTextAppend(mut LlWriter e, string builder, string value, bool scalar) {
+    if (scalar) {
+        e.Declare("declare void @lite_append_char(ptr, i32)");
+        e.Line($"call void @lite_append_char(ptr {builder}, i32 {value})");
+    } else {
+        e.Declare("declare void @lite_append(ptr, ptr)");
+        e.Line($"call void @lite_append(ptr {builder}, ptr {value})");
+    }
+}
+
+string LlTextFinish(mut LlWriter e, string builder) {
+    e.Declare("declare ptr @lite_finish(ptr)");
+    return e.Let($"call ptr @lite_finish(ptr {builder})");
+}
+
+// Formatting borrows its operand and produces an owned string. A scalar
+// character must be encoded as UTF-8, not formatted as its decimal value.
+void LlConvert(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace dest, MPlace src) {
+    let from = w.Info(src.Type).Name;
+    let to = w.Info(dest.Type).Name;
+    if (to != "string") {
+        e.Fail($"unexpected conversion from {from} to {to}");
+        return;
+    }
+    var result = "";
+    if (from == "int" || from == "byte") {
+        let number = LlPromote(mut e, abi, src);
+        e.Declare("declare ptr @lite_int(i32)");
+        result = e.Let($"call ptr @lite_int(i32 {number})");
+    } else if (from == "bool") {
+        let bit = e.Value(abi, src);
+        let flag = e.Let($"zext i1 {bit} to i32");
+        e.Declare("declare ptr @lite_bool(i32)");
+        result = e.Let($"call ptr @lite_bool(i32 {flag})");
+    } else if (from == "char") {
+        let scalar = e.Value(abi, src);
+        let builder = LlTextBuilder(mut e);
+        LlTextAppend(mut e, builder, scalar, true);
+        result = LlTextFinish(mut e, builder);
+    } else if (from == "string") {
+        result = e.Value(abi, src);
+        e.Declare("declare void @lite_retain(ptr)");
+        e.Line($"call void @lite_retain(ptr {result})");
+    } else {
+        e.Fail($"unexpected interpolation type {from}");
+        return;
+    }
+    e.Put(abi, dest, result);
+}
+
+string LlTextOwned(mut LlWriter e, string view) {
+    e.Declare("declare ptr @lite_owned(ptr)");
+    return e.Let($"call ptr @lite_owned(ptr {view})");
+}
+
+string LlTextAt(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace src, MPlace pos, bool scalar) {
+    let index = LlPromote(mut e, abi, pos);
+    var view = "";
+    if (w.Info(src.Type).Name == "string") {
+        view = e.Alloca("{ ptr, i64 }", 8);
+        let text = e.Value(abi, src);
+        e.Declare("declare void @lite_view(ptr, ptr)");
+        e.Line($"call void @lite_view(ptr {view}, ptr {text})");
+    } else {
+        view = e.Ptr(abi, src);
+    }
+    var op = "@lite_byte_at";
+    if (scalar) { op = "@lite_char_at"; }
+    var result = "";
+    if (e.Legacy) {
+        let at = e.At;
+        let coord = LlPosition(mut e, w, at);
+        e.Declare($"declare i32 {op}(ptr, i32, i32, i32)");
+        result = e.Let($"call i32 {op}(ptr {view}, i32 {index}, i32 {coord.Line}, i32 {coord.Column})");
+    } else {
+        let site = LlSite(mut e, w);
+        op = op + "_site";
+        e.Declare($"declare i32 {op}(ptr, i32, ptr)");
+        result = e.Let($"call i32 {op}(ptr {view}, i32 {index}, ptr {site})");
+    }
+    if (scalar) { return result; }
+    return e.Let($"trunc i32 {result} to i8");
+}
+
+void LlTextRange(mut LlWriter e, check.CoreInput w, AbiPlan abi, List<MArg> args, MPlace dest, bool owned) {
+    let text = e.Value(abi, args[0].Place);
+    let start = LlPromote(mut e, abi, args[1].Place);
+    let end = LlPromote(mut e, abi, args[2].Place);
+    var view = "";
+    if (owned) { view = e.Alloca("{ ptr, i64 }", 8); }
+    else { view = e.Ptr(abi, dest); }
+    if (e.Legacy) {
+        let at = e.At;
+        let coord = LlPosition(mut e, w, at);
+        e.Declare("declare void @lite_view_range(ptr, ptr, i32, i32, i32, i32)");
+        e.Line($"call void @lite_view_range(ptr {view}, ptr {text}, i32 {start}, i32 {end}, i32 {coord.Line}, i32 {coord.Column})");
+    } else {
+        let site = LlSite(mut e, w);
+        e.Declare("declare void @lite_view_range_site(ptr, ptr, i32, i32, ptr)");
+        e.Line($"call void @lite_view_range_site(ptr {view}, ptr {text}, i32 {start}, i32 {end}, ptr {site})");
+    }
+    if (owned) {
+        let result = LlTextOwned(mut e, view);
+        e.Put(abi, dest, result);
+    }
+}

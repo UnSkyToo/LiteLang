@@ -1,0 +1,187 @@
+import json;
+import semantics.merge;
+import semantics.source;
+import std.path;
+
+// Read-only navigation v1, matching the v0.6.0 Rust tuple. Do not use this
+// projection as a workspace guard, a cursor key or an edit credential.
+string LegacyRoot(path.Path root) {
+    let name = path.ToString(root);
+    if (name.ByteLength >= 2 && name.ViewBytes(0, 2).Equals("\\\\")) {
+        return "\\\\?\\UNC\\" + name.SliceBytes(2, name.ByteLength);
+    }
+    return "\\\\?\\" + name;
+}
+
+// FileIdentity serializes FILE_ID_INFO bytes in memory order. On NTFS the
+// old BY_HANDLE_FILE_INFORMATION pair is the low 32 bits of VolumeSerialNumber
+// and the low 64 bits of FileId. Neither is a signed LiteLang int.
+int LegacyNibble(byte digit) {
+    if (digit <= b'9') { return digit - b'0'; }
+    return digit - b'a' + 10;
+}
+
+string LegacyNumber(string hex, int first, int limit) {
+    var digits = ListBuilder<int>();
+    digits.Add(0);
+    var i = limit;
+    while (i > first) {
+        i -= 2;
+        var carry = LegacyNibble(hex.ByteAt(i)) * 16 + LegacyNibble(hex.ByteAt(i + 1));
+        var j = 0;
+        while (j < digits.Count) {
+            let value = digits[j] * 256 + carry;
+            digits[j] = value % 10;
+            carry = value / 10;
+            j += 1;
+        }
+        while (carry > 0) {
+            digits.Add(carry % 10);
+            carry = carry / 10;
+        }
+    }
+    var text = StringBuilder();
+    let decimal = "0123456789";
+    i = digits.Count;
+    while (i > 0) {
+        i -= 1;
+        let digit = digits[i];
+        text.Append(decimal.SliceBytes(digit, digit + 1));
+    }
+    return string.From(move text);
+}
+
+type LegacyObject { string Name; string Id; }
+
+bool LegacyBefore(LegacyObject a, LegacyObject b) {
+    var i = 0;
+    while (i < a.Name.ByteLength && i < b.Name.ByteLength) {
+        if (a.Name.ByteAt(i) != b.Name.ByteAt(i)) { return a.Name.ByteAt(i) < b.Name.ByteAt(i); }
+        i += 1;
+    }
+    return a.Name.ByteLength < b.Name.ByteLength;
+}
+
+string LegacyIdentities(Snapshot snap) {
+    var items = ListBuilder<LegacyObject>();
+    // Both maps were captured by Open. Reading paths again could mix
+    // identities from a later snapshot into a result for the earlier one.
+    foreach (let directory in snap.DirectoryIds) {
+        items.Add(LegacyObject(directory.Key, directory.Value));
+    }
+    foreach (let item in snap.Identities) {
+        items.Add(LegacyObject(item.Key, item.Value));
+    }
+    var scratch = ListBuilder<LegacyObject>();
+    let count = items.Count;
+    merge.Sort(mut items, mut scratch, 0, count, LegacyBefore);
+    var result = StringBuilder();
+    result.Append("{");
+    var first = true;
+    foreach (let item in items) {
+        if (item.Id.ByteLength != 48) { return ""; }
+        if (!first) { result.Append(","); }
+        first = false;
+        result.Append(json.Quote(item.Name));
+        result.Append(":[");
+        result.Append(LegacyNumber(item.Id, 0, 8));
+        result.Append(",");
+        result.Append(LegacyNumber(item.Id, 16, 32));
+        result.Append("]");
+    }
+    result.Append("}");
+    return string.From(move result);
+}
+
+void LegacyMember(Snapshot snap, source.File file, mut StringBuilder text) {
+    var targets = file.Targets;
+    if (!snap.Project.Manifest) { targets = [snap.Entry]; }
+    let embedded = file.Path == file.Module;
+    let digest = snap.Digests[file.Path];
+    text.Append("[");
+    text.Append(json.Quote(file.Module));
+    text.Append(",");
+    text.Append(json.Quote(file.Path));
+    text.Append(",");
+    text.Append(json.Strings(targets));
+    text.Append($",{embedded},\"sha256:{digest}\"]");
+}
+
+// Every target reaching an absent module reaches at least one direct
+// importer. Recover the ordered union from the frozen trees, without I/O.
+List<string> LegacyMissingTargets(Snapshot snap, string module) {
+    if (!snap.Project.Manifest) { return [snap.Entry]; }
+    var owners = SetBuilder<string>();
+    foreach (let file in snap.Project.Files) {
+        if (let root = file.Tree.Get(file.Tree.Root)) {
+            foreach (let edge in root.Children) {
+                if (edge.Role != "import") { continue; }
+                if (let node = file.Tree.Get(edge.Child)) {
+                    if (node.Data == module) {
+                        foreach (let target in file.Targets) { owners.Add(target); }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    var sorted = ListBuilder<string>();
+    foreach (let target in snap.Project.Targets) {
+        if (owners.Contains(target)) { sorted.Add(target); }
+    }
+    return List<string>.From(move sorted);
+}
+
+string LegacyKey(Snapshot snap, bool noGc) throws source.SourceError {
+    if (snap.Candidate) { return ""; }
+    let objects = LegacyIdentities(snap);
+    if (objects == "") { return ""; }
+    let project = snap.Project;
+    var targets = project.Targets;
+    var manifest = "null";
+    if (project.Manifest) { manifest = json.Quote("sha256:" + Digest(snap.ManifestText)?); }
+    else { targets = [snap.Entry]; }
+    var text = StringBuilder();
+    text.Append("[\"0.6.0\",");
+    text.Append(json.Quote(snap.Entry));
+    text.Append(",");
+    text.Append(json.Quote(LegacyRoot(snap.Root)));
+    text.Append(",");
+    text.Append(manifest);
+    text.Append(",");
+    text.Append(json.Strings(targets));
+    text.Append($",{noGc},false,{objects},[");
+    var first = true;
+    if (!project.Manifest) {
+        foreach (let file in project.Files) {
+            if (file.Path == snap.Entry) {
+                LegacyMember(snap, file, mut text);
+                first = false;
+                break;
+            }
+        }
+    }
+    foreach (let file in project.Files) {
+        if (!project.Manifest && file.Path == snap.Entry) { continue; }
+        if (!first) { text.Append(","); }
+        LegacyMember(snap, file, mut text);
+        first = false;
+    }
+    text.Append("],[");
+    first = true;
+    foreach (let name in snap.Missing) {
+        if (!first) { text.Append(","); }
+        first = false;
+        text.Append("[");
+        text.Append(json.Quote(name));
+        text.Append(",");
+        text.Append(json.Strings(LegacyMissingTargets(snap, name)));
+        text.Append("]");
+    }
+    text.Append("]]");
+    return "sha256:" + Digest(string.From(move text))?;
+}
+
+pub string LegacyFingerprint(Snapshot snap, bool noGc) {
+    return match (LegacyKey(snap, noGc)) { Ok(value) => value, Err(_) => "" };
+}

@@ -1,0 +1,112 @@
+import semantics.source;
+
+// These projections borrow World for just one call. Counts and zero-based
+// enumeration positions belong to that borrow's analysis. Copying a row
+// retains its immutable list/string storage, never the World or its builders.
+pub source.Project ViewProject(World w) { return w.Project; }
+pub int ViewOwner(World w) { return w.Owner; }
+pub bool ViewTruncated(World w) { return w.Truncated; }
+pub int ViewBlocks(World w) { return w.Blocks; }
+pub int ViewBodyChecks(World w) { return CoreBodyChecks(w); }
+pub bool ViewValid(World w) { return ReportValid(w); }
+
+pub int ViewDeclCount(World w) { return w.Decls.Count; }
+pub Decl ViewDeclAt(World w, int i) { return w.Decls[i]; }
+
+pub int ViewBodyCount(World w) { return w.Bodies.Count; }
+pub Body ViewBodyAt(World w, int i) { return w.Bodies[i]; }
+
+pub int ViewCaptureCount(World w) { return w.Captures.Count; }
+pub Capture ViewCaptureAt(World w, int i) { return w.Captures[i]; }
+
+pub int ViewAccessCount(World w) { return w.Accesses.Count; }
+pub Access ViewAccessAt(World w, int i) { return w.Accesses[i]; }
+
+pub int ViewCleanupCount(World w) { return w.Cleanups.Count; }
+pub Cleanup ViewCleanupAt(World w, int i) { return w.Cleanups[i]; }
+
+pub int ViewIssueCount(World w) { return w.Errors.Count; }
+pub Issue ViewIssueAt(World w, int i) { return w.Errors[i]; }
+
+pub int ViewInstanceCount(World w) { return w.Instances.Count; }
+pub Instance ViewInstanceAt(World w, int i) { return w.Instances[i]; }
+
+pub int ViewEdgeCount(World w) { return w.Edges.Count; }
+pub CallEdge ViewEdgeAt(World w, int i) { return w.Edges[i]; }
+
+pub int ViewEffectCount(World w) { return w.Effects.Count; }
+pub Effect ViewEffectAt(World w, int i) { return w.Effects[i]; }
+
+pub int ViewFunction(World w, int def) { return w.Functions.TryGet(def) ?? -1; }
+pub ValueInfo? ViewLocal(World w, int def) { return w.Locals.TryGet(def); }
+pub Binding? ViewBinding(World w, Site at) { return w.Bindings.TryGet(at); }
+pub ExprInfo? ViewExpr(World w, Site at) { return w.Expressions.TryGet(at); }
+pub Invocation? ViewCall(World w, Site at) { return w.Calls.TryGet(at); }
+
+pub string ViewPlatform(World w, int def) {
+    if (def < 0 || def >= w.Index.SymbolCount()) { return "unknown"; }
+    return InstPlatform(w, def);
+}
+
+pub int ViewTypeCount(World w) { return w.Types.Count(); }
+
+pub Ty ViewTypeAt(World w, int i) {
+    if (i < 0 || i >= w.Types.Count()) { return Unknown(); }
+    return Ty(w.Types.Token, i);
+}
+
+pub TypeInfo? ViewType(World w, Ty t) {
+    if (!w.Types.Valid(t)) { return None; }
+    return Some(w.Types.Get(t));
+}
+
+pub string ViewDisplay(World w, Ty t) { return Display(w, t); }
+pub Ty ViewUnknown() { return Unknown(); }
+pub bool ViewUnique(World w, Ty t) { return w.Types.Valid(t) && Unique(w, t); }
+pub bool ViewStorable(World w, Ty t) { return w.Types.Valid(t) && Storable(w, t); }
+
+// Allocate just the keys when a caller explicitly requests a full scan.
+// Exact and point queries below do not materialize any of these lists.
+pub List<Site> ViewExprSites(World w) {
+    var sites = ListBuilder<Site>();
+    foreach (let row in w.Expressions) { sites.Add(row.Key); }
+    return List<Site>.From(move sites);
+}
+
+pub List<Site> ViewCallSites(World w) {
+    var sites = ListBuilder<Site>();
+    foreach (let row in w.Calls) { sites.Add(row.Key); }
+    return List<Site>.From(move sites);
+}
+
+pub List<Site> ViewBindingSites(World w) {
+    var sites = ListBuilder<Site>();
+    foreach (let row in w.Bindings) { sites.Add(row.Key); }
+    return List<Site>.From(move sites);
+}
+
+bool ViewContains(Site at, int file, int offset) {
+    return at.File == file && at.Start <= offset && offset < at.End;
+}
+
+bool ViewNarrower(Site at, Site prior) {
+    return prior.File < 0 || (prior.Start <= at.Start && at.End <= prior.End);
+}
+
+pub ExprInfo? ViewExprAt(World w, int file, int offset) {
+    var best = Absent();
+    foreach (let row in w.Expressions) {
+        let at = row.Key;
+        if (ViewContains(at, file, offset) && ViewNarrower(at, best)) { best = at; }
+    }
+    return ViewExpr(w, best);
+}
+
+pub Invocation? ViewCallAt(World w, int file, int offset) {
+    var best = Absent();
+    foreach (let row in w.Calls) {
+        let at = row.Key;
+        if (ViewContains(at, file, offset) && ViewNarrower(at, best)) { best = at; }
+    }
+    return ViewCall(w, best);
+}

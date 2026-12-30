@@ -531,7 +531,7 @@ def generic_names():
 
 V04 = ROOT / "tests/fixtures/v04"
 OLD_TARGETS = ("lexer", "parser", "resolver")
-TARGETS = ("checker", "lexer", "native", "parser", "resolver")
+TARGETS = ("checker", "lexer", "lite", "native", "parser", "resolver")
 
 
 def selfhost(project, *, frozen=False, prefix=""):

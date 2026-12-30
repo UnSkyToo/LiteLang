@@ -1,0 +1,226 @@
+import backend;
+import semantics.check;
+import std.env;
+import std.path;
+import std.fs;
+import semantics.source;
+import json;
+
+// Only a complete batch can switch the publication channel. Even a single
+// target inside --all-targets belongs to that channel, never to its own.
+type Batch {
+    Request Args;
+    List<Build> Builds;
+    path.Path Directory;
+    path.Path Pointer;
+    int Jobs;
+    string Compiler;
+    string Config;
+    string Previous;
+
+    int Workers() {
+        if (this.Jobs > 1 && this.Builds.Count > 1) { return 2; }
+        return 1;
+    }
+
+    bool External() {
+        return this.Workers() > 1 || this.Args.Has("--timings");
+    }
+}
+
+string Settings(Build build) {
+    var module = "none";
+    var level = 2;
+    if (build.Config.Optimize == "fast-build") { level = 0; }
+    if (build.Config.Optimize == "speed") { module = "O2"; }
+    if (build.Config.Optimize == "size") { module = "Oz"; }
+    return $"{{\"machine\":{level},\"module\":\"{module}\",\"cpu\":\"x86-64\",{ConfigFields(build)}}}";
+}
+
+Batch SelectBuilds(Request r) throws Fault {
+    let entry = Resolve(env.CurrentDirectory()?(Fault.Environment), r.Entry)?;
+    var names = [r.Target];
+    var manifest = "";
+    if (r.Has("--all-targets")) {
+        manifest = Read(entry)?;
+        let selection = source.ParseManifest(path.FileName(entry), manifest)?(Fault.Source);
+        names = selection.Targets;
+    }
+    var builds = ListBuilder<Build>();
+    foreach (let name in names) {
+        let build = Configure(r with { Target = name })?;
+        if (r.Has("--all-targets") && build.Manifest != manifest) { throw Fault.Invalid("manifest changed"); }
+        builds.Add(build);
+    }
+    let items = List<Build>.From(move builds);
+    let first = items[0];
+    let settings = Settings(first);
+    let base = Join(first.Root, ".lite")?;
+    let channel = Hash(JsonArgs([path.FileName(entry), r.Target, settings]))?;
+    var folder = Join(Join(base, "build")?, channel.SliceBytes(0, 32))?;
+    var pointer = Join(folder, "current.json")?;
+    if (r.Legacy()) {
+        // Legacy publication locks the EXE itself. It needs no extra
+        // channel in the working path, only a unique version directory.
+        folder = Join(base, "compat")?;
+        let name = $"{first.Target}.exe";
+        pointer = Join(first.Root, name)?;
+        if (r.Target != "") { pointer = Join(Join(base, first.Target)?, name)?; }
+    }
+    let compiler = Digest(env.ExecutablePath()?(Fault.Environment))?;
+    let jobs = Number(r.Value("--jobs", "1"))?;
+    return Batch(r, items, folder, pointer, jobs, compiler, settings, "");
+}
+
+json.Value Decode(string text) throws Fault {
+    match (json.Parse(text)) {
+        Ok(v) => { return v; }
+        Err(_) => { throw Fault.Invalid("invalid build record"); }
+    }
+}
+
+string InputHashes(source.Project project, bool plan) throws Fault {
+    var inputs = StringBuilder();
+    inputs.Append("{");
+    var first = true;
+    var index = 0;
+    foreach (let file in project.Files) {
+        if (!first) { inputs.Append(","); }
+        first = false;
+        let digest = Hash(file.Text)?;
+        if (plan) {
+            let embedded = file.Module == file.Path;
+            inputs.Append($"{Quote(file.Path)}:{{\"id\":\"sha256:{digest}\",\"module\":{Quote(file.Module)},\"index\":{index},\"embedded\":{embedded}}}");
+        } else {
+            inputs.Append($"{Quote(file.Path)}:\"{digest}\"");
+        }
+        index += 1;
+    }
+    inputs.Append("}");
+    return string.From(move inputs);
+}
+
+string Graph(Request r) {
+    let emit = "{\"phase\":\"emit\",\"result\":\"planned\",\"depends_on\":[\"check\"]}";
+    if (r.Emit() == "mir") { return $"[{emit}]"; }
+    var phase = "object";
+    if (r.Emit() == "llvm-ir") { phase = "verify"; }
+    let object = $"{{\"phase\":\"{phase}\",\"result\":\"unknown\",\"depends_on\":[\"emit\"],\"reason\":\"awaiting_ir\"}}";
+    if (r.Emit() != "exe") { return $"[{emit},{object}]"; }
+    let link = "{\"phase\":\"link\",\"result\":\"unknown\",\"depends_on\":[\"object\"],\"reason\":\"awaiting_object\"}";
+    return $"[{emit},{object},{link}]";
+}
+
+path.Path TargetDir(path.Path folder, int index) throws Fault {
+    return Join(folder, $"t{index}")?;
+}
+
+backend.VerifiedMir Verified(move check.World analysis, backend.NativeOptions options) throws backend.Failure {
+    let checked = backend.RequireCheckedTarget(move analysis, options)?;
+    return backend.Lower(move checked)?;
+}
+
+void Rejected(mut Report report, backend.NativeResult result) {
+    report.Message = result.Message;
+    if (result.Diagnostics != "") { report.Diagnostics = result.Diagnostics; }
+    report.Code = result.Status;
+    report.Status = "internal_error";
+    if (result.Status == 1) { report.Status = "source_error"; }
+    if (Starts(result.Message, "unsupported")) { report.Status = "unsupported"; }
+}
+
+void RunTarget(mut Report report, Batch batch, int index, path.Path folder, move check.World analysis) throws Fault {
+    let build = batch.Builds[index];
+    let r = build.Args;
+    report.Target = build.Target;
+    report.Stage = "source";
+    let project = check.ViewProject(analysis);
+    report.Snapshot = Snapshot(build, project)?;
+    let inputs = InputHashes(project, r.Has("--plan"))?;
+    report.Detail = $",\"inputs\":{inputs},\"module\":{Quote(project.Entries[0])},\"compiler\":\"{batch.Compiler}\"";
+    report.Stage = "generate";
+    let options = Options(r, build.Config)?;
+    let gc = check.ViewEffectCount(analysis) > 0 && check.ViewEffectAt(analysis, 0).Gc;
+    report.Config = ConfigJson(build, gc);
+    if (r.Legacy() && check.ViewValid(analysis) && check.ViewIssueCount(analysis) == 0 &&
+        check.ViewEffectCount(analysis) > 0 && check.ViewEffectCount(analysis) == check.ViewInstanceCount(analysis)) {
+        report.Detail = $"{report.Detail},\"legacy\":{LegacyFacts(analysis, project)}";
+    }
+    match (Verified(move analysis, options)) {
+        Err(e) => {
+            match (e) { backend.Failure.Stopped(problem) => { Rejected(mut report, problem); } }
+            return;
+        }
+        Ok(verified) => { FinishTarget(mut report, batch, index, folder, verified, gc, inputs)?; }
+    }
+}
+
+void FinishTarget(mut Report report, Batch batch, int index, path.Path folder,
+                  backend.VerifiedMir verified, bool gc, string inputs) throws Fault {
+    let build = batch.Builds[index];
+    let r = build.Args;
+    report.Stage = "toolchain";
+    if (r.Has("--plan")) {
+        match (Discover(build, gc)) {
+            Ok(tools) => { report.Tools = ToolsJson(tools, build, gc); }
+            Err(e) => {
+                if (r.Has("--locked")) { throw e; }
+                report.Tools = $"{{\"status\":\"unknown\",\"reason\":{Quote(Describe(e))}}}";
+            }
+        }
+        if (r.Has("--why")) {
+            let result = backend.Emit(verified);
+            if (result.Status != 0) { Rejected(mut report, result); return; }
+            report.Detail = $"{report.Detail},\"instances\":{result.Instances}";
+        }
+        report.Actions = Graph(r);
+        report.Status = "planned";
+        report.Cache = "unknown";
+    } else {
+        let tools = Discover(build, gc)?;
+        report.Tools = ToolsJson(tools, build, gc);
+        let dir = TargetDir(folder, index)?;
+        Fresh(folder, path.FileName(dir))?;
+        fs.EnsureDirectory(dir)?(Fault.Write);
+        report.Generation = path.FileName(folder);
+        report.Pointer = path.ToString(batch.Pointer);
+        let identity = fs.FileIdentity(dir)?(Fault.Read);
+        report.Detail = $"{report.Detail},\"directory_id\":{Quote(identity)}";
+        let emitKey = Hash(JsonArgs([batch.Compiler, build.Target, Hash(build.Manifest)?, inputs, report.Config,
+                                    $"legacy={r.Legacy()}"]))?;
+        if (!RestoreTarget(mut report, batch, build, dir, tools, gc, emitKey)?) {
+            report.Stage = "emit";
+            let result = {
+                if (r.Legacy()) { yield backend.EmitLegacy(verified); }
+                yield backend.Emit(verified);
+            };
+            if (result.Status != 0) { Rejected(mut report, result); return; }
+            if (result.Gc != gc) { throw Fault.Invalid("GC dependency changed during emission"); }
+            CompileTarget(mut report, batch, build, dir, tools, result, emitKey)?;
+        }
+        report.Hashes = ProductsJson(r, dir, true)?;
+        report.Artifacts = ProductsJson(r, dir, false)?;
+        report.Output = path.ToString(Join(dir, Products(r)[0].Name)?);
+        if (r.Legacy()) {
+            report.Output = LegacyOutput(build, batch.Pointer);
+        }
+        report.Status = "built";
+    }
+    report.Code = 0;
+    report.Stage = "complete";
+}
+
+string TargetResult(Batch batch, int index, path.Path folder, move check.World analysis) {
+    var report = NewReport();
+    match (RunTarget(mut report, batch, index, folder, move analysis)) {
+        Ok => {}
+        Err(e) => { report.Code = 2; report.Message = Describe(e); }
+    }
+    return report.Json();
+}
+
+string FreshTarget(Batch batch, int index, path.Path folder) throws Fault {
+    let build = batch.Builds[index];
+    let analysis = check.Analyze(build.Load()?, build.Config.NoGc, false);
+    return TargetResult(batch, index, folder, move analysis);
+}

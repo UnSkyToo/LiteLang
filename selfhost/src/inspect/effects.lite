@@ -1,0 +1,300 @@
+import semantics.check;
+import semantics.merge;
+import syntax.ast;
+import json;
+import workspace;
+
+// Concrete roots use the callback solver's closed graph. Declarations which
+// are not instantiated still have a public summary, including open calls.
+type Summary {
+    List<string> Operations;
+    List<string> Conditional;
+    List<check.Site> Path;
+    bool Gc;
+}
+
+Summary Empty() { return Summary(List<string>(), List<string>(), List<check.Site>(), false); }
+
+bool Has(List<string> items, string name) {
+    foreach (let item in items) { if (item == name) { return true; } }
+    return false;
+}
+
+List<string> Union(List<string> items, List<string> other) {
+    var result = items;
+    foreach (let item in other) {
+        if (!Has(result, item)) { result = [..result, item]; }
+    }
+    return result;
+}
+
+Summary Combine(Summary a, Summary b) {
+    var path = a.Path;
+    if (!a.Gc && b.Gc) { path = b.Path; }
+    return Summary(Union(a.Operations, b.Operations), Union(a.Conditional, b.Conditional), path, a.Gc || b.Gc);
+}
+
+bool Before(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+List<string> Sorted(List<string> items) {
+    var rows = ListBuilder<string>();
+    foreach (let name in items) { rows.Add(name); }
+    var temp = ListBuilder<string>();
+    merge.Sort(mut rows, mut temp, 0, items.Count, Before);
+    return List<string>.From(move rows);
+}
+
+string EffectFields(Summary summary) {
+    var streams = ListBuilder<string>();
+    var effects = ListBuilder<string>();
+    foreach (let stream in ["stdin", "stdout", "stderr"]) {
+        if (Has(summary.Operations, stream)) { streams.Add(stream); }
+    }
+    foreach (let name in summary.Operations) {
+        if (name != "stdin" && name != "stdout" && name != "stderr") { effects.Add(name); }
+    }
+    let io = json.Strings(List<string>.From(move streams));
+    let ops = json.Strings(Sorted(List<string>.From(move effects)));
+    let conditional = json.Strings(Sorted(summary.Conditional));
+    return $"\"requires_gc\":{summary.Gc},\"io\":{io},\"effects\":{ops},\"conditional_effects\":{conditional}";
+}
+
+string StepName(check.World w, check.Site at) {
+    if (let call = check.ViewCall(w, at)) {
+        let def = call.Def;
+        let kind = check.ViewKind(w, def);
+        let name = check.ViewName(w, def);
+        if (kind == "type") { return $"shared {name}"; }
+        if (kind == "method") {
+            let owner = check.ViewDeclAt(w, def).Owner;
+            return $"{check.ViewName(w, owner)}.{name}";
+        }
+        if (name != "") { return name; }
+        if (call.Builtin != "") { return call.Builtin; }
+    }
+    return "indirect";
+}
+
+string GcPath(workspace.Snapshot snap, check.World w, Summary summary) {
+    var rows = ListBuilder<string>();
+    foreach (let at in summary.Path) {
+        let name = StepName(w, at);
+        rows.Add($"{{\"name\":{Q(name)},\"site\":{Location(snap, at)}}}");
+    }
+    return Join(List<string>.From(move rows));
+}
+
+string Status(workspace.Snapshot snap, check.World w, Summary summary) {
+    return $"{EffectFields(summary)},\"gc_path\":{GcPath(snap, w, summary)}";
+}
+
+Summary Root(check.World w, string target) {
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let item = check.ViewInstanceAt(w, i);
+        if (item.Target == target) {
+            let def = check.ViewBodyAt(w, item.Body).Def;
+            if (check.ViewName(w, def) == "Main" && check.ViewKind(w, def) == "function") {
+                let effect = check.ViewEffectAt(w, i);
+                return Summary(effect.Operations, List<string>(), effect.Path, effect.Gc);
+            }
+        }
+        i += 1;
+    }
+    return Empty();
+}
+
+type Link { int Caller; int Callee; check.Site At; int Callback; }
+
+// Resolve only a known function value passed to the sole callback input.
+// Multiple slots, mutable bindings and captures need the instance solver.
+int NamedFunction(check.World w, int file, ast.Node node) {
+    if (node.Kind != "Name") { return -1; }
+    let at = check.Site(file, node.Location.Start, node.Location.End);
+    let id = check.ViewLookup(w, at);
+    if (check.ViewKind(w, id) == "function") { return id; }
+    return -1;
+}
+
+ast.Node? Enclosing(ast.Tree tree, ast.Node root, check.Site at, string kind) {
+    var node = root;
+    while (node.Location.Start <= at.Start && at.End <= node.Location.End) {
+        if (node.Kind == kind && (kind != "Call" ||
+            (node.Location.Start == at.Start && node.Location.End == at.End))) { return Some(node); }
+        var found = false;
+        let children = node.Children;
+        foreach (let edge in children) {
+            if (let part = tree.Get(edge.Child)) {
+                if (part.Location.Start <= at.Start && part.Location.End >= at.End) {
+                    node = part;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) { break; }
+    }
+    return None;
+}
+
+int LocalFunction(check.World w, int body, int def) {
+    if (check.ViewKind(w, def) != "local") { return -1; }
+    let at = check.ViewLocation(w, def);
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    if (let binding = Enclosing(tree, check.ViewBodyAt(w, body).Node, at, "Bind")) {
+        if (binding.Data != "let") { return -1; }
+        foreach (let edge in binding.Children) {
+            if (edge.Role == "value") {
+                if (let value = tree.Get(edge.Child)) { return NamedFunction(w, at.File, value); }
+            }
+        }
+    }
+    return -1;
+}
+
+int CallbackArgument(check.World w, check.Invocation call) {
+    let d = check.ViewDeclAt(w, call.Def);
+    var slot = -1;
+    var index = 0;
+    foreach (let input in d.Inputs) {
+        if (let info = check.ViewType(w, input.Type)) {
+            if (info.Mode != "") {
+                if (slot >= 0) { return -1; }
+                slot = index;
+            }
+        }
+        index += 1;
+    }
+    if (slot < 0) { return -1; }
+    let at = call.At;
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    if (let node = Enclosing(tree, check.ViewBodyAt(w, call.Body).Node, at, "Call")) {
+        foreach (let edge in node.Children) {
+            if (edge.Role != "arg") { continue; }
+            if (slot > 0) { slot -= 1; continue; }
+            if (let part = tree.Get(edge.Child)) {
+                foreach (let child in part.Children) {
+                    if (child.Role == "value") {
+                        if (let value = tree.Get(child.Child)) { return NamedFunction(w, at.File, value); }
+                    }
+                }
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+Summary Invoke(Summary callee, int callback, DictionaryBuilder<int, Summary> facts) {
+    if (callback < 0 || !Has(callee.Conditional, "indirect")) { return callee; }
+    if (let actual = facts.TryGet(callback)) {
+        var open = ListBuilder<string>();
+        foreach (let item in callee.Conditional) { if (item != "indirect") { open.Add(item); } }
+        return Combine(callee with { Conditional = List<string>.From(move open) }, actual);
+    }
+    return callee;
+}
+
+string Contract(check.World w, int method) {
+    let owner = check.ViewDeclAt(w, method).Owner;
+    let name = check.ViewName(w, method);
+    let file = check.ViewLocation(w, owner).File;
+    let p = check.ViewProject(w);
+    let module = p.Files[file].Module;
+    var prefix = "";
+    if (p.Manifest || module != p.Entries[0]) { prefix = $"{module}."; }
+    return $"{prefix}{check.ViewName(w, owner)}.{name}";
+}
+
+Dictionary<int, Summary> Summaries(check.World w) {
+    var facts = DictionaryBuilder<int, Summary>();
+    var links = ListBuilder<Link>();
+    var def = 0;
+    while (def < check.ViewSymbolCount(w)) {
+        let id = def;
+        def += 1;
+        let kind = check.ViewKind(w, id);
+        if (kind != "function" && kind != "method") { continue; }
+        let decl = check.ViewDeclAt(w, id);
+        var summary = Empty();
+        if (check.ViewKind(w, decl.Owner) == "interface") {
+            summary = summary with { Conditional = [Contract(w, id)] };
+        } else if (kind == "function") {
+            let op = check.ViewPlatform(w, id);
+            if (op != "unknown" && op != "") { summary = summary with { Operations = [op] }; }
+        }
+        facts.Add(id, summary);
+    }
+    foreach (let at in check.ViewCallSites(w)) {
+        if (let call = check.ViewCall(w, at)) {
+            if (call.Body < 0) { continue; }
+            let caller = check.ViewBodyAt(w, call.Body).Def;
+            if (!facts.ContainsKey(caller)) { continue; }
+            let old = facts[caller];
+            let kind = check.ViewKind(w, call.Def);
+            if (call.Builtin == "print") {
+                facts.Upsert(caller, old with { Operations = Union(old.Operations, ["stdout"]) });
+            } else if (call.Contracts.Count > 0) {
+                var names = old.Conditional;
+                foreach (let id in call.Contracts) { names = Union(names, [Contract(w, id)]); }
+                facts.Upsert(caller, old with { Conditional = names });
+            } else if (kind == "type") {
+                if (let info = check.ViewType(w, call.Result)) {
+                    if ((info.Name == "Shared" || info.Name == "Shared?") && !old.Gc) {
+                        facts.Upsert(caller, old with { Gc = true, Path = [at] });
+                    }
+                }
+            } else if (facts.ContainsKey(call.Def)) {
+                links.Add(Link(caller, call.Def, at, CallbackArgument(w, call)));
+            } else if (call.Builtin == "" && kind != "variant" && kind != "enum") {
+                let local = LocalFunction(w, call.Body, call.Def);
+                if (facts.ContainsKey(local)) { links.Add(Link(caller, local, at, -1)); }
+                else { facts.Upsert(caller, old with { Conditional = Union(old.Conditional, ["indirect"]) }); }
+            }
+        }
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        foreach (let link in links) {
+            let old = facts[link.Caller];
+            let next = Combine(old, Invoke(facts[link.Callee], link.Callback, facts));
+            if (old.Gc == next.Gc && old.Operations.Count == next.Operations.Count &&
+                old.Conditional.Count == next.Conditional.Count) { continue; }
+            var path = next.Path;
+            if (!old.Gc && next.Gc) { path = [link.At, ..path]; }
+            facts.Upsert(link.Caller, next with { Path = path });
+            changed = true;
+        }
+    }
+    // A generic declaration has no single specialization. For a reached
+    // concrete declaration replace the open effects with actual dispatch.
+    // The v1 module surface uses the first selected target owning the file.
+    // Another target's specialization must not close this target's contract.
+    let project = check.ViewProject(w);
+    var concrete = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let instance = check.ViewInstanceAt(w, i);
+        let effect = check.ViewEffectAt(w, i);
+        i += 1;
+        if (instance.OwnerArgs.Count > 0 || instance.Args.Count > 0 || effect.Unknown) { continue; }
+        let id = check.ViewBodyAt(w, instance.Body).Def;
+        if (!facts.ContainsKey(id)) { continue; }
+        if (project.Manifest) {
+            let owners = project.Files[check.ViewLocation(w, id).File].Targets;
+            if (owners.Count == 0 || instance.Target != owners[0]) { continue; }
+        }
+        var summary = Summary(effect.Operations, List<string>(), effect.Path, effect.Gc);
+        if (!concrete.Add(id)) { summary = Combine(facts[id], summary); }
+        facts.Upsert(id, summary);
+    }
+    return Dictionary<int, Summary>.From(move facts);
+}

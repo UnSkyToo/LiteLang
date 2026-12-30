@@ -1,0 +1,260 @@
+import semantics.check;
+import inspect;
+import json;
+import workspace;
+import syntax.ast;
+
+// Compare portable signatures only. Type and definition ids are never
+// compared across worlds. A site's key is translated to candidate bytes.
+type ImpactFact { string Section; string Value; string Row; }
+unique mutable type ImpactFacts {
+    workspace.Snapshot Snap;
+    List<ImpactEdit> Edits;
+    mut DictionaryBuilder<string,ImpactFact> Items;
+
+    string Key(check.Site site) {
+        if (site.File < 0) { return ""; }
+        let mapped = ImpactMap(this.Edits,site,false);
+        let path = this.Snap.Project.Files[site.File].Path;
+        if (mapped.File < 0) { return $"deleted/{path}/{site.Start}/{site.End}"; }
+        return $"{path}/{mapped.Start}/{mapped.End}";
+    }
+
+    mut void Record(string section, check.Site site, string role, string value, string fields) {
+        let key = section + "/" + this.Key(site) + "/" + role;
+        let row = $"{{\"site\":{inspect.Location(this.Snap,site)},{fields}}}";
+        var id = key;
+        var ordinal = 0;
+        while (this.Items.ContainsKey(id)) {
+            ordinal += 1;
+            id = $"{key}/{ordinal}";
+        }
+        this.Items.Add(id,ImpactFact(section,value,row));
+    }
+}
+
+string ImpactContract(check.World w,check.Decl d) {
+    var inputs = ListBuilder<string>();
+    foreach (let p in d.Inputs) {
+        inputs.Add($"{{\"name\":{ImpactQ(check.ViewName(w,p.Def))},\"mode\":{ImpactQ(p.Mode)},\"type\":{ImpactQ(check.ViewDisplay(w,p.Type))}}}");
+    }
+    var bounds = ListBuilder<string>();
+    foreach (let req in d.Bounds) {
+        let param = ImpactQ(check.ViewName(w,req.Param));
+        let bound = ImpactQ(check.ViewDisplay(w,req.Bound));
+        bounds.Add($"{{\"parameter\":{param},\"bound\":{bound}}}");
+    }
+    let parameters = ImpactJoin(List<string>.From(move inputs));
+    let constraints = ImpactJoin(List<string>.From(move bounds));
+    return $"\"parameters\":{parameters},\"constraints\":{constraints},\"implements\":{ImpactTypes(w,d.Implements)}," +
+           $"\"throws\":{ImpactQ(check.ViewDisplay(w,d.Throws))},\"mutable\":{d.Mutable},\"unique\":{d.Unique}," +
+           $"\"key\":{d.IsKey},\"borrowed\":{d.Borrowed},\"mode\":{ImpactQ(d.Mode)}";
+}
+
+void ImpactSource(mut ImpactFacts facts,check.World w) {
+    let s = facts.Snap;
+    var i = 0;
+    foreach (let file in s.Project.Files) {
+        let fields = $"\"module\":{ImpactQ(file.Module)},\"file\":{ImpactQ(file.Path)},\"targets\":{json.Strings(ImpactTargets(s,i))}";
+        facts.Record("members",check.Site(-1,0,0),file.Path,fields,fields);
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewImportCount(w)) {
+        let item = check.ViewImportAt(w,i);
+        let fields = $"\"module\":{ImpactQ(item.Path)},\"alias\":{ImpactQ(item.Alias)},\"status\":{ImpactQ(item.State)}";
+        facts.Record("imports",check.Site(item.File,item.Start,item.End),"",fields,fields);
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        let d = check.ViewDeclAt(w,i);
+        let at = check.ViewLocation(w,i);
+        let sym = check.ViewSymbolAt(w,i);
+        var t = d.Type;
+        if (let local = check.ViewLocal(w,i)) { t = local.Type; }
+        let fields = $"\"name\":{ImpactQ(sym.Name)},\"kind\":{ImpactQ(sym.Kind)},\"public\":{sym.Public},\"type\":{ImpactQ(check.ViewDisplay(w,t))}";
+        facts.Record("declarations",at,sym.Kind,fields,fields);
+        if (sym.Kind == "local" || sym.Kind == "parameter") {
+            var status = "known";
+            if (!check.Known(t)) { status = "blocked"; }
+            let local = fields + $",\"status\":\"{status}\"";
+            facts.Record("types",at,sym.Kind,local,local);
+        }
+        if (sym.Kind != "local" && sym.Kind != "parameter" && sym.Kind != "alias") {
+            let sig = fields + "," + ImpactContract(w,d);
+            facts.Record("contracts",at,sym.Kind,sig,sig);
+            if (sym.Kind == "type" || sym.Kind == "enum") {
+                let abilities = $"\"key\":{d.IsKey},\"unique\":{d.Unique},\"implements\":{ImpactTypes(w,d.Implements)}";
+                facts.Record("capabilities",at,sym.Kind,abilities,abilities);
+            }
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let item = check.ViewUseAt(w,i);
+        let at = check.Site(item.File,item.Start,item.End);
+        let b = check.ViewUseBinding(w,i);
+        let dest = check.ViewLocation(w,b.Def);
+        var contracts = ListBuilder<string>();
+        foreach (let id in b.Contracts) { contracts.Add(ImpactQualified(w,id)); }
+        let names = json.Strings(List<string>.From(move contracts));
+        let fields = $"\"name\":{ImpactQ(check.ViewUseName(w,i))},\"role\":{ImpactQ(item.Role)}," +
+            $"\"status\":{ImpactQ(check.ViewUseStatus(w,i))},\"builtin\":{ImpactQ(b.Builtin)},\"contracts\":{names}";
+        var definition = inspect.Location(s,dest);
+        if (b.Def >= 0) {
+            let kind = ImpactQ(check.ViewKind(w,b.Def));
+            let name = ImpactQ(ImpactQualified(w,b.Def));
+            definition = definition.SliceBytes(0,definition.ByteLength-1) + $",\"kind\":{kind},\"qualified\":{name}}}";
+        }
+        facts.Record("bindings",at,item.Role,fields + facts.Key(dest),fields + $",\"definition\":{definition}");
+        i += 1;
+    }
+}
+
+void ImpactMappings(ast.Tree tree,int file,ast.Node node,mut DictionaryBuilder<check.Site,string> mappings) {
+    if (node.Kind == "Propagate") {
+        let target = check.Part(tree,node,"target");
+        let mapped = check.Part(tree,node,"mapping");
+        mappings.Upsert(check.At(file,target),mapped.Data);
+    }
+    foreach (let edge in node.Children) {
+        ImpactMappings(tree,file,check.Child(tree,edge.Child),mut mappings);
+    }
+}
+
+string ImpactCost(string builtin) {
+    if (builtin == "") { return ""; }
+    var pos = builtin.ByteLength;
+    while (pos > 0 && builtin.ByteAt(pos-1) != b'.') { pos -= 1; }
+    let method = builtin.SliceBytes(pos,builtin.ByteLength);
+    var operation = "";
+    var copy = "possible";
+    var allocation = "possible";
+    if (method == "ToList" || method == "ToDictionary" || method == "ToSet") {
+        operation = "snapshot";
+        copy = "elements";
+    } else if (method == "ToOwned" || method == "Slice" || method == "SliceBytes") {
+        operation = "owned_copy";
+        copy = "range";
+    } else if (method == "From") {
+        operation = "transfer";
+        copy = "no_element_copy";
+        allocation = "storage_reuse";
+        if (builtin == "string.From") { allocation = "possible_if_empty"; }
+    } else if (method == "View" || method == "ViewBytes") {
+        operation = "borrow";
+        copy = "none";
+        allocation = "none";
+    } else if (method == "Append" || method == "AppendChar" || method == "Reserve" ||
+               method == "Add" || method == "AddRange") { operation = "growth"; }
+    if (operation == "") { return ""; }
+    return $"\"builtin\":{ImpactQ(builtin)},\"operation\":\"{operation}\",\"copy\":\"{copy}\"," +
+           $"\"allocation\":\"{allocation}\",\"basis\":\"static_contract\"";
+}
+
+void ImpactTyped(mut ImpactFacts facts,check.World w) {
+    var mappings = DictionaryBuilder<check.Site,string>();
+    var file = 0;
+    foreach (let input in facts.Snap.Project.Files) {
+        if (let root = input.Tree.Get(input.Tree.Root)) { ImpactMappings(input.Tree,file,root,mut mappings); }
+        file += 1;
+    }
+    foreach (let at in check.ViewCallSites(w)) {
+        if (let call = check.ViewCall(w,at)) {
+            let def = check.ViewLocation(w,call.Def);
+            var mapping = "null";
+            if (let name = mappings.TryGet(at)) { mapping = ImpactQ(name); }
+            var contracts = ListBuilder<string>();
+            foreach (let id in call.Contracts) { contracts.Add(ImpactQualified(w,id)); }
+            let sources = json.Strings(List<string>.From(move contracts));
+            let fields = $"\"callee\":{ImpactQ(ImpactQualified(w,call.Def))},\"builtin\":{ImpactQ(call.Builtin)}," +
+                $"\"receiver_mode\":{ImpactQ(call.Mode)},\"modes\":{json.Strings(call.Modes)},\"valid\":{call.Valid}," +
+                $"\"argument_modes\":{json.Strings(call.Modes)},\"error_mapping\":{mapping},\"contracts\":{sources}," +
+                $"\"owner_type_arguments\":{ImpactTypes(w,call.OwnerArgs)},\"function_type_arguments\":{ImpactTypes(w,call.Args)}," +
+                $"\"result_type\":{ImpactQ(check.ViewDisplay(w,call.Result))},\"throws\":{ImpactQ(check.ViewDisplay(w,call.Throws))}";
+            facts.Record("calls",at,"",fields + facts.Key(def),fields + $",\"definition\":{inspect.Location(facts.Snap,def)}");
+            let cost = ImpactCost(call.Builtin);
+            if (cost != "" && call.Valid) { facts.Record("costs",at,"operation",cost,cost); }
+        }
+    }
+    foreach (let at in check.ViewExprSites(w)) {
+        if (let expr = check.ViewExpr(w,at)) {
+            let fields = $"\"type\":{ImpactQ(check.ViewDisplay(w,expr.Type))},\"expected\":{ImpactQ(check.ViewDisplay(w,expr.Expected))}," +
+                $"\"conversion\":{ImpactQ(expr.Conversion)},\"role\":{ImpactQ(expr.Role)},\"status\":{ImpactQ(expr.Status)}";
+            facts.Record("types",at,expr.Role,fields,fields);
+        }
+    }
+    var i = 0;
+    foreach (let access in check.ViewAccesses(w)) {
+        let a = access.Item;
+        let fields = $"\"action\":{ImpactQ(a.Action)},\"mode\":{ImpactQ(a.Action)},\"path\":{ImpactQ(a.Path)}";
+        var at = a.At;
+        if (a.Action == "release" && a.Related.File >= 0) { at = a.Related; }
+        facts.Record("permissions",at,"",fields + facts.Key(check.ViewLocation(w,a.Def)),fields);
+    }
+    i = 0;
+    while (i < check.ViewCleanupCount(w)) {
+        let cleanup = check.ViewCleanupAt(w,i);
+        let fields = $"\"action\":{ImpactQ(cleanup.Action)},\"exit\":{ImpactQ(cleanup.Exit)}";
+        facts.Record("costs",cleanup.At,"",fields + facts.Key(cleanup.Origin),fields);
+        i += 1;
+    }
+}
+
+string ImpactInstanceKey(check.World w,check.Instance instance) {
+    let body = check.ViewBodyAt(w,instance.Body);
+    return $"\"instance\":{ImpactQ(ImpactInstanceName(w,instance))},\"reachable\":true," +
+           $"\"name\":{ImpactQ(ImpactQualified(w,body.Def))},\"owner_type_arguments\":{ImpactTypes(w,instance.OwnerArgs)}," +
+           $"\"function_type_arguments\":{ImpactTypes(w,instance.Args)}";
+}
+
+void ImpactConcrete(mut ImpactFacts facts,check.World w,Set<string> checked) {
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let instance = check.ViewInstanceAt(w,i);
+        let fx = check.ViewEffectAt(w,i);
+        i += 1;
+        let target = ImpactInstanceTarget(facts.Snap,instance);
+        if (!checked.Contains(target)) { continue; }
+        let body = check.ViewBodyAt(w,instance.Body);
+        var at = body.At;
+        if (body.Def >= 0) { at = check.ViewLocation(w,body.Def); }
+        let key = $"\"target\":{ImpactQ(target)}," + ImpactInstanceKey(w,instance);
+        facts.Record("instances",at,key,key,key);
+        var streams = ListBuilder<string>();
+        var ops = ListBuilder<string>();
+        foreach (let operation in fx.Operations) {
+            if (operation == "stdin" || operation == "stdout" || operation == "stderr") { streams.Add(operation); }
+            else { ops.Add(operation); }
+        }
+        let io = json.Strings(List<string>.From(move streams));
+        let effects = json.Strings(List<string>.From(move ops));
+        var gc = $"{fx.Gc}";
+        if (fx.Unknown && !fx.Gc) { gc = "null"; }
+        let fields = key + $",\"io\":{io},\"effects\":{effects}," +
+                     $"\"requires_gc\":{gc},\"unknown\":{fx.Unknown}";
+        facts.Record("effects",at,key,fields,fields);
+    }
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w,i);
+        i += 1;
+        let caller = check.ViewInstanceAt(w,edge.Caller);
+        let target = ImpactInstanceTarget(facts.Snap,caller);
+        if (!checked.Contains(target)) { continue; }
+        let callee = check.ViewInstanceAt(w,edge.Callee);
+        let role = target + "/" + ImpactInstanceKey(w,caller);
+        let fields = $"\"call\":{ImpactCall(facts.Snap,w,edge)}";
+        facts.Record("actual_calls",edge.At,role,ImpactInstanceKey(w,callee) + edge.Kind,fields);
+    }
+}
+
+ImpactFacts ImpactCollect(workspace.Snapshot s,check.World w,List<ImpactEdit> edits,Set<string> checked) {
+    var facts = ImpactFacts(s,edits,DictionaryBuilder<string,ImpactFact>());
+    ImpactSource(mut facts,w);
+    ImpactTyped(mut facts,w);
+    ImpactConcrete(mut facts,w,checked);
+    return move facts;
+}

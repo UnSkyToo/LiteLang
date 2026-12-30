@@ -1,0 +1,265 @@
+import workspace;
+import semantics.source;
+import semantics.check;
+import json;
+import inspect;
+
+bool ImpactTouched(workspace.Snapshot s, string target, ImpactBatch batch) {
+    var i = 0;
+    foreach (let file in s.Project.Files) {
+        if (batch.Texts.ContainsKey(file.Path)) {
+            foreach (let owner in ImpactTargets(s,i)) { if (owner == target) { return true; } }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+type ImpactStatus { bool Ok; int Errors; bool Stdout; bool Gc;
+    string Json() {
+        return $"{{\"checked\":{this.Ok},\"diagnostics\":{this.Errors},\"partial\":{!this.Ok}}}";
+    }
+}
+
+ImpactStatus ImpactStatusOf(check.World w) {
+    var i = 0;
+    var prints = false;
+    var gc = false;
+    while (i < check.ViewEffectCount(w)) {
+        let effect = check.ViewEffectAt(w,i);
+        foreach (let op in effect.Operations) { if (op == "stdout") { prints = true; } }
+        gc = gc || effect.Gc;
+        i += 1;
+    }
+    return ImpactStatus(ImpactOk(w),check.ViewIssueCount(w),prints,gc);
+}
+
+ImpactStatus ImpactCheck(workspace.Snapshot s,check.World w,string name,bool noGc) throws source.SourceError {
+    if (!s.Project.Manifest || s.Project.Targets.Count == 1) { return ImpactStatusOf(w); }
+    let target = workspace.ForTarget(s,name)?;
+    let analysis = check.Analyze(target,noGc,false);
+    if (!check.ViewValid(analysis)) { throw source.SourceError.Failure("invalid target analysis"); }
+    return ImpactStatusOf(analysis);
+}
+
+string ImpactDiff(ImpactFacts old,ImpactFacts fresh,string section) {
+    var rows = ListBuilder<string>();
+    foreach (let item in old.Items) {
+        if (item.Value.Section != section) { continue; }
+        var next = "null";
+        if (let found = fresh.Items.TryGet(item.Key)) {
+            if (item.Value.Value == found.Value) { continue; }
+            next = found.Row;
+        }
+        rows.Add($"{{\"before\":{item.Value.Row},\"after\":{next}}}");
+    }
+    foreach (let item in fresh.Items) {
+        if (item.Value.Section == section && !old.Items.ContainsKey(item.Key)) {
+            rows.Add($"{{\"before\":null,\"after\":{item.Value.Row}}}");
+        }
+    }
+    return ImpactJoin(List<string>.From(move rows));
+}
+
+string ImpactDiagnostic(workspace.Snapshot s,check.World w,check.Issue issue,bool noGc,int id) {
+    let raw = inspect.Diagnostic(s,issue,noGc,id);
+    if (issue.Code == "E0104") {
+        if (let expr = check.ViewExpr(w,issue.At)) {
+            let actual = check.ViewDisplay(w,expr.Type);
+            let expected = check.ViewDisplay(w,expr.Expected);
+            if (actual != "" && expected != "") {
+                return raw.SliceBytes(0,raw.ByteLength-1) +
+                       $",\"expected_type\":{ImpactQ(expected)},\"actual_type\":{ImpactQ(actual)}}}";
+            }
+        }
+    }
+    return raw;
+}
+
+string ImpactErrors(workspace.Snapshot s,check.World w,workspace.Snapshot t,check.World v,
+                    List<ImpactEdit> edits,bool noGc) {
+    var removed = ListBuilder<string>();
+    var added = ListBuilder<string>();
+    var matches = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let issue = check.ViewIssueAt(w,i);
+        i += 1;
+        let at = ImpactMap(edits,check.ConstantPrimary(issue),true);
+        var same = false;
+        if (at.File >= 0) {
+            let id = ImpactFile(t,s.Project.Files[at.File].Path);
+            var j = 0;
+            while (j < check.ViewIssueCount(v)) {
+                let next = check.ViewIssueAt(v,j);
+                j += 1;
+                if (issue.Code == next.Code && issue.Reason == next.Reason &&
+                    check.ConstantPrimary(next) == check.Site(id,at.Start,at.End) && matches.Add(j)) {
+                    same = true;
+                    break;
+                }
+            }
+        }
+        if (!same) { removed.Add(ImpactDiagnostic(s,w,issue,noGc,i)); }
+    }
+    i = 0;
+    while (i < check.ViewIssueCount(v)) {
+        let issue = check.ViewIssueAt(v,i);
+        i += 1;
+        if (!matches.Contains(i)) { added.Add(ImpactDiagnostic(t,v,issue,noGc,i)); }
+    }
+    let complete = !inspect.Truncated(w) && !inspect.Truncated(v);
+    return $"{{\"added\":{ImpactJoin(List<string>.From(move added))},\"removed\":{ImpactJoin(List<string>.From(move removed))},\"complete\":{complete}}}";
+}
+
+// A failed side is not an empty call graph. Retain the known side with
+// its target and a blocked peer instead of reporting spurious removals.
+string ImpactPartial(string row,string target,bool before) {
+    let blocked = $"{{\"target\":{ImpactQ(target)},\"status\":\"blocked\",\"reason\":\"check_failed\"}}";
+    if (before) { return $"{{\"before\":{row},\"after\":{blocked}}}"; }
+    return $"{{\"before\":{blocked},\"after\":{row}}}";
+}
+
+void ImpactOneSide(workspace.Snapshot s,check.World w,string name,bool before,
+                   mut ListBuilder<string> instances,mut ListBuilder<string> calls) {
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let instance = check.ViewInstanceAt(w,i);
+        i += 1;
+        if (ImpactInstanceTarget(s,instance) != name) { continue; }
+        let body = check.ViewBodyAt(w,instance.Body);
+        var at = body.At;
+        if (body.Def >= 0) { at = check.ViewLocation(w,body.Def); }
+        let row = $"{{\"site\":{inspect.Location(s,at)},\"target\":{ImpactQ(name)},{ImpactInstanceKey(w,instance)}}}";
+        instances.Add(ImpactPartial(row,name,before));
+    }
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w,i);
+        i += 1;
+        if (ImpactInstanceTarget(s,check.ViewInstanceAt(w,edge.Caller)) == name) {
+            calls.Add(ImpactPartial(ImpactCall(s,w,edge),name,before));
+        }
+    }
+}
+
+string ImpactCompare(ImpactRequest r,workspace.Snapshot s,check.World w,workspace.Snapshot t,
+                     check.World v,ImpactBatch batch) throws source.SourceError {
+    var checked = SetBuilder<string>();
+    var affected = ListBuilder<string>();
+    var checks = ListBuilder<string>();
+    var unknown = ListBuilder<string>();
+    var knownCalls = ListBuilder<string>();
+    var knownInstances = ListBuilder<string>();
+    var retest = SetBuilder<string>();
+    foreach (let name in ImpactTargets(s,-1)) {
+        let before = ImpactCheck(s,w,name,r.NoGc)?;
+        let after = ImpactCheck(t,v,name,r.NoGc)?;
+        let target = ImpactQ(name);
+        checks.Add($"{{\"target\":{target},\"before\":{before.Json()},\"after\":{after.Json()}}}");
+        if (ImpactTouched(s,name,batch) || ImpactTouched(t,name,batch)) {
+            affected.Add(name);
+            retest.Add("data");
+            retest.Add("resource_lifetime");
+            if (before.Stdout || after.Stdout) { retest.Add("output_protocol"); }
+            if (before.Gc != after.Gc) { retest.Add("gc"); }
+        }
+        if (before.Ok && after.Ok) { checked.Add(name); }
+        else {
+            if (before.Ok) { ImpactOneSide(s,w,name,true,mut knownInstances,mut knownCalls); }
+            if (after.Ok) { ImpactOneSide(t,v,name,false,mut knownInstances,mut knownCalls); }
+            unknown.Add($"{{\"target\":{target},\"before_checked\":{before.Ok},\"after_checked\":{after.Ok}," +
+                        "\"reason\":\"check_failed\",\"effects\":null,\"io\":null,\"requires_gc\":null,\"actual_calls\":null,\"capabilities\":null}");
+        }
+    }
+    let valid = Set<string>.From(move checked);
+    let old = ImpactCollect(s,w,batch.Edits,valid);
+    let fresh = ImpactCollect(t,v,List<ImpactEdit>(),valid);
+    var fields = StringBuilder();
+    fields.Append($"\"affected_targets\":{json.Strings(List<string>.From(move affected))},\"checks\":{ImpactJoin(List<string>.From(move checks))}");
+    var verified = ListBuilder<string>();
+    foreach (let name in valid) { verified.Add(name); }
+    fields.Append($",\"checked_targets\":{json.Strings(List<string>.From(move verified))},\"unknown\":{ImpactJoin(List<string>.From(move unknown))}");
+    let partial = ImpactJoin(List<string>.From(move knownInstances));
+    foreach (let section in ["members","imports","declarations","contracts","bindings","calls","types","permissions",
+                             "costs","capabilities","instances","effects","actual_calls"]) {
+        var rows = "null";
+        if (valid.Count > 0 || (section != "effects" && section != "actual_calls" && section != "capabilities")) {
+            rows = ImpactDiff(old,fresh,section);
+            if (section == "instances" && partial != "[]") {
+                if (rows == "[]") { rows = partial; }
+                else { rows = rows.SliceBytes(0,rows.ByteLength-1) + "," + partial.SliceBytes(1,partial.ByteLength); }
+            }
+            if (rows != "[]") {
+                if (section == "costs") { retest.Add("allocation_and_copy"); }
+                if (section == "permissions") { retest.Add("ownership"); }
+                if (section == "effects") { retest.Add("external_effects"); }
+            }
+        }
+        fields.Append($",\"{section}\":{rows}");
+    }
+    var tests = ListBuilder<string>();
+    foreach (let item in retest) { tests.Add(item); }
+    fields.Append($",\"retest\":{json.Strings(List<string>.From(move tests))}");
+    fields.Append(",\"execution\":\"not_run\",\"behavior_verified\":false,\"unreachable_edits\":[]");
+    fields.Append($",\"known_calls\":{ImpactJoin(List<string>.From(move knownCalls))}");
+    fields.Append($",\"diagnostic_changes\":{ImpactErrors(s,w,t,v,batch.Edits,r.NoGc)}");
+    return string.From(move fields);
+}
+
+int ImpactPlan(ImpactRequest r,workspace.Snapshot s,check.World w) throws source.SourceError {
+    var state = "resolved";
+    var extra = "";
+    let patch = r.Patch != "";
+    if (r.Offset >= 0 || r.Symbol != "") {
+        let ids = ImpactSelect(r,s,w)?;
+        if (ids.Count == 1) { extra = "," + ImpactPaths(s,w,ids[0],patch); }
+        else {
+            state = "missing";
+            if (ids.Count > 1) { state = "ambiguous"; }
+            var matches = ListBuilder<string>();
+            foreach (let id in ids) { matches.Add(ImpactSymbol(s,w,id)); }
+            extra = $",\"candidates\":{ImpactJoin(List<string>.From(move matches))}";
+        }
+        extra = $",\"resolution\":\"{state}\"" + extra;
+    }
+    let ok = ImpactOk(w) && state == "resolved";
+    var status = 1;
+    if (ok) { status = 0; }
+    if (!patch) {
+        let report = ImpactResponseFor(r,s,w,"impact",state,ok,"\"mode\":\"potential\"" + extra);
+        return ImpactOutput(r,report,status)?;
+    }
+    if (let batch = ImpactLoad(s,r.Patch,r.NoGc)?) {
+        return ImpactReview(r,s,w,batch,ok,state,extra,status)?;
+    }
+    return ImpactRequestError(r.Json,r.V2,"stale_reference","ChangeSet 版本不支持或基准快照已过期",0);
+}
+
+int ImpactReview(ImpactRequest r,workspace.Snapshot s,check.World w,ImpactBatch batch,
+                 bool ok,string state,string extra,int statusBefore) throws source.SourceError {
+    var status = statusBefore;
+    let t = workspace.WithImpactChanges(s,batch.Texts)?;
+    let v = check.Analyze(t.Project,r.NoGc,false);
+    if (!check.ViewValid(v)) { throw source.SourceError.Failure("invalid candidate analysis"); }
+    let delta = ImpactCompare(r,s,w,t,v,batch)?;
+    workspace.Recheck(s)?;
+    let before = inspect.Describe(s,w,r.NoGc,r.V2,r.Target == "");
+    let after = inspect.Describe(t,v,r.NoGc,r.V2,r.Target == "");
+    let errors = ImpactJoin(after.Errors);
+    var fields = $"\"mode\":\"patch\",\"before_ok\":{ImpactOk(w)},\"after_ok\":{ImpactOk(v)}," +
+        $"\"before_coverage\":{before.Coverage(0,before.Blocked)},\"after_coverage\":{after.Coverage(0,after.Blocked)}," +
+        $"\"before_diagnostics\":{ImpactJoin(before.Errors)},\"after_inputs\":{ImpactInputs(t,false)}," +
+        $"\"after_snapshot\":\"sha256:{t.Fingerprint}\",{delta}{extra}";
+    if (r.V2) { fields = fields + $",\"after_diagnostics\":{errors}"; }
+    let report = ImpactResponseFor(r,s,w,"impact",state,ok && ImpactOk(v),fields);
+    if (r.V2) {
+        if (!ImpactOk(v)) { status = 1; }
+        return ImpactOutput(r,report,status)?;
+    }
+    if (!ImpactOk(v)) {
+        let coverage = after.Coverage(0,after.Blocked);
+        return ImpactOutput(r,report with { Errors = errors, Coverage = coverage },1)?;
+    }
+    return ImpactOutput(r,report with { Errors = errors },status)?;
+}

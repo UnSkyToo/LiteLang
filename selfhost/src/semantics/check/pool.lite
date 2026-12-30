@@ -2,7 +2,7 @@ import std.identity;
 
 // The snapshot supplies declaration rows. A fresh token also protects against
 // accidentally using two independent pools built for the same snapshot.
-key type Ty { int Owner; int Row; }
+pub key type Ty { pub int Owner; pub int Row; }
 key type PoolArgsId { int Owner; int Row; }
 key type PoolPrefix { PoolArgsId Prefix; Ty Last; }
 key type PoolKey {
@@ -13,12 +13,12 @@ key type PoolKey {
     string Modes;
 }
 
-type TypeInfo {
-    string Name;
-    int Def;
-    List<Ty> Args;
-    string Mode;
-    List<string> Modes;
+pub type TypeInfo {
+    pub string Name;
+    pub int Def;
+    pub List<Ty> Args;
+    pub string Mode;
+    pub List<string> Modes;
 }
 
 type PoolSize { int Depth; int Nodes; }
@@ -39,8 +39,8 @@ type PoolMap {
     }
 }
 
-Ty Unknown() { return Ty(-1, -1); }
-bool Known(Ty t) { return t.Owner > 0 && t.Row >= 0; }
+pub Ty Unknown() { return Ty(-1, -1); }
+pub bool Known(Ty t) { return t.Owner > 0 && t.Row >= 0; }
 
 unique mutable type Pool {
     int Owner;

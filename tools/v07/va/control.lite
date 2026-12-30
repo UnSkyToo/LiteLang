@@ -1,0 +1,43 @@
+// Test-only program. Never stage this source or binary in a candidate.
+import std.fs;
+import std.io;
+import std.path;
+import std.process;
+
+enum Fault {
+    Input(io.InputError),
+    Path(path.PathError),
+    Read(fs.FsError),
+    Write(fs.WriteError),
+    Child(process.ProcessError)
+}
+
+int Control(List<string> args) throws Fault {
+    if (args[0] == "stdin") {
+        let text = io.ReadStdinUtf8()?(Fault.Input);
+        if (text == "输入🙂\r\n") { return 42; }
+        return 1;
+    }
+    let file = path.Parse(args[1])?(Fault.Path);
+    if (args[0] == "read") {
+        let text = fs.ReadUtf8(file, 4096)?(Fault.Read);
+        if (text == "original") { return 42; }
+        return 1;
+    }
+    if (args[0] == "write") {
+        fs.WriteUtf8(file, "original", fs.WriteMode.CreateNew)?(Fault.Write);
+        return 42;
+    }
+    let cwd = path.Parse(args[2])?(Fault.Path);
+    let spec = process.RunSpec(file, ["--version"], cwd, process.Environment.Inherit,
+        List<process.Variable>(), List<byte>(), 1024, 1024, 5000);
+    let result = process.Run(spec)?(Fault.Child);
+    return match (result.Termination) {
+        process.Termination.Exited(_) => 42,
+        process.Termination.TimedOut => 1
+    };
+}
+
+int Main(List<string> args) {
+    return match (Control(args)) { Ok(code) => code, Err(_) => 2 };
+}

@@ -30,7 +30,9 @@ ValueInfo BodyUnary(mut World w, int body, ast.Node expr) {
         }
     } else {
         Eval(mut w, body, operand, integer, "value");
-        if (!w.Probing) { BodyConstant(mut w, file, expr); }
+        if (!w.Probing && BodyConstant(w, file, operand) == Some(-2147483648)) {
+            w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
+        }
     }
     return BodyValue(integer);
 }
@@ -136,7 +138,7 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
             BodyPromote(mut w, file, rhs, right.Type, integer);
         }
         if (equality || order) { return BodyValue(boolean); }
-        if (!w.Probing) { BodyConstant(mut w, file, expr); }
+        if (!w.Probing) { BodyCheckArithmetic(mut w, at, op, lhs, rhs); }
         return BodyValue(integer);
     }
     if (a == "string" && b == "string" && op == "+") { return BodyValue(left.Type); }
@@ -150,7 +152,7 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
     return BodyValue(Unknown());
 }
 
-// Fold only arithmetic on literal values. Never execute a potentially
+// Fold only checked integer arithmetic. Never execute a potentially
 // trapping operation inside the checker, even on already broken input.
 int? BodyDigits(string text) {
     var result = 0;
@@ -197,29 +199,38 @@ int? BodyArithmetic(string op, int a, int b) {
     return None;
 }
 
-int? BodyConstant(mut World w, int file, ast.Node expr) {
+// Emit a failure once, at the operation being checked. Constant queries
+// from enclosing expressions, bounds checks and flow are read-only.
+void BodyCheckArithmetic(mut World w, Site at, string op, ast.Node lhs, ast.Node rhs) {
+    if (let b = BodyConstant(w, at.File, rhs)) {
+        if (b == 0 && (op == "/" || op == "%")) {
+            w.Error(at, "E0007", "division_by_zero", At(at.File, rhs));
+            return;
+        }
+        if (let a = BodyConstant(w, at.File, lhs)) {
+            if (BodyArithmetic(op, a, b) == Option<int>.None) {
+                w.Error(at, "E0007", "integer_overflow", Absent());
+            }
+        }
+    }
+}
+
+int? BodyConstant(World w, int file, ast.Node expr) {
     if (expr.Kind == "Integer" || expr.Kind == "Byte") { return BodyDigits(expr.Data); }
+    if (expr.Kind == "Name") { return ConstantLocal(w, file, expr, false); }
     let tree = w.Project.Files[file].Tree;
     let op = expr.Data;
     if (expr.Kind == "Unary" && op == "-") {
         let operand = Part(tree, expr, "operand");
         if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) { return Some(-2147483647 - 1); }
-        if (let number = BodyConstant(mut w, file, operand)) {
+        if (let number = BodyConstant(w, file, operand)) {
             if (number != -2147483647 - 1) { return Some(-number); }
-            w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
         }
     }
     if (expr.Kind == "Binary" && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%")) {
-        let left = BodyConstant(mut w, file, Part(tree, expr, "left"));
-        let right = BodyConstant(mut w, file, Part(tree, expr, "right"));
-        if (let b = right) {
-            if (b == 0 && (op == "/" || op == "%")) {
-                w.Error(At(file, expr), "E0007", "division_by_zero", Absent());
-                return None;
-            }
-            if (let a = left) {
-                if (let result = BodyArithmetic(op, a, b)) { return Some(result); }
-                w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
+        if (let a = BodyConstant(w, file, Part(tree, expr, "left"))) {
+            if (let b = BodyConstant(w, file, Part(tree, expr, "right"))) {
+                return BodyArithmetic(op, a, b);
             }
         }
     }

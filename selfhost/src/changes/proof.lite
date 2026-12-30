@@ -1,0 +1,227 @@
+import semantics.check;
+import semantics.source;
+import workspace;
+
+// Coordinates are mapped only between matching file paths. Table ordinals
+// are local to each World. Rebuild the correspondence from declaration sites.
+type RenameMap {
+    List<ImpactEdit> Edits;
+
+    int Position(int file, int offset) {
+        var mapped = offset;
+        foreach (let edit in this.Edits) {
+            if (edit.File == file && edit.End <= offset) {
+                mapped += edit.Text.ByteLength - (edit.End - edit.Start);
+            }
+        }
+        return mapped;
+    }
+
+    check.Site Site(check.Site at) {
+        return check.Site(at.File, this.Position(at.File, at.Start), this.Position(at.File, at.End));
+    }
+}
+
+bool RenameReady(check.World w) {
+    if (!check.ViewValid(w) || !ImpactOk(w) || check.ViewProblemCount(w) != 0) { return false; }
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (check.ViewUseStatus(w, i) != "known") { return false; }
+        let binding = check.ViewUseBinding(w, i);
+        if (binding.Def < 0 && binding.Builtin == "" && binding.Contracts.Count == 0) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool RenameDef(check.World a, check.World b, RenameMap map, int first, int second) {
+    if (first < 0 || second < 0) { return first < 0 && second < 0; }
+    return map.Site(check.ViewLocation(a, first)) == check.ViewLocation(b, second);
+}
+
+bool RenameDefs(check.World a, check.World b, RenameMap map, List<int> x, List<int> y) {
+    if (x.Count != y.Count) { return false; }
+    var i = 0;
+    while (i < x.Count) {
+        if (!RenameDef(a, b, map, x[i], y[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool RenameUses(check.World a, check.World b, RenameMap map, int selected, string to) {
+    if (check.ViewSymbolCount(a) != check.ViewSymbolCount(b) ||
+        check.ViewUseCount(a) != check.ViewUseCount(b)) { return false; }
+    var index = DictionaryBuilder<check.Site,int>();
+    var i = 0;
+    while (i < check.ViewSymbolCount(b)) {
+        if (!index.TryAdd(check.ViewLocation(b, i), i)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewSymbolCount(a)) {
+        let id = index.TryGet(map.Site(check.ViewLocation(a, i))) ?? -1;
+        if (id < 0) { return false; }
+        let x = check.ViewSymbolAt(a, i);
+        let y = check.ViewSymbolAt(b, id);
+        var name = x.Name;
+        if (i == selected) { name = to; }
+        if (name != y.Name || x.Kind != y.Kind || x.Public != y.Public) { return false; }
+        let old = check.ViewScopeAt(a, check.ViewSymbolScope(a, i));
+        let next = check.ViewScopeAt(b, check.ViewSymbolScope(b, id));
+        if (old.Kind != next.Kind || !RenameDef(a,b,map,old.Owner,next.Owner)) { return false; }
+        i += 1;
+    }
+    // Each side enumerates the deterministic source traversal. A change in
+    // order is rejected even if all spelling counts happen to agree.
+    i = 0;
+    while (i < check.ViewUseCount(a)) {
+        let x = check.ViewUseAt(a, i);
+        let y = check.ViewUseAt(b, i);
+        let left = check.ViewUseBinding(a, i);
+        let right = check.ViewUseBinding(b, i);
+        var name = check.ViewUseName(a,i);
+        if (left.Def == selected && selected >= 0) { name = to; }
+        if (map.Site(check.Site(x.File,x.Start,x.End)) != check.Site(y.File,y.Start,y.End) ||
+            x.Role != y.Role || name != check.ViewUseName(b,i) || left.Builtin != right.Builtin ||
+            !RenameDef(a,b,map,left.Def,right.Def) || !RenameDefs(a,b,map,left.Contracts,right.Contracts)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool RenameTypes(check.World a, check.World b, List<check.Ty> x, List<check.Ty> y) {
+    if (x.Count != y.Count) { return false; }
+    var i = 0;
+    while (i < x.Count) {
+        if (check.ViewDisplay(a,x[i]) != check.ViewDisplay(b,y[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Flow paths contain the root spelling. Its declaration was mapped above.
+// Preserve all field/index suffixes and reject a different root.
+bool RenamePath(check.World a, check.World b, check.Access x, check.Access y) {
+    if (x.Path == y.Path) { return true; }
+    if (x.Def < 0 || y.Def < 0) { return false; }
+    let old = check.ViewName(a,x.Def);
+    let next = check.ViewName(b,y.Def);
+    let n = old.ByteLength;
+    if (x.Path == old) { return y.Path == next; }
+    let path = x.Path;
+    if (n >= path.ByteLength || !path.IsBoundary(n) || !path.ViewBytes(0,n).Equals(old) ||
+        (x.Path.ByteAt(n) != b'.' && x.Path.ByteAt(n) != b'[')) { return false; }
+    return y.Path == next + x.Path.SliceBytes(n,x.Path.ByteLength);
+}
+
+bool RenameContracts(check.World a, check.World b, RenameMap map) {
+    let calls = check.ViewCallSites(a);
+    if (calls.Count != check.ViewCallSites(b).Count || check.ViewCaptureCount(a) != check.ViewCaptureCount(b) ||
+        check.ViewAccessCount(a) != check.ViewAccessCount(b) || check.ViewCleanupCount(a) != check.ViewCleanupCount(b) ||
+        check.ViewEdgeCount(a) != check.ViewEdgeCount(b) || check.ViewEffectCount(a) != check.ViewEffectCount(b) ||
+        check.ViewInstanceCount(a) != check.ViewInstanceCount(b)) { return false; }
+    foreach (let at in calls) {
+        if (let x = check.ViewCall(a, at)) {
+            if (let y = check.ViewCall(b, map.Site(at))) {
+                if (!x.Valid || !y.Valid || !RenameDef(a,b,map,x.Def,y.Def) || x.Builtin != y.Builtin ||
+                    !RenameDefs(a,b,map,x.Contracts,y.Contracts) || x.Mode != y.Mode ||
+                    !RenameTypes(a,b,x.Args,y.Args) || !RenameTypes(a,b,x.OwnerArgs,y.OwnerArgs) ||
+                    check.ViewDisplay(a,x.Throws) != check.ViewDisplay(b,y.Throws) ||
+                    check.ViewDisplay(a,x.Result) != check.ViewDisplay(b,y.Result) ||
+                    x.Modes.Count != y.Modes.Count) { return false; }
+                var j = 0;
+                while (j < x.Modes.Count) {
+                    if (x.Modes[j] != y.Modes[j]) { return false; }
+                    j += 1;
+                }
+            } else { return false; }
+        } else { return false; }
+    }
+    var i = 0;
+    while (i < check.ViewCaptureCount(a)) {
+        let x = check.ViewCaptureAt(a,i);
+        let y = check.ViewCaptureAt(b,i);
+        if (map.Site(x.At) != y.At || !RenameDef(a,b,map,x.Def,y.Def) || x.Mode != y.Mode) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewAccessCount(a)) {
+        let x = check.ViewAccessAt(a,i);
+        let y = check.ViewAccessAt(b,i);
+        if (map.Site(x.At) != y.At || !RenameDef(a,b,map,x.Def,y.Def) ||
+            x.Action != y.Action || !RenamePath(a,b,x,y) || map.Site(x.Related) != y.Related) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewCleanupCount(a)) {
+        let x = check.ViewCleanupAt(a,i);
+        let y = check.ViewCleanupAt(b,i);
+        if (map.Site(x.At) != y.At || map.Site(x.Origin) != y.Origin ||
+            x.Exit != y.Exit || x.Action != y.Action) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewInstanceCount(a)) {
+        if (!RenameInstance(a,b,map,i,i)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewEdgeCount(a)) {
+        let x = check.ViewEdgeAt(a,i);
+        let y = check.ViewEdgeAt(b,i);
+        if (map.Site(x.At) != y.At || x.Kind != y.Kind ||
+            !RenameInstance(a,b,map,x.Caller,y.Caller) || !RenameInstance(a,b,map,x.Callee,y.Callee)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewEffectCount(a)) {
+        let x = check.ViewEffectAt(a,i);
+        let y = check.ViewEffectAt(b,i);
+        if (x.Gc != y.Gc || x.Unknown != y.Unknown || x.Operations.Count != y.Operations.Count ||
+            !RenameInstance(a,b,map,x.Instance,y.Instance)) { return false; }
+        var j = 0;
+        while (j < x.Operations.Count) {
+            if (x.Operations[j] != y.Operations[j]) { return false; }
+            j += 1;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool RenameInstance(check.World a, check.World b, RenameMap map, int first, int second) {
+    if (first < 0 || second < 0) { return first < 0 && second < 0; }
+    let x = check.ViewInstanceAt(a,first);
+    let y = check.ViewInstanceAt(b,second);
+    return x.Target == y.Target && map.Site(check.ViewBodyAt(a,x.Body).At) == check.ViewBodyAt(b,y.Body).At &&
+           RenameTypes(a,b,x.Args,y.Args) && RenameTypes(a,b,x.OwnerArgs,y.OwnerArgs);
+}
+
+bool RenameTarget(workspace.Snapshot base, workspace.Snapshot candidate, ImpactBatch edits,
+                  check.Site decl, string target, RenameRequest r) throws source.SourceError {
+    let p = workspace.ForTarget(base,target)?;
+    let q = workspace.ForTarget(candidate,target)?;
+    if (p.Files.Count != q.Files.Count) { return false; }
+    var local = ListBuilder<ImpactEdit>();
+    var selected = -1;
+    let before = check.Analyze(p,r.NoGc,false);
+    let after = check.Analyze(q,r.NoGc,false);
+    if (!RenameReady(before) || !RenameReady(after)) { return false; }
+    var i = 0;
+    foreach (let file in p.Files) {
+        if (file.Path != q.Files[i].Path) { return false; }
+        if (file.Path == base.Project.Files[decl.File].Path) {
+            selected = check.ViewLookup(before,check.Site(i,decl.Start,decl.End));
+            if (selected < 0) { return false; }
+        }
+        foreach (let edit in edits.Edits) {
+            if (file.Path == base.Project.Files[edit.File].Path) { local.Add(edit with { File = i }); }
+        }
+        i += 1;
+    }
+    let map = RenameMap(List<ImpactEdit>.From(move local));
+    return RenameUses(before,after,map,selected,r.To) && RenameContracts(before,after,map);
+}

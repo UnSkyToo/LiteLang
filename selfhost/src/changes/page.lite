@@ -1,0 +1,126 @@
+import json;
+import workspace;
+import inspect;
+import semantics.source;
+
+type RenameEnvelope {
+    string Fields;
+    string Inputs;
+    string Selection;
+    string Resolution;
+    string Targets;
+    int Diagnostics;
+}
+
+RenameEnvelope RenameHeader(RenameRequest r, workspace.Snapshot base, inspect.Navigation nav, bool found, string snapshot) {
+    let coverage = nav.Coverage(0,nav.Blocked);
+    let diagnostics = ImpactJoin(nav.Errors);
+    let inputs = ImpactInputs(base,r.Version == 2);
+    let fields = $"\"snapshot\":{json.Quote(snapshot)}," +
+                 $"\"diagnostics\":{diagnostics},\"coverage\":{coverage}";
+    var resolution = "resolved";
+    if (!found) { resolution = "missing"; }
+    var selection = $"{{\"symbol\":{json.Quote(r.Symbol)}}}";
+    if (r.Offset >= 0) {
+        var file = r.File;
+        if (file == "") { file = base.Entry; }
+        selection = $"{{\"file\":{json.Quote(file)},\"offset\":{r.Offset}}}";
+    }
+    return RenameEnvelope(fields,inputs,selection,resolution,nav.Targets,nav.Errors.Count);
+}
+
+string RenameRender(RenameRequest r, RenameEnvelope h, string fields, string page, bool ok) {
+    let result = $"\"resolution\":\"{h.Resolution}\",{fields}";
+    let common = $"\"query\":\"rename\",{h.Fields},\"inputs\":{h.Inputs},\"page\":{page}";
+    if (r.Version == 1) { return $"{{\"version\":1,{common},{result}}}"; }
+    return $"{{\"version\":2,\"command\":\"rename\",\"ok\":{ok},{common},\"resolution\":\"{h.Resolution}\"," +
+           $"\"targets\":{h.Targets},\"selection\":{h.Selection},\"diagnostics_total\":{h.Diagnostics},\"result\":{{{result}}}}}";
+}
+
+string RenameWindow(int total, int start, int end, string cursor) {
+    var more = "";
+    if (cursor != "") { more = $",\"next_cursor\":{json.Quote(cursor)}"; }
+    return $"{{\"start\":{start},\"total\":{total},\"returned\":{end-start},\"truncated\":{end<total}," +
+           $"\"omitted\":{total-end}{more}}}";
+}
+
+int RenameRefuse(RenameRequest r, RenameEnvelope header, string fields, string reason) throws source.SourceError {
+    if (r.Apply) { throw source.SourceError.Failure(RenameStale()); }
+    if (r.Cursor != "") { throw source.SourceError.Failure(RenameBadCursor()); }
+    let detail = fields + $",\"applied\":false,\"apply_blocked\":[{{\"reason\":\"{reason}\"}}]";
+    let text = RenameRender(r,header,detail,RenameWindow(0,0,0,""),false);
+    if (r.Budget >= 0 && text.ByteLength + 1 > r.Budget) {
+        return RenameBudget(r,text.ByteLength+1);
+    }
+    return RenamePrint(text,1);
+}
+
+string RenameCursor(string key, int index) throws source.SourceError {
+    let hash = TxDigest($"rename-page-v1:{key}:{index}")?;
+    return $"{index}.{hash}";
+}
+
+// A partial response never includes a ChangeSet. The legacy v1 cursor
+// exposes the complete plan's ID. Applying always recomputes the full proof
+// and rejects paging options. v2 omits both fields on partial pages.
+type RenameOutput { string Text; int Required; }
+
+RenameOutput RenamePage(RenameRequest r, workspace.Snapshot base, RenameEnvelope h, string fields,
+                  ImpactBatch edits, string plan, bool ok, int declaration) throws source.SourceError {
+    let total = edits.Edits.Count;
+    let detail = fields + $",\"plan_id\":{json.Quote(plan)},\"changeset\":{edits.Changeset}";
+    let full = RenameRender(r,h,detail,RenameWindow(total,0,total,""),ok);
+    if (r.Budget < 0 || (r.Cursor == "" && full.ByteLength + 1 <= r.Budget)) { return RenameOutput(full,0); }
+    var partial = fields;
+    if (r.Version == 1) { partial = partial + $",\"plan_id\":{json.Quote(plan)}"; }
+    let key = $"{plan}:{r.AllowPublic}:{r.Budget}";
+    var start = 0;
+    if (r.Cursor != "") {
+        var i = 0;
+        while (i < r.Cursor.ByteLength && r.Cursor.ByteAt(i) != b'.') { i += 1; }
+        match (RenameNumber(r.Cursor.SliceBytes(0,i))) {
+            Ok(index) => { start = index; }
+            Err(_) => { throw source.SourceError.Failure(RenameBadCursor()); }
+        }
+        if (start == 0 || start >= total || r.Cursor != RenameCursor(key,start)?) {
+            throw source.SourceError.Failure(RenameBadCursor());
+        }
+    }
+    var answer = "";
+    // Keep the entire project in coverage, but emit inputs for the displayed
+    // declaration and edits only. ImpactInputs follows project file order.
+    let allInputs = ImpactJson(h.Inputs)?;
+    var inputList = allInputs.At(declaration).Raw();
+    var window = h with { Inputs = "[" + inputList + "]" };
+    var previous = -1;
+    var end = start;
+    var rows = ListBuilder<string>();
+    var required = full.ByteLength + 1;
+    var length = 0;
+    while (end < total) {
+        let edit = edits.Edits[end];
+        let path = json.Quote(base.Project.Files[edit.File].Path);
+        let row = $"{{\"file\":{path},{ImpactEditFields(edit)},\"group\":\"rename\"}}";
+        end += 1;
+        var cursor = "";
+        if (end < total) { cursor = RenameCursor(key,end)?; }
+        let page = RenameWindow(total,start,end,cursor);
+        var proposed = window;
+        if (previous != edit.File && edit.File != declaration) {
+            inputList = inputList + "," + allInputs.At(edit.File).Raw();
+            proposed = h with { Inputs = "[" + inputList + "]" };
+        }
+        let empty = RenameRender(r,proposed,partial + ",\"edits\":[]",page,true);
+        let bytes = empty.ByteLength + 1 + length + row.ByteLength;
+        if (bytes < required) { required = bytes; }
+        if (bytes > r.Budget) { break; }
+        answer = page;
+        window = proposed;
+        previous = edit.File;
+        rows.Add(row);
+        length += row.ByteLength + 1;
+    }
+    if (answer == "") { return RenameOutput("",required); }
+    let accepted = ImpactJoin(List<string>.From(move rows));
+    return RenameOutput(RenameRender(r,window,partial + ",\"edits\":" + accepted,answer,true),0);
+}

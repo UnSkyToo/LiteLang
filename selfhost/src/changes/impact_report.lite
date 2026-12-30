@@ -1,0 +1,182 @@
+import json;
+import inspect;
+import workspace;
+import semantics.source;
+import semantics.check;
+import std.fs;
+import std.io;
+
+List<string> ImpactTargets(workspace.Snapshot snap, int file) {
+    if (!snap.Project.Manifest) { return [snap.Entry]; }
+    if (file < 0) { return snap.Project.Targets; }
+    return snap.Project.Files[file].Targets;
+}
+
+string ImpactInputs(workspace.Snapshot snap, bool full) {
+    var items = ListBuilder<string>();
+    var i = 0;
+    foreach (let file in snap.Project.Files) {
+        var extra = "";
+        if (full) {
+            var count = file.Text.ByteLength;
+            if (let bad = file.Invalid) { count = bad.InputLength; }
+            let owners = json.Strings(ImpactTargets(snap, i));
+            extra = $",\"bytes\":{count},\"embedded\":{file.Module == file.Path},\"targets\":{owners}";
+        }
+        items.Add($"{{\"file\":{ImpactQ(file.Path)},\"fingerprint\":{ImpactQ(ImpactFingerprint(snap,i))}{extra}}}");
+        i += 1;
+    }
+    return ImpactJoin(List<string>.From(move items));
+}
+
+bool ImpactOk(check.World w) {
+    return check.ViewIssueCount(w) == 0 && !check.ViewTruncated(w) && !check.ViewCoverageOf(w).Failed;
+}
+
+type ImpactResponse {
+    string Kind;
+    string State;
+    bool Ok;
+    string Fields;
+    string Errors;
+    string Coverage;
+    string Snapshot;
+    string Inputs;
+    string Targets;
+    string Selection;
+    int Blocked;
+}
+
+ImpactResponse ImpactResponseFor(ImpactRequest r, workspace.Snapshot snap, check.World w,
+                                 string kind, string state, bool ok, string fields) {
+    let nav = inspect.Describe(snap,w,r.NoGc,r.V2,r.Target == "");
+    var selection = "null";
+    if (r.Symbol != "") { selection = $"{{\"symbol\":{ImpactQ(r.Symbol)}}}"; }
+    if (r.Offset >= 0) {
+        var path = r.File;
+        if (path == "") { path = snap.Entry; }
+        selection = $"{{\"file\":{ImpactQ(path)},\"offset\":{r.Offset}}}";
+    }
+    var fingerprint = $"sha256:{snap.Fingerprint}";
+    if (kind == "impact" && !r.V2) { fingerprint = workspace.LegacyFingerprint(snap,r.NoGc); }
+    return ImpactResponse(kind,state,ok,fields,ImpactJoin(nav.Errors),nav.Coverage(0,nav.Blocked),
+                          fingerprint,ImpactInputs(snap,r.V2 || kind == "fix"),nav.Targets,selection,nav.Blocked);
+}
+
+string ImpactRender(ImpactResponse report, bool v2, string page, int count) {
+    let r = report;
+    let head = $"\"snapshot\":{ImpactQ(r.Snapshot)},\"inputs\":{r.Inputs},\"diagnostics\":{r.Errors}";
+    if (!v2) {
+        if (r.Kind == "fix") { return $"{{\"version\":1,{head},{r.Fields}}}"; }
+        return $"{{\"version\":1,\"query\":\"impact\",{head},\"coverage\":{r.Coverage},\"page\":{page},{r.Fields}}}";
+    }
+    return $"{{\"version\":2,\"command\":\"{r.Kind}\",\"query\":\"{r.Kind}\",\"ok\":{r.Ok}," +
+           $"\"resolution\":{ImpactQ(r.State)},\"selection\":{r.Selection},\"targets\":{r.Targets},{head}," +
+           $"\"diagnostics_total\":{count},\"coverage\":{r.Coverage},\"page\":{page},\"result\":{{{r.Fields}}}}}";
+}
+
+// Page only complete rows, retaining scalar conclusions and the coverage
+// boundary. A cursor is a read continuation, never accepted by --apply.
+type ImpactPage { json.Value Detail; json.Value Errors; json.Value Inputs; int Total; }
+
+string ImpactSlice(json.Value list, int first, int end) {
+    var i = first;
+    if (i < 0) { i = 0; }
+    var rows = ListBuilder<string>();
+    while (i < end && i < list.Count()) {
+        rows.Add(list.At(i).Raw());
+        i += 1;
+    }
+    return ImpactJoin(List<string>.From(move rows));
+}
+
+string ImpactWindow(ImpactResponse report, ImpactPage data, int start, int end, string key) {
+    var pos = data.Errors.Count();
+    let errors = ImpactSlice(data.Errors, start, end);
+    var fields = StringBuilder();
+    var first = true;
+    foreach (let name in data.Detail.Keys()) {
+        let part = data.Detail.Get(name);
+        if (!first) { fields.Append(","); }
+        first = false;
+        fields.Append(ImpactQ(name) + ":");
+        if (name == "changeset") { fields.Append("null"); }
+        else if (part.Kind == "array") {
+            fields.Append(ImpactSlice(part,start-pos,end-pos));
+            pos += part.Count();
+        } else { fields.Append(part.Raw()); }
+    }
+    let inputs = ImpactSlice(data.Inputs,start-pos,end-pos);
+    var cursor = "";
+    if (end < data.Total) { cursor = $",\"next_cursor\":\"{key}.{end}\""; }
+    let page = $"{{\"start\":{start},\"total\":{data.Total},\"returned\":{end-start}," +
+               $"\"omitted\":{data.Total-end},\"truncated\":{end < data.Total}{cursor}}}";
+    let current = report with { Fields = string.From(move fields), Errors = errors, Inputs = inputs };
+    return ImpactRender(current,true,page,data.Errors.Count());
+}
+
+int ImpactOutput(ImpactRequest r, ImpactResponse report, int status) throws source.SourceError {
+    if (report.Snapshot == "") { throw source.SourceError.Failure("missing snapshot fingerprint"); }
+    let detail = ImpactJson("{" + report.Fields + "}")?;
+    let errors = ImpactJson(report.Errors)?;
+    let inputs = ImpactJson(report.Inputs)?;
+    var total = 0;
+    foreach (let name in detail.Keys()) {
+        let part = detail.Get(name);
+        if (part.Kind == "array" && (r.V2 || name != "affected_targets")) { total += part.Count(); }
+    }
+    if (r.V2) {
+        total += errors.Count() + inputs.Count() + report.Blocked;
+        if (report.Kind == "fix") { total += detail.Get("changeset").Get("files").Count(); }
+    }
+    let page = $"{{\"start\":0,\"total\":{total},\"returned\":{total},\"omitted\":0,\"truncated\":false}}";
+    let full = ImpactRender(report,r.V2,page,errors.Count());
+    if (r.Cursor == "" && (r.Budget < 0 || full.ByteLength < r.Budget)) {
+        if (!r.Json && report.Kind == "fix") {
+            let groups = detail.Get("groups").Raw();
+            let mode = detail.Get("mode").Text;
+            let applied = detail.Get("applied").Raw();
+            let text = $"fix {mode}, applied {applied}\n{groups}\n{report.Errors}";
+            return match (io.WriteErrorLine(text)) { Ok => status, Err(_) => 2 };
+        }
+        return ImpactPrint(full,status);
+    }
+    if (!r.V2 || r.Budget < 0) { throw source.SourceError.Failure($"report requires {full.ByteLength + 1} bytes"); }
+    let identity = json.Strings([full,r.Symbol,r.File,$"{r.Offset}",r.Patch,$"{r.Budget}"]);
+    var key = "";
+    match (fs.TextDigest(identity)) {
+        Ok(hash) => { key = $"ef2.{hash}"; }
+        Err(error) => { throw source.SourceError.Failure("cannot compute cursor"); }
+    }
+    var start = 0;
+    if (r.Cursor != "") {
+        let length = key.ByteLength + 1;
+        if (r.Cursor.ByteLength <= length || !r.Cursor.IsBoundary(length) ||
+            r.Cursor.SliceBytes(0,length) != key + ".") {
+            if (report.Kind == "impact") { return ImpactRequestError(r.Json,true,"invalid_cursor","游标已失效",0); }
+            throw source.SourceError.Failure("stale cursor");
+        }
+        start = ImpactInt(r.Cursor.SliceBytes(length,r.Cursor.ByteLength))?;
+        if (start < 1 || start >= total) { throw source.SourceError.Failure("invalid page"); }
+    }
+    let data = ImpactPage(detail,errors,inputs,total);
+    var low = start + 1;
+    var high = total;
+    var result = "";
+    while (low <= high) {
+        let end = low + (high-low) / 2;
+        let attempt = ImpactWindow(report,data,start,end,key);
+        if (attempt.ByteLength < r.Budget) {
+            result = attempt;
+            low = end + 1;
+        } else { high = end - 1; }
+    }
+    if (result == "") {
+        let minimum = ImpactWindow(report,data,start,start+1,key);
+        if (report.Kind == "impact") {
+            return ImpactRequestError(r.Json,true,"budget_too_small","--max-bytes 太小",minimum.ByteLength+1);
+        }
+        throw source.SourceError.Failure($"page requires {minimum.ByteLength + 1} bytes");
+    }
+    return ImpactPrint(result,status);
+}

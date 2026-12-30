@@ -1,0 +1,209 @@
+import semantics.check;
+import syntax.ast;
+
+// Two-phase borrowing applies only to an implicit writable receiver
+// rooted in stable storage. Explicit mut arguments are exclusive at once.
+bool MExprStable(MPlace p) {
+    foreach (let step in p.Path) {
+        if (step.Kind == MProjection.Deref) { return false; }
+    }
+    return MPresent(p);
+}
+
+void MFinish(mut MBuilder b, int loanMark, check.Site at) {
+    while (b.Loans.Count > loanMark) {
+        let id = b.Loans.RemoveLast();
+        if (b.Current >= 0) { b.Emit(MOp.EndLoan(id), MNone(), [], at, "end_loan"); }
+    }
+}
+
+MArg MExprArgument(mut check.CoreInput w, mut MBuilder b, ast.Node arg, string mode, bool store) {
+    let expr = check.Part(b.Tree, arg, "value");
+    if (mode == "mut") { return MMut(MLeft(mut w, mut b, expr)); }
+    let p = MExprInput(mut w, mut b, expr);
+    if (mode == "move") {
+        if (arg.Data == "move") {
+            // The caller owns this value until *entry*, even if computing
+            // a later argument takes an error or early return edge.
+            let at = check.At(b.File, arg);
+            let pending = MExprResult(mut b, p.Type, MOp.Assign, [MMove(p)], at, "pending_move");
+            return MMove(pending);
+        }
+        if (!MExprTemporary(b, p)) { b.Fail(check.At(b.File, arg), "move requires fresh value"); }
+        return MMove(p);
+    }
+    if (store) { return MTake(b, p); }
+    return MRead(p);
+}
+
+List<MArg> MExprArgs(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Invocation call,
+                     List<MArg> prefix, bool construct, bool listWrite) {
+    let tree = b.Tree;
+    var items = ListBuilder<MArg>();
+    foreach (let item in prefix) { items.Add(item); }
+    var i = 0;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arg") { continue; }
+        if (i >= call.Modes.Count) { b.Fail(call.At, "missing argument mode"); break; }
+        let arg = check.Child(tree, edge.Child);
+        let store = construct || (listWrite && i == call.Modes.Count - 1);
+        let item = MExprArgument(mut w, mut b, arg, call.Modes[i], store);
+        if (b.Current < 0 || b.Failure != "") { break; }
+        items.Add(item);
+        i += 1;
+    }
+    if (b.Current >= 0 && i != call.Modes.Count) { b.Fail(call.At, "argument count mismatch"); }
+    return List<MArg>.From(move items);
+}
+
+MCall MExprMissing(mut MBuilder b, check.Site at, string why) {
+    b.Fail(at, why);
+    return MCall(MCallee.Direct(-1), [], MNone());
+}
+
+MCall MExprPrepare(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Invocation call,
+                   MPlace supplied, check.Ty t) {
+    let at = call.At;
+    let tree = b.Tree;
+    let target = check.Part(tree, node, "target");
+    let name = check.CoreCallLeaf(tree, target).Data;
+    let kind = w.Kind(call.Def);
+    var callee = MCallee.Builtin(name);
+    var prefix = List<MArg>();
+    var listWrite = false;
+    let mark = b.Loans.Count;
+    if (check.Known(call.Receiver)) {
+        var base = supplied;
+        let expr = check.Part(tree, target, "target");
+        if (!MPresent(base)) {
+            if (call.Mode == "mut") { base = MLeft(mut w, mut b, expr); }
+            else { base = MExpr(mut w, mut b, expr); }
+        }
+        if (call.Mode == "mut") {
+            prefix = [MMut(base)];
+            if (MExprStable(base)) {
+                let id = MLoanId(b.Owner, b.NextLoan);
+                b.NextLoan += 1;
+                b.Loans.Add(id);
+                let site = check.At(b.File, expr);
+                b.Emit(MOp.Reserve(id), MNone(), prefix, site, "reserve");
+            }
+            listWrite = call.Builtin != "" && w.Info(base.Type).Name == "ListBuilder" &&
+                        (name == "Add" || name == "Set");
+        } else { prefix = [MRead(base)]; }
+    }
+    if (call.Builtin == "") {
+        if (kind == "function" || kind == "method" || call.Contracts.Count > 0) {
+            let index = MTarget(w, b, at, false);
+            if (index < 0) { return MExprMissing(mut b, at, "missing concrete call target"); }
+            callee = MCallee.Direct(index);
+        } else {
+            let fnValue = MExpr(mut w, mut b, target);
+            if (w.Info(fnValue.Type).Name != "fn") {
+                return MExprMissing(mut b, at, "missing indirect signature");
+            }
+            callee = MCallee.Indirect(fnValue.Type);
+            prefix = [MRead(fnValue)];
+        }
+    }
+    let args = MExprArgs(mut w, mut b, node, call, prefix, false, listWrite);
+    if (b.Current >= 0 && b.Failure == "" && b.Loans.Count > mark) {
+        let id = b.Loans[mark];
+        b.Emit(MOp.Activate(id), MNone(), [], at, "activate");
+    }
+    var result = MNone();
+    if (w.Info(t).Name != "void") { result = b.Temp(t, at); }
+    return MCall(callee, args, result);
+}
+
+// The control lowerer supplies the error slot and both continuations.
+MCall MPrepare(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
+    let at = check.At(b.File, node);
+    if (let call = w.Call(at)) {
+        if (call.Body == b.Body && call.Valid && check.Known(call.Throws)) {
+            let t = MSpecial(mut w, b, call.Result);
+            return MExprPrepare(mut w, mut b, node, call, MNone(), t);
+        }
+    }
+    return MExprMissing(mut b, at, "missing checked throwing call");
+}
+
+MPlace MExprConstruct(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Invocation call, check.Ty t, bool variant) {
+    let args = MExprArgs(mut w, mut b, node, call, [], true, false);
+    let at = call.At;
+    if (variant) {
+        let target = check.Part(b.Tree, node, "target");
+        let name = check.CoreCallLeaf(b.Tree, target).Data;
+        return MExprVariant(w, mut b, at, t, name, args);
+    }
+    if (node.Kind == "Shared") {
+        let payload = w.Info(t).Args[0];
+        let value = MExprResult(mut b, payload, MOp.Record, args, at, "heap_payload");
+        return MExprResult(mut b, t, MOp.Allocate, [MMove(value)], at, "allocate");
+    }
+    return MExprResult(mut b, t, MOp.Record, args, at, "record");
+}
+
+MPlace MExprCall(mut check.CoreInput w, mut MBuilder b, ast.Node node, MPlace supplied, check.Ty t) {
+    let at = check.At(b.File, node);
+    if (!w.HasCall(at)) { b.Fail(at, "missing call facts"); return MNone(); }
+    let call = w.CallAt(at);
+    if (call.Body != b.Body || !call.Valid || check.Known(call.Throws)) {
+        b.Fail(at, "invalid ordinary invocation");
+        return MNone();
+    }
+    let kind = w.Kind(call.Def);
+    let result = w.Info(t);
+    if (kind == "variant" || kind == "type") {
+        return MExprConstruct(mut w, mut b, node, call, t, kind == "variant");
+    }
+    if (call.Builtin != "" && !check.Known(call.Receiver)) {
+        if (result.Name == "Option" || result.Name == "InsertResult") {
+            return MExprConstruct(mut w, mut b, node, call, t, true);
+        }
+        if (result.Name == "ByteError" || result.Name == "ScalarError" || result.Name == "KeyValuePair") {
+            return MExprConstruct(mut w, mut b, node, call, t, false);
+        }
+    }
+    let loans = b.Loans.Count;
+    let depth = b.Live.Count;
+    let ready = MExprPrepare(mut w, mut b, node, call, supplied, t);
+    if (b.Current >= 0 && b.Failure == "") {
+        b.Emit(MOp.Invoke(ready.Target), ready.Out, ready.Args, at, "call");
+    }
+    MFinish(mut b, loans, at);
+    // The result is the last slot allocated by MExprPrepare. End the
+    // borrowed arguments here, before evaluating another sibling call.
+    if (b.Current >= 0 && b.Failure == "") {
+        if (MPresent(ready.Out)) { b.Live.RemoveLast(); }
+        b.EndTo(depth, at);
+        b.Forget(depth);
+        if (MPresent(ready.Out)) { b.Live.Add(ready.Out); }
+    }
+    return ready.Out;
+}
+
+// Optional access flattens exactly the outer lift. In particular, a
+// method that already returns Option<T> must not be called as returning T.
+MPlace MOptionalAccess(mut check.CoreInput w, mut MBuilder b, ast.Node node, MPlace receiver) {
+    let at = check.At(b.File, node);
+    if (node.Kind == "OptionalMember") {
+        let leaf = check.Part(b.Tree, node, "name");
+        return MExprField(mut w, mut b, receiver, leaf, at);
+    }
+    if (!w.HasCall(at)) { b.Fail(at, "missing optional invocation"); return MNone(); }
+    let call = w.CallAt(at);
+    var t = check.Unknown();
+    if (call.Builtin != "") {
+        let target = check.Part(b.Tree, node, "target");
+        let name = check.CoreCallLeaf(b.Tree, target).Data;
+        t = w.BuiltinResult(receiver.Type, name, call.Builtin);
+    } else {
+        let index = MTarget(w, b, at, false);
+        if (index >= 0) {
+            t = w.Specialize(index).Result;
+        }
+    }
+    if (!check.Known(t)) { b.Fail(at, "missing optional result type"); return MNone(); }
+    return MExprCall(mut w, mut b, node, receiver, t);
+}

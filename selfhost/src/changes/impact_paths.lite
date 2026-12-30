@@ -1,0 +1,246 @@
+import workspace;
+import json;
+import inspect;
+import semantics.check;
+import semantics.source;
+
+string ImpactQualified(check.World w,int def) {
+    if (def < 0) { return ""; }
+    let at = check.ViewLocation(w,def);
+    var name = check.ViewName(w,def);
+    var p = def;
+    while (p >= 0) {
+        p = check.ViewScopeAt(w,check.ViewSymbolScope(w,p)).Owner;
+        if (p >= 0) { name = check.ViewName(w,p) + "." + name; }
+    }
+    return check.ViewProject(w).Files[at.File].Module + "." + name;
+}
+
+string ImpactSymbol(workspace.Snapshot s,check.World w,int def) {
+    if (def < 0) { return "null"; }
+    let at = check.ViewLocation(w,def);
+    let symbol = check.ViewSymbolAt(w,def);
+    let targets = json.Strings(ImpactTargets(s,at.File));
+    return $"{{\"module\":{ImpactQ(s.Project.Files[at.File].Module)},\"kind\":\"{symbol.Kind}\"," +
+           $"\"name\":{ImpactQ(symbol.Name)},\"public\":{symbol.Public},\"qualified\":{ImpactQ(ImpactQualified(w,def))}," +
+           $"\"definition\":{inspect.Location(s,at)},\"targets\":{targets}}}";
+}
+
+List<int> ImpactSelect(ImpactRequest r, workspace.Snapshot s,check.World w) throws source.SourceError {
+    var matches = ListBuilder<int>();
+    if (r.Offset >= 0) {
+        var file = r.File;
+        if (file == "") { file = s.Entry; }
+        let i = ImpactFile(s,file);
+        if (i < 0 || r.Offset > s.Project.Files[i].Text.ByteLength || !s.Project.Files[i].Text.IsBoundary(r.Offset)) {
+            throw source.SourceError.Failure("invalid query location");
+        }
+        if (let site = check.ViewLocate(w,i,r.Offset)) {
+            let id = check.ViewLookup(w,site);
+            if (id >= 0) { matches.Add(id); }
+        }
+    } else {
+        var i = 0;
+        while (i < check.ViewSymbolCount(w)) {
+            let item = check.ViewSymbolAt(w,i);
+            if (item.Name == r.Symbol || ImpactQualified(w,i) == r.Symbol) { matches.Add(i); }
+            i += 1;
+        }
+    }
+    return List<int>.From(move matches);
+}
+
+string ImpactTypes(check.World w,List<check.Ty> types) {
+    var args = ListBuilder<string>();
+    foreach (let t in types) { args.Add(check.ViewDisplay(w,t)); }
+    return json.Strings(List<string>.From(move args));
+}
+
+string ImpactInstanceTarget(workspace.Snapshot s,check.Instance instance) {
+    if (s.Project.Manifest) { return instance.Target; }
+    return s.Entry;
+}
+
+string ImpactSuffix(check.World w,List<check.Ty> args) {
+    if (args.Count == 0) { return ""; }
+    var out = StringBuilder();
+    var first = true;
+    out.Append("<");
+    foreach (let t in args) {
+        if (!first) { out.Append(", "); }
+        first = false;
+        out.Append(check.ViewDisplay(w,t));
+    }
+    out.Append(">");
+    return string.From(move out);
+}
+
+string ImpactInstanceName(check.World w,check.Instance instance) {
+    let id = check.ViewBodyAt(w,instance.Body).Def;
+    if (id < 0) { return "lambda"; }
+    var name = check.ViewName(w,id) + ImpactSuffix(w,instance.Args);
+    if (check.ViewKind(w,id) == "method") {
+        let owner = check.ViewDeclAt(w,id).Owner;
+        name = check.ViewName(w,owner) + ImpactSuffix(w,instance.OwnerArgs) + "." + name;
+    }
+    return name;
+}
+
+string ImpactCall(workspace.Snapshot s,check.World w,check.CallEdge edge) {
+    let from = check.ViewInstanceAt(w,edge.Caller);
+    let to = check.ViewInstanceAt(w,edge.Callee);
+    let caller = check.ViewBodyAt(w,from.Body);
+    let target = check.ViewBodyAt(w,to.Body);
+    let def = target.Def;
+    let unit = s.Project.Files[target.At.File].Module;
+    let targetName = ImpactInstanceTarget(s,to);
+    var contracts = ListBuilder<string>();
+    if (let call = check.ViewCall(w,edge.At)) {
+        foreach (let contract in call.Contracts) { contracts.Add(ImpactQualified(w,contract)); }
+    }
+    let witness = json.Strings(List<string>.From(move contracts));
+    return $"{{\"target\":{ImpactQ(targetName)},\"instance\":{ImpactQ(ImpactInstanceName(w,from))}," +
+           $"\"module\":{ImpactQ(unit)},\"site\":{inspect.Location(s,edge.At)},\"callee\":{ImpactQ(ImpactInstanceName(w,to))}," +
+           $"\"definition\":{inspect.Location(s,check.ViewLocation(w,def))},\"contracts\":{witness},\"indirect\":{edge.Kind == "indirect"}," +
+           $"\"owner_type_arguments\":{ImpactTypes(w,to.OwnerArgs)},\"function_type_arguments\":{ImpactTypes(w,to.Args)}}}";
+}
+
+type ImpactPath { int Def; List<string> Steps; }
+
+int ImpactCaller(check.World w,int row) {
+    var scope = check.ViewUseScope(w,row);
+    while (scope >= 0) {
+        let item = check.ViewScopeAt(w,scope);
+        let kind = check.ViewKind(w,item.Owner);
+        if (kind == "function" || kind == "method") { return item.Owner; }
+        scope = item.Parent;
+    }
+    return -1;
+}
+
+string ImpactModules(workspace.Snapshot s,check.World w,string root) {
+    var queue = ListBuilder<string>();
+    var seen = SetBuilder<string>();
+    var rows = ListBuilder<string>();
+    queue.Add(root);
+    seen.Add(root);
+    var i = 0;
+    while (i < queue.Count) {
+        let module = queue[i];
+        i += 1;
+        var j = 0;
+        while (j < check.ViewImportCount(w)) {
+            let item = check.ViewImportAt(w,j);
+            j += 1;
+            if (item.Path != module) { continue; }
+            let owner = s.Project.Files[item.File].Module;
+            if (seen.Add(owner)) { queue.Add(owner); }
+            let at = inspect.Location(s,check.Site(item.File,item.Start,item.End));
+            rows.Add($"{{\"module\":{ImpactQ(owner)},\"dependency\":{ImpactQ(module)},\"site\":{at},\"direct\":{module == root}}}");
+        }
+    }
+    return ImpactJoin(List<string>.From(move rows));
+}
+
+// Follow resolved declaration identities, including explicit interface
+// implementations. Never treat matching spellings alone as dispatch.
+string ImpactPaths(workspace.Snapshot s,check.World w,int def,bool patch) {
+    var queue = ListBuilder<ImpactPath>();
+    var seen = SetBuilder<int>();
+    var relations = ListBuilder<string>();
+    queue.Add(ImpactPath(def,List<string>()));
+    seen.Add(def);
+    let selected = check.ViewDeclAt(w,def);
+    var root = def;
+    if (check.ViewKind(w,def) == "method") { root = selected.Owner; }
+    var i = 0;
+    while (i < check.ViewDeclCount(w)) {
+        let owner = check.ViewDeclAt(w,i);
+        foreach (let bound in owner.Implements) {
+            if (let ty = check.ViewType(w,bound)) {
+                if (ty.Def != root && i != root) { continue; }
+                var other = i;
+                if (i == root) { other = ty.Def; }
+                if (root != def) { other = check.ViewMember(w,other,check.ViewName(w,def)); }
+                if (other < 0 || !seen.Add(other)) { continue; }
+                let link = $"{{\"relation\":\"implements\",\"definition\":{inspect.Location(s,check.ViewLocation(w,other))}}}";
+                queue.Add(ImpactPath(other,[link]));
+                relations.Add($"{{\"contract\":{ImpactSymbol(s,w,ty.Def)},\"implementation\":{ImpactSymbol(s,w,i)}}}");
+            }
+        }
+        i += 1;
+    }
+    let roots = queue.Count;
+    var actual = ListBuilder<string>();
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w,i);
+        i += 1;
+        let target = check.ViewInstanceAt(w,edge.Callee);
+        let concrete = check.ViewBodyAt(w,target.Body).Def;
+        var hit = seen.Contains(concrete);
+        if (check.ViewKind(w,root) == "interface") {
+            hit = false;
+            if (let call = check.ViewCall(w,edge.At)) {
+                foreach (let contract in [..call.Contracts,call.Def]) {
+                    if (contract >= 0 && (contract == def || (root == def && check.ViewDeclAt(w,contract).Owner == root))) {
+                        hit = true;
+                    }
+                }
+            }
+        }
+        if (hit) { actual.Add(ImpactCall(s,w,edge)); }
+    }
+    var references = ListBuilder<string>();
+    var callers = ListBuilder<string>();
+    // Reverse linked lists allow a single scan of all uses even when
+    // a scanner function is reachable from thousands of call sites.
+    var heads = DictionaryBuilder<int,int>();
+    var next = ListBuilder<int>();
+    i = check.ViewUseCount(w);
+    while (i > 0) {
+        i -= 1;
+        let binding = check.ViewUseBinding(w,i);
+        var dest = binding.Def;
+        foreach (let contract in binding.Contracts) { if (contract == def) { dest = def; } }
+        next.Add(heads.TryGet(dest) ?? -1);
+        heads.Upsert(dest,i);
+    }
+    while (i < queue.Count) {
+        let path = queue[i];
+        i += 1;
+        var j = heads.TryGet(path.Def) ?? -1;
+        while (j >= 0) {
+            let index = j;
+            let item = check.ViewUseAt(w,index);
+            j = next[next.Count-1-index];
+            let site = inspect.Location(s,check.Site(item.File,item.Start,item.End));
+            if (path.Def == def) {
+                var stage = "names";
+                if (item.State == "deferred") { stage = "types"; }
+                let targets = json.Strings(ImpactTargets(s,item.File));
+                references.Add(site.SliceBytes(0,site.ByteLength-1) +
+                    $",\"role\":\"{item.Role}\",\"source\":\"{stage}\",\"targets\":{targets}}}");
+            }
+            let from = ImpactCaller(w,index);
+            if (from < 0 || (i > roots && item.Role != "call")) { continue; }
+            let at = inspect.Location(s,check.ViewLocation(w,path.Def));
+            let step = $"{{\"relation\":\"{item.Role}\",\"definition\":{at},\"site\":{site}}}";
+            let steps = [..path.Steps,step];
+            var review = "indirect";
+            if (i <= roots) { review = "direct"; }
+            if (seen.Add(from)) { queue.Add(ImpactPath(from,steps)); }
+            else if (i > roots) { continue; }
+            callers.Add($"{{\"caller\":{ImpactSymbol(s,w,from)},\"review\":\"{review}\",\"site\":{site},\"path\":{ImpactJoin(steps)}}}");
+        }
+    }
+    let file = check.ViewLocation(w,def).File;
+    let modules = ImpactModules(s,w,s.Project.Files[file].Module);
+    var key = "actual_calls";
+    var targets = $",\"affected_targets\":{json.Strings(ImpactTargets(s,file))}";
+    if (patch) { key = "potential_calls"; targets = ""; }
+    return $"\"symbol\":{ImpactSymbol(s,w,def)},\"references\":{ImpactJoin(List<string>.From(move references))}," +
+           $"\"callers\":{ImpactJoin(List<string>.From(move callers))},\"reverse_dependencies\":{modules}," +
+           $"\"implementations\":{ImpactJoin(List<string>.From(move relations))}," +
+           $"\"{key}\":{ImpactJoin(List<string>.From(move actual))}{targets}";
+}

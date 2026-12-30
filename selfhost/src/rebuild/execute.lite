@@ -1,0 +1,219 @@
+import std.path;
+import std.env;
+import std.fs;
+import std.process;
+import json;
+
+type Builder {
+    path.Path Exe;
+    string Hash;
+    path.Path Native;
+    string NativeHash;
+    string Lock;
+
+    void CheckPair() throws Failure {
+        Check(this.Exe, this.Hash)?;
+        Check(this.Native, this.NativeHash)?;
+        Require(this.Hash != this.NativeHash, "identical lite and native")?;
+    }
+}
+
+bool Prefix(string s, string prefix) {
+    return s.ByteLength >= prefix.ByteLength && s.IsBoundary(prefix.ByteLength) &&
+           s.ViewBytes(0, prefix.ByteLength).Equals(prefix);
+}
+
+// Preserve all other lock bytes. Only these two keys may change after a
+// verified build. D checks the complete schema and external dependencies.
+string Derive(string lock, string lite, string native) throws Failure {
+    var text = StringBuilder();
+    var start = 0;
+    var i = 0;
+    var n = 0;
+    var m = 0;
+    while (i < lock.ByteLength) {
+        if (lock.ByteAt(i) == b'\n') {
+            let line = lock.SliceBytes(start, i + 1);
+            if (Prefix(line, "lite=")) { text.Append($"lite={lite}\n"); n += 1; }
+            else if (Prefix(line, "native=")) { text.Append($"native={native}\n"); m += 1; }
+            else { text.Append(line); }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    Require(start == i && n == 1 && m == 1, "expected format 2 lite/native lock, review toolchain show before lock --upgrade")?;
+    return string.From(move text);
+}
+
+Builder Current(string lock) throws Failure {
+    let exe = env.ExecutablePath()?(Failure.Env);
+    let native = Join(Parent(exe)?, "native.exe")?;
+    let hash = Digest(exe)?;
+    let other = Digest(native)?;
+    Require(Derive(lock, hash, other)? == lock, "locked lite/native pair does not match running kit")?;
+    return Builder(exe, hash, native, other, lock);
+}
+
+List<process.Variable> Environment(path.Path dir, bool compiler) throws Failure {
+    var vars = ListBuilder<process.Variable>();
+    let windows = env.Get("SystemRoot")?(Failure.Env) ?? "";
+    Require(windows != "", "missing SystemRoot")?;
+    vars.Add(process.Variable("SystemRoot", windows));
+    vars.Add(process.Variable("PATH", $"{windows}\\System32"));
+    vars.Add(process.Variable("TEMP", path.ToString(dir)));
+    vars.Add(process.Variable("TMP", path.ToString(dir)));
+    if (compiler) {
+        let base = Parent(env.ExecutablePath()?(Failure.Env))?;
+        let tools = env.Get("LITE_TOOLCHAIN")?(Failure.Env) ?? path.ToString(Join(base, "toolchain")?);
+        vars.Add(process.Variable("LITE_TOOLCHAIN", tools));
+        let keys = ["LIB", "LITE_OPT", "LITE_LLC", "LITE_LLD"];
+        foreach (let key in keys) {
+            if (let value = env.Get(key)?(Failure.Env)) { vars.Add(process.Variable(key, value)); }
+        }
+    }
+    return List<process.Variable>.From(move vars);
+}
+
+void Bytes(path.Path file, List<byte> data) throws Failure {
+    fs.WriteBytes(file, data[0..data.Count], fs.WriteMode.CreateNew)?(Failure.Write);
+}
+
+string Launch(path.Path dir, string label, path.Path exe, string hash, List<string> args,
+              List<byte> input, int expected, bool compiler) throws Failure {
+    let logs = Fresh(dir, label)?;
+    let temp = Fresh(logs, "tmp")?;
+    let request = $"{{\"file\":{json.Quote(path.ToString(exe))},\"sha256\":\"{hash}\",\"args\":{json.Strings(args)},\"expect\":{expected}}}";
+    Write(Join(logs, "request.json")?, request)?;
+    Bytes(Join(logs, "stdin")?, input)?;
+    var timeout = 30000;
+    if (compiler) { timeout = 3600000; }
+    let spec = process.RunSpec(exe, args, dir, process.Environment.Explicit, Environment(temp, compiler)?,
+                               input, 67108864, 262144, timeout);
+    Check(exe, hash)?;
+    let result = process.Run(spec)?(Failure.Child);
+    let out = Join(logs, "stdout")?;
+    Bytes(out, result.Stdout.Bytes)?;
+    Bytes(Join(logs, "stderr")?, result.Stderr.Bytes)?;
+    var code = 0;
+    match (result.Termination) {
+        process.Termination.Exited(exit) => { code = exit; }
+        process.Termination.TimedOut => { throw Failure.Invalid($"timeout {label}"); }
+    }
+    Write(Join(logs, "exit")?, $"{code}\n")?;
+    Check(exe, hash)?;
+    Require(!result.Stdout.Truncated && result.Stderr.Total == 0, $"truncated output or unexpected stderr at {label}")?;
+    let text = Read(out)?;
+    if (code != expected) {
+        if (!compiler) { throw Failure.Diverged($"{label} exit {code}, expected {expected}"); }
+        let row = json.Parse(text)?(Failure.Json);
+        let detail = $"build exit {code} {row.Get("stage").Text} {row.Get("message").Text} {row.Get("diagnostics").Raw()}";
+        if (code == 1 && row.Get("status").Text == "source_error") { throw Failure.Rejected(detail); }
+        throw Failure.Invalid(detail);
+    }
+    return text;
+}
+
+type Job {
+    path.Path Root;
+    Builder Tool;
+    List<string> Names;
+    string Manifest;
+    bool Single;
+    bool NoGc;
+    int Jobs;
+
+    List<string> Args() {
+        var args = ListBuilder<string>();
+        args.Add("build");
+        if (this.Manifest == "") { args.Add("main.lite"); }
+        else {
+            args.Add("--project");
+            args.Add(this.Manifest);
+            if (this.Single) { args.Add("--target"); args.Add(this.Names[0]); }
+            else { args.Add("--all-targets"); }
+        }
+        if (this.NoGc) { args.Add("--no-gc"); }
+        let flags = ["--jobs", $"{this.Jobs}", "--profile", "release", "--optimize", "speed",
+                     "--linker", "lld", "--debug", "none", "--locked", "--reproducible",
+                     "--no-cache", "--json", "--json-version", "2"];
+        foreach (let flag in flags) { args.Add(flag); }
+        return List<string>.From(move args);
+    }
+}
+
+type Build {
+    Job Job;
+    json.Value Result;
+
+    json.Value Target(string name) throws Failure {
+        var i = 0;
+        foreach (let target in this.Job.Names) {
+            if (name == target) { return this.Result.Get("outputs").At(i); }
+            i += 1;
+        }
+        throw Failure.Invalid($"missing {name}");
+    }
+}
+
+Build Compile(Job job) throws Failure {
+    let tool = job.Tool;
+    tool.CheckPair()?;
+    Require(fs.Generation(Join(job.Root, ".lite")?)?(Failure.Read) == "", "pre-existing build or cache")?;
+    let text = Launch(job.Root, "build-log", tool.Exe, tool.Hash, job.Args(), List<byte>(), 0, true)?;
+    let build = Build(job, json.Parse(text)?(Failure.Json));
+    Validate(build)?;
+    return build;
+}
+
+void Generate(Project p, path.Path stage, path.Path project, Builder tool, bool reverse) throws Failure {
+    let dir = Fresh(stage, "prepare")?;
+    Write(Join(dir, "main.lite")?, p.Embed)?;
+    Write(Join(dir, "lite.toolchain.lock")?, tool.Lock)?;
+    CopyFiles(dir, p.Standard, reverse, "")?;
+    let build = Compile(Job(dir, tool, ["main"], "", false, true, 1))?;
+    let row = build.Target("main")?;
+    let exe = path.Parse(row.Get("output").Text)?(Failure.Path);
+    let table = Resolve(project, p.Generated)?;
+    fs.EnsureDirectory(Parent(table)?)?(Failure.Write);
+    Launch(dir, "embed-log", exe, row.Get("sha256").Get("exe").Text,
+           ["std", path.ToString(table)], List<byte>(), 0, false)?;
+    Check(table, "34d30b63fc72262b4a4a70107e267590be0149c3e58aa4a7ac63f2f11655835b")?;
+    Recheck(dir, "std", p.Standard, "")?;
+    Validate(build)?;
+}
+
+Build Round(Project p, path.Path stage, Builder tool, string mode, bool reverse) throws Failure {
+    let dir = Fresh(stage, "project")?;
+    Write(Join(dir, p.Name)?, p.Manifest)?;
+    Write(Join(dir, "lite.toolchain.lock")?, tool.Lock)?;
+    CopyFiles(dir, p.Files, reverse, p.Generated)?;
+    if (mode == "full") { Generate(p, stage, dir, tool, reverse)?; }
+    Unchanged(p, dir, tool.Lock, p.Generated)?;
+    var jobs = 1;
+    if (reverse && p.Targets.Count > 1 && mode == "repro") { jobs = 2; }
+    let build = Compile(Job(dir, tool, p.Targets, p.Name, mode == "lexer" || mode == "single", p.NoGc, jobs))?;
+    Unchanged(p, dir, tool.Lock, p.Generated)?;
+    return build;
+}
+
+string Transfer(Build previous, string target, path.Path destination) throws Failure {
+    let row = previous.Target(target)?;
+    let exe = path.Parse(row.Get("output").Text)?(Failure.Path);
+    let hash = row.Get("sha256").Get("exe").Text;
+    Check(exe, hash)?;
+    Bytes(destination, fs.ReadBytes(exe, 134217728)?(Failure.Read))?;
+    Check(destination, hash)?;
+    return hash;
+}
+
+Builder Handoff(Build previous, path.Path root) throws Failure {
+    Validate(previous)?;
+    let dir = Fresh(root, "handoff")?;
+    let lite = Join(dir, "lite.exe")?;
+    let native = Join(dir, "native.exe")?;
+    let a = Transfer(previous, "lite", lite)?;
+    let b = Transfer(previous, "native", native)?;
+    let tool = Builder(lite, a, native, b, Derive(previous.Job.Tool.Lock, a, b)?);
+    tool.CheckPair()?;
+    return tool;
+}

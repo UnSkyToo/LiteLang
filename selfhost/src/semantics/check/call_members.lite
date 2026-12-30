@@ -221,7 +221,8 @@ ValueInfo CallProperty(mut World w, int body, ast.Node expr) {
         }
         return CallValue(Unknown());
     }
-    let value = Eval(mut w, body, base, Unknown(), "receiver");
+    let value = BodyEval(mut w, body, base, Unknown(), "receiver", optional);
+    if (optional && CallLegacyAccess(mut w, At(file,expr), base)) { return CallValue(Unknown()); }
     let t = CallUnderlying(mut w, at, value.Type, optional);
     let result = CallField(mut w, at, value with { Type = t }, name.Data);
     if (!optional) { return result; }

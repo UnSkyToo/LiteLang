@@ -1,0 +1,300 @@
+import workspace;
+import semantics.source;
+import semantics.check;
+import inspect;
+import json;
+
+bool FixSafe(check.World w) {
+    if (!check.ViewValid(w) || inspect.Truncated(w)) { return false; }
+    if (check.ViewIssueCount(w) == 0 && !ImpactOk(w)) { return false; }
+    foreach (let file in check.ViewProject(w).Files) {
+        if (let bad = file.Invalid) { return false; }
+        foreach (let d in file.Tree.Diagnostics) { if (d.Recovery == "stop") { return false; } }
+    }
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let code = check.ViewIssueAt(w,i).Code;
+        if (code == "E0601" || code == "E0603" || code == "E0000") { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool FixSameGraph(check.World a, check.World b) {
+    let old = check.ViewProject(a);
+    let now = check.ViewProject(b);
+    if (old.Files.Count != now.Files.Count || json.Strings(old.Targets) != json.Strings(now.Targets) ||
+        json.Strings(old.Entries) != json.Strings(now.Entries) || check.ViewImportCount(a) != check.ViewImportCount(b)) { return false; }
+    var i = 0;
+    foreach (let file in old.Files) {
+        let other = now.Files[i];
+        if (file.Path != other.Path || file.Module != other.Module || json.Strings(file.Targets) != json.Strings(other.Targets)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewImportCount(a)) {
+        let x = check.ViewImportAt(a,i);
+        let y = check.ViewImportAt(b,i);
+        if (x.File != y.File || x.Path != y.Path || x.Alias != y.Alias || x.State != y.State) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Restrict the plan to the files in one target, mapping by path, never by
+// a declaration id from another analysis.
+List<ImpactEdit> FixLocal(workspace.Snapshot snap, source.Project project, List<ImpactEdit> edits) {
+    var result = ListBuilder<ImpactEdit>();
+    var i = 0;
+    foreach (let file in project.Files) {
+        foreach (let edit in edits) {
+            if (file.Path == snap.Project.Files[edit.File].Path) { result.Add(edit with { File = i }); }
+        }
+        i += 1;
+    }
+    return List<ImpactEdit>.From(move result);
+}
+
+bool FixSelected(check.World w, check.Issue issue, List<ImpactEdit> edits) {
+    let file = check.ViewProject(w).Files[issue.At.File];
+    foreach (let edit in edits) {
+        if (edit.File != issue.At.File) { continue; }
+        if (edit.Text == "(" && issue.Code == "E1102" && issue.At.Start == edit.Start) { return true; }
+        if (issue.Code == "E0005") {
+            foreach (let d in file.Tree.Diagnostics) {
+                if (d.Location.Start == issue.At.Start && d.Detail.Start == edit.Start &&
+                    d.Expected == edit.Text && d.Recovery == "insert_missing_token") { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+void FixValidate(check.World before, check.World after, List<ImpactEdit> edits) throws source.SourceError {
+    if (!FixSafe(before) || !FixSafe(after) || !FixSameGraph(before,after)) {
+        throw source.SourceError.Failure("incomplete checks or changed dependency graph");
+    }
+    // A legacy migration also needs the projected member operation to
+    // typecheck. Never wrap a second throwing operation or an invalid member.
+    foreach (let edit in edits) {
+        if (edit.Text == "(" && !ImpactOk(after)) { throw source.SourceError.Failure("unproven propagation"); }
+    }
+    var matched = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewIssueCount(after)) {
+        let issue = check.ViewIssueAt(after,i);
+        i += 1;
+        var j = 0;
+        var found = false;
+        while (j < check.ViewIssueCount(before)) {
+            let old = check.ViewIssueAt(before,j);
+            j += 1;
+            // A direct GC dependency links to the enclosing entry body.
+            // Delimiter insertion shifts its end, not the allocation site.
+            let enclosing = old.Code == "E0501" && old.Reason == "gc_dependency" &&
+                old.At.File == old.Related.File && old.Related.Start <= old.At.Start && old.At.End <= old.Related.End;
+            if (old.Code == issue.Code && old.Reason == issue.Reason &&
+                ImpactMap(edits,old.At,true) == issue.At && ImpactMap(edits,old.Related,!enclosing) == issue.Related &&
+                !FixSelected(before,old,edits) && matched.Add(j)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) { throw source.SourceError.Failure($"candidate introduces or retains {issue.Code} at {issue.At.Start}"); }
+    }
+}
+
+void FixCheckAll(workspace.Snapshot base, workspace.Snapshot candidate, List<ImpactEdit> edits, bool noGc)
+    throws source.SourceError
+{
+    if (!base.Complete || !candidate.Complete) { throw source.SourceError.Failure("incomplete project"); }
+    foreach (let target in base.Project.Targets) {
+        let old = workspace.ForTarget(base,target)?;
+        let fresh = workspace.ForTarget(candidate,target)?;
+        let before = check.Analyze(old,noGc,false);
+        let after = check.Analyze(fresh,noGc,false);
+        FixValidate(before,after,FixLocal(base,old,edits))?;
+    }
+}
+
+string FixCommit(ImpactRequest r, workspace.Snapshot selected, ImpactBatch batch) throws source.SourceError {
+    var base = selected;
+    if (!selected.Complete) {
+        base = workspace.Open(["--project",r.Project,"--all-targets"],selected.Options)?;
+        if (selected.ManifestText != base.ManifestText || selected.Tool != base.Tool ||
+            selected.Root != base.Root) { throw source.SourceError.Failure("project changed during validation"); }
+        foreach (let file in selected.Project.Files) {
+            let row = ImpactFile(base,file.Path);
+            if (row < 0 || base.Project.Files[row].Text != file.Text) {
+                throw source.SourceError.Failure("selected input changed");
+            }
+        }
+    }
+    let candidate = workspace.WithChanges(base,batch.Texts)?;
+    let edits = FixLocal(selected,base.Project,batch.Edits);
+    if (base.Project.Manifest) {
+        FixCheckAll(base,candidate,edits,r.NoGc)?;
+        let before = check.Analyze(base.Project,r.NoGc,false);
+        let after = check.Analyze(candidate.Project,r.NoGc,false);
+        FixValidate(before,after,edits)?;
+    }
+    workspace.Recheck(selected)?;
+    workspace.CheckWrite(base)?;
+    return Publish(base,candidate,batch.Texts);
+}
+
+// TxExecute attests successful recovery per numbered backup. A missing
+// acknowledgement must not be reported as a verified rollback.
+bool FixAcknowledged(string message,string token) {
+    var i = 0;
+    while (i <= message.ByteLength-token.ByteLength) {
+        let end = i + token.ByteLength;
+        if (message.ByteAt(i) == b'[' && message.IsBoundary(end) &&
+            message.ViewBytes(i,end).Equals(token)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+// A failed publication with verified restoration cannot be an application.
+// Never infer success from a prefix in a filesystem error. For a cleanup
+// failure, compare a fresh disk read against the reviewed candidate.
+bool FixOnDisk(ImpactRequest r,workspace.Snapshot candidate) {
+    match (workspace.Open(r.Inputs,candidate.Options)) {
+        Err(_) => { return false; }
+        Ok(disk) => { return disk.Content == candidate.Content; }
+    }
+}
+
+int FixFailure(ImpactRequest r,workspace.Snapshot snap,workspace.Snapshot candidate,
+               ImpactBatch plan,string message) {
+    var rows = ListBuilder<string>();
+    var i = 0;
+    var restored = false;
+    foreach (let file in snap.Project.Files) {
+        if (!plan.Texts.ContainsKey(file.Path)) { continue; }
+        var status = "unknown";
+        if (FixAcknowledged(message,$"[{i}.bak {file.Path}: restored]")) {
+            status = "rolled_back";
+            restored = true;
+        }
+        if (FixAcknowledged(message,$"[{i}.bak {file.Path}: not written]")) { status = "unchanged"; }
+        rows.Add($"{{\"file\":{ImpactQ(file.Path)},\"status\":\"{status}\"}}");
+        i += 1;
+    }
+    var args = ["fix"];
+    if (r.Json) { args = ["fix","--json"]; }
+    if (r.V2) { args = ["fix","--json-version","2"]; }
+    let files = ImpactJoin(List<string>.From(move rows));
+    // This is the only publication state in which E can return an error
+    // despite having verified the candidate. A generic mismatch or path
+    // starting with "published" is never that acknowledgement.
+    let cleanup = "published cleanup failed ";
+    let unlock = "published, unlock failed ";
+    let postCommit = (message.ByteLength >= cleanup.ByteLength && message.IsBoundary(cleanup.ByteLength) &&
+          message.ViewBytes(0,cleanup.ByteLength).Equals(cleanup)) ||
+         (message.ByteLength >= unlock.ByteLength && message.IsBoundary(unlock.ByteLength) &&
+          message.ViewBytes(0,unlock.ByteLength).Equals(unlock));
+    let applied = postCommit && !restored && FixOnDisk(r,candidate);
+    return ImpactFailDetails(args,message,$",\"files\":{files}",applied);
+}
+
+string FixEffects(workspace.Snapshot s,check.World w) {
+    if (s.Project.Targets.Count > 1) { return ""; }
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let instance = check.ViewInstanceAt(w,i);
+        let fx = check.ViewEffectAt(w,i);
+        i += 1;
+        if (check.ViewName(w,check.ViewBodyAt(w,instance.Body).Def) != "Main") { continue; }
+        var streams = ListBuilder<string>();
+        var effects = ListBuilder<string>();
+        foreach (let name in fx.Operations) {
+            if (name == "stdout" || name == "stdin" || name == "stderr") { streams.Add(name); }
+            else { effects.Add(name); }
+        }
+        var steps = ListBuilder<string>();
+        foreach (let at in fx.Path) { steps.Add(inspect.Location(s,at)); }
+        let path = ImpactJoin(List<string>.From(move steps));
+        return $",\"io\":{json.Strings(List<string>.From(move streams))},\"effects\":{json.Strings(List<string>.From(move effects))}," +
+               $"\"conditional_effects\":[],\"gc_path\":{path},\"requires_gc\":{fx.Gc}";
+    }
+    return "";
+}
+
+int FixResult(ImpactRequest r, workspace.Snapshot base, check.World w, ImpactBatch batch,
+              string groups, string skipped, bool applied, string extra,
+              workspace.Snapshot original) throws source.SourceError {
+    let ok = ImpactOk(w);
+    var mode = "preview";
+    if (r.Apply) { mode = "apply"; }
+    var rows = ListBuilder<string>();
+    foreach (let file in base.Project.Files) {
+        if (file.Module == file.Path) { continue; }
+        var state = "unchanged";
+        if (applied && batch.Texts.ContainsKey(file.Path)) { state = "applied"; }
+        rows.Add($"{{\"file\":{ImpactQ(file.Path)},\"status\":\"{state}\",\"error\":null,\"backup\":null}}");
+    }
+    let files = ImpactJoin(List<string>.From(move rows));
+    var facts = "";
+    if (ok) { facts = FixEffects(base,w); }
+    let fields = $"\"mode\":\"{mode}\",\"ok\":{ok},\"truncated\":{inspect.Truncated(w)},\"applied\":{applied}," +
+                 $"\"groups\":{groups},\"skipped\":{skipped},\"conflicts\":[],\"changeset\":{batch.Changeset}," +
+                 $"\"files\":{files},\"targets\":{json.Strings(ImpactTargets(base,-1))}{extra}{facts}";
+    var report = ImpactResponseFor(r,base,w,"fix","resolved",ok,fields);
+    if (!applied) { report = report with { Errors = FixAdvice(report.Errors,groups)? }; }
+    else if (!r.V2) {
+        // v1 fingerprints identify the input of the edits. v2 describes
+        // the verified disk state and nests the original snapshot below.
+        report = report with {
+            Inputs = ImpactInputs(original,true), Snapshot = $"sha256:{original.Fingerprint}"
+        };
+    }
+    var status = 1;
+    if (ok) { status = 0; }
+    return ImpactOutput(r,report,status)?;
+}
+
+int FixPlan(ImpactRequest r, workspace.Snapshot snap, check.World w) throws source.SourceError {
+    var edits = ListBuilder<ImpactEdit>();
+    var groups = ListBuilder<string>();
+    var skipped = ListBuilder<string>();
+    var i = 0;
+    foreach (let row in FixOrder(snap,w)) {
+        let issue = row.Issue;
+        i += 1;
+        if (let group = FixSelect(snap,w,issue,i)) {
+            groups.Add(FixGroupJson(snap,group,i));
+            foreach (let edit in group.Edits) { edits.Add(edit); }
+        } else {
+            var reason = "no_reliable_fix";
+            if (issue.Code == "E0201" || issue.Code == "E0202" || issue.Code == "E0203") { reason = "suggested"; }
+            if (issue.Code == "E0801" || issue.Code == "E0802" || issue.Code == "E1102") { reason = "requires_context"; }
+            skipped.Add($"{{\"diagnostic\":{i},\"code\":\"{inspect.Code(issue)}\",\"reason\":\"{reason}\"}}");
+        }
+    }
+    let plan = ImpactPrepare(snap,move edits)?;
+    let selected = ImpactJoin(List<string>.From(move groups));
+    let ignored = ImpactJoin(List<string>.From(move skipped));
+    if (plan.Edits.Count == 0) { return FixResult(r,snap,w,plan,selected,ignored,false,"",snap)?; }
+    let candidate = workspace.WithChanges(snap,plan.Texts)?;
+    let next = check.Analyze(candidate.Project,r.NoGc,false);
+    FixValidate(w,next,plan.Edits)?;
+    let extra = $",\"candidate_ok\":{ImpactOk(next)},\"candidate_snapshot\":\"sha256:{candidate.Fingerprint}\"";
+    if (!r.Apply) { return FixResult(r,snap,w,plan,selected,ignored,false,extra,snap)?; }
+    let initial = inspect.Describe(snap,w,r.NoGc,r.V2,r.Target == "");
+    let errors = FixAdvice(ImpactJoin(initial.Errors),selected)?;
+    var sourceInfo = "";
+    if (r.V2) { sourceInfo = $",\"snapshot\":\"sha256:{snap.Fingerprint}\",\"inputs\":{ImpactInputs(snap,true)}"; }
+    let original = $"{{\"version\":1,\"ok\":false,\"truncated\":false,\"diagnostics\":{errors}{sourceInfo}}}";
+    let failure = FixCommit(r,snap,plan)?;
+    if (failure != "") { return FixFailure(r,snap,candidate,plan,failure); }
+    let disk = workspace.Open(r.Inputs,snap.Options)?;
+    if (disk.Content != candidate.Content) { throw source.SourceError.Failure("published content changed"); }
+    let verified = check.Analyze(disk.Project,r.NoGc,false);
+    FixValidate(w,verified,plan.Edits)?;
+    var validated = ImpactTargets(snap,-1);
+    if (snap.Project.Manifest) { validated = snap.Available; }
+    let metadata = extra + $",\"original\":{original},\"validated_targets\":{json.Strings(validated)}";
+    return FixResult(r,disk,verified,plan,selected,ignored,true,metadata,snap)?;
+}

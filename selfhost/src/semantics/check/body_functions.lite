@@ -223,6 +223,9 @@ ValueInfo BodyLambda(mut World w, int parent, ast.Node expr, Ty expected, string
     }
     if (valid && pos != count) { w.Error(at, "E1701", "lambda_parameter_count", Absent()); }
     let code = Part(tree, expr, "body");
+    // Probes returned before binding captures and parameters. Both block
+    // and expression lambdas enter the real body check here.
+    w.BodyChecks += 1;
     BodyCaptureUses(mut w, body, code);
     if (code.Kind == "Block") { BodyStatements(mut w, body, code); }
     else { Eval(mut w, body, code, result, "return"); }

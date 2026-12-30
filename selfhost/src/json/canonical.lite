@@ -1,0 +1,64 @@
+// Legacy clients measure the compact wire format after decoding. Object
+// keys are bytewise UTF-8 sorted. Array order is always semantic.
+bool Before(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        let x = a.ByteAt(i);
+        let y = b.ByteAt(i);
+        if (x != y) { return x < y; }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+void WriteValue(mut StringBuilder sink, Value v) {
+    if (v.Kind == "object") {
+        let names = v.Keys();
+        var order = ListBuilder<int>();
+        var i = 0;
+        while (i < names.Count) {
+            var j = i;
+            order.Add(i);
+            while (j > 0 && Before(names[i], names[order[j - 1]])) {
+                let prior = order[j - 1];
+                order[j] = prior;
+                j -= 1;
+            }
+            order[j] = i;
+            i += 1;
+        }
+        sink.Append("{");
+        var first = true;
+        foreach (let index in order) {
+            if (!first) { sink.Append(","); }
+            first = false;
+            sink.Append(Quote(names[index]));
+            sink.Append(":");
+            let child = v.Rows[v.Id].Items[index];
+            WriteValue(mut sink, Select(v.Source, v.Rows, child));
+        }
+        sink.Append("}");
+    } else if (v.Kind == "array") {
+        sink.Append("[");
+        var i = 0;
+        while (i < v.Count()) {
+            if (i != 0) { sink.Append(","); }
+            WriteValue(mut sink, v.At(i));
+            i += 1;
+        }
+        sink.Append("]");
+    } else if (v.Kind == "string") {
+        sink.Append(Quote(v.Text));
+    } else { sink.Append(v.Text); }
+}
+
+pub string Canonical(string text) {
+    match (Parse(text)) {
+        Err(_) => { return ""; }
+        Ok(v) => {
+            var sink = StringBuilder();
+            WriteValue(mut sink, v);
+            return string.From(move sink);
+        }
+    }
+}

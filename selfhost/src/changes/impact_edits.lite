@@ -1,0 +1,184 @@
+import json;
+import workspace;
+import semantics.source;
+import semantics.check;
+import semantics.merge;
+import std.fs;
+import std.path;
+
+type ImpactEdit { int File; int Start; int End; string Text; string Group; }
+type ImpactBatch {
+    List<ImpactEdit> Edits;
+    Dictionary<string, string> Texts;
+    string Changeset;
+}
+
+bool ImpactLess(ImpactEdit a, ImpactEdit b) {
+    if (a.File != b.File) { return a.File < b.File; }
+    if (a.Start != b.Start) { return a.Start < b.Start; }
+    return a.End < b.End;
+}
+
+int ImpactFile(workspace.Snapshot snap, string name) {
+    var i = 0;
+    foreach (let file in snap.Project.Files) {
+        if (file.Path == name) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+string ImpactEditFields(ImpactEdit edit) {
+    return $"\"start\":{edit.Start},\"end\":{edit.End},\"replacement\":{ImpactQ(edit.Text)}";
+}
+
+string ImpactFingerprint(workspace.Snapshot snap, int file) {
+    return $"sha256:{workspace.InputDigest(snap, file)}";
+}
+
+bool ImpactGroup(string text) {
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.CharAtByte(i);
+        i += c.Utf8Length;
+        let n = c.ToInt();
+        if (n > 32 && n != 133 && n != 160 && n != 5760 && (n < 8192 || n > 8202) &&
+            n != 8232 && n != 8233 && n != 8239 && n != 8287 && n != 12288) { return true; }
+    }
+    return false;
+}
+
+// Validation is global, including edits split across repeated file entries.
+// Construct each replacement once in ascending original-byte order.
+ImpactBatch ImpactPrepare(workspace.Snapshot base, move ListBuilder<ImpactEdit> edits) throws source.SourceError {
+    var sorted = move edits;
+    var left = ListBuilder<ImpactEdit>();
+    let count = sorted.Count;
+    merge.Sort(mut sorted, mut left, 0, count, ImpactLess);
+    var replacements = DictionaryBuilder<string, string>();
+    var accepted = ListBuilder<ImpactEdit>();
+    var files = ListBuilder<string>();
+    var i = 0;
+    while (i < sorted.Count) {
+        let id = sorted[i].File;
+        if (!base.Project.Files.IsValidIndex(id)) { throw source.SourceError.Failure("invalid file"); }
+        let file = base.Project.Files[id];
+        if (file.Module == file.Path) { throw source.SourceError.Failure("embedded input is read-only"); }
+        if (let bad = file.Invalid) { throw source.SourceError.InvalidUtf8(bad); }
+        let raw = file.Text;
+        var pos = 0;
+        var last = -1;
+        var out = StringBuilder();
+        var records = ListBuilder<string>();
+        while (i < sorted.Count && sorted[i].File == id) {
+            let edit = sorted[i];
+            i += 1;
+            if (!ImpactGroup(edit.Group) || edit.Start < 0 || edit.End < edit.Start ||
+                edit.End > raw.ByteLength || !raw.IsBoundary(edit.Start) || !raw.IsBoundary(edit.End)) {
+                throw source.SourceError.Failure($"invalid edit group or UTF-8 span in {file.Path}");
+            }
+            if (last == edit.Start && pos == edit.End && edit.Text == accepted[accepted.Count - 1].Text) { continue; }
+            if (last == edit.Start || edit.Start < pos) {
+                throw source.SourceError.Failure($"conflicting edits at {file.Path} {edit.Start}");
+            }
+            out.Append(raw.SliceBytes(pos, edit.Start));
+            out.Append(edit.Text);
+            accepted.Add(edit);
+            records.Add($"{{{ImpactEditFields(edit)},\"group\":{ImpactQ(edit.Group)}}}");
+            last = edit.Start;
+            pos = edit.End;
+        }
+        out.Append(raw.SliceBytes(pos, raw.ByteLength));
+        replacements.Add(file.Path, string.From(move out));
+        let rows = ImpactJoin(List<string>.From(move records));
+        files.Add($"{{\"file\":{ImpactQ(file.Path)},\"original_fingerprint\":{ImpactQ(ImpactFingerprint(base, id))},\"edits\":{rows}}}");
+    }
+    let members = ImpactJoin(List<string>.From(move files));
+    let change = $"{{\"version\":1,\"base_snapshot\":\"sha256:{base.Fingerprint}\",\"files\":{members}}}";
+    return ImpactBatch(List<ImpactEdit>.From(move accepted), Dictionary<string,string>.From(move replacements), change);
+}
+
+string ImpactText(json.Value record, string name) throws source.SourceError {
+    let value = record.Get(name);
+    if (value.Kind != "string") { throw source.SourceError.Failure($"ChangeSet requires string {name}"); }
+    return value.Text;
+}
+
+json.Value ImpactJson(string raw) throws source.SourceError {
+    match (json.Parse(raw)) {
+        Ok(value) => { return value; }
+        Err(error) => { throw source.SourceError.Failure("invalid JSON"); }
+    }
+}
+
+string ImpactRead(string name) throws source.SourceError {
+    match (path.Parse(name)) {
+        Ok(value) => {
+            match (fs.ReadUtf8(value,67108864)) {
+                Ok(text) => { return text; }
+                Err(error) => { throw source.Failure(name,error); }
+            }
+        }
+        Err(error) => { throw source.SourceError.Failure("invalid patch path"); }
+    }
+}
+
+// None is a stale reference. Malformed edits and inaccessible files take
+// the ordinary request-error path instead, independent of message wording.
+ImpactBatch? ImpactLoad(workspace.Snapshot base, string name, bool noGc) throws source.SourceError {
+    var raw = ImpactRead(name)?;
+    if (raw.ByteLength > 0 && raw.CharAtByte(0) == '\uFEFF') { raw = raw.SliceBytes(3, raw.ByteLength); }
+    let patch = ImpactJson(raw)?;
+    let files = patch.Get("files");
+    if (patch.Get("version").Integer() != Some(1)) { return None; }
+    if (files.Kind != "array") { throw source.SourceError.Failure("ChangeSet requires files"); }
+    let identity = ImpactText(patch, "base_snapshot")?;
+    if (identity != $"sha256:{base.Fingerprint}") {
+        // Only review accepts the portable navigation id. Recompute it
+        // from this baseline; it can never reach FixCommit or Publish.
+        let legacy = workspace.LegacyFingerprint(base,noGc);
+        if (legacy == "" || identity != legacy) { return None; }
+    }
+    var items = ListBuilder<ImpactEdit>();
+    var i = 0;
+    while (i < files.Count()) {
+        let file = files.At(i);
+        i += 1;
+        let id = ImpactFile(base, ImpactText(file, "file")?);
+        if (id < 0) { throw source.SourceError.Failure("foreign file"); }
+        if (ImpactText(file, "original_fingerprint")? != ImpactFingerprint(base, id)) { return None; }
+        let edits = file.Get("edits");
+        if (edits.Kind != "array" || edits.Count() == 0) { throw source.SourceError.Failure("missing edits"); }
+        var j = 0;
+        while (j < edits.Count()) {
+            let edit = edits.At(j);
+            j += 1;
+            let start = edit.Get("start").Integer() ?? -1;
+            let end = edit.Get("end").Integer() ?? -1;
+            let replacement = ImpactText(edit, "replacement")?;
+            let group = ImpactText(edit, "group")?;
+            items.Add(ImpactEdit(id, start, end, replacement, group));
+        }
+    }
+    return Some(ImpactPrepare(base, move items)?);
+}
+
+// An untouched token moves past insertions at its start, but not its end.
+// Mapping through changed text is only allowed for comparing containing facts.
+check.Site ImpactMap(List<ImpactEdit> edits, check.Site site, bool strict) {
+    var start = site.Start;
+    var end = site.End;
+    foreach (let edit in edits) {
+        if (edit.File < site.File) { continue; }
+        if (edit.File > site.File) { break; }
+        let delta = edit.Text.ByteLength - (edit.End - edit.Start);
+        if (edit.End <= site.Start) {
+            start += delta;
+            end += delta;
+        } else if (edit.Start < site.End) {
+            if (strict || edit.Start < site.Start || edit.End > site.End) { return check.Site(-1, 0, 0); }
+            end += delta;
+        }
+    }
+    return check.Site(site.File, start, end);
+}

@@ -1,0 +1,66 @@
+// The raw issue table keeps a single local witness. Query the same reason,
+// target and ordered related locations as the checker without writing events.
+pub type ViewDiagnostic {
+    pub Site At;
+    pub string Code;
+    pub string Reason;
+    pub List<Site> Related;
+    pub string Target;
+}
+
+pub List<ViewDiagnostic> ViewDiagnostics(World w) {
+    let batch = ReportAnalyzeIssues(w);
+    var result = ListBuilder<ViewDiagnostic>();
+    foreach (let key in ReportIssues(w, batch.Details)) {
+        let row = batch.Details[key.Row];
+        let target = batch.Targets.TryGet(key.Row) ?? "";
+        result.Add(ViewDiagnostic(row.At, row.Code, row.Reason, row.Related, target));
+    }
+    return List<ViewDiagnostic>.From(move result);
+}
+
+pub string ViewConversion(World w, Site at) {
+    if (let item = ViewExpr(w, at)) { return ReportConversionKind(w, item); }
+    return "";
+}
+
+pub string ViewSourceType(World w, Site at) {
+    if (let item = ViewExpr(w, at)) {
+        return ReportSourceType(w, item, ReportConversionKind(w, item));
+    }
+    return "";
+}
+
+// Construct auxiliary sets only on demand. Reuse them for every operand
+// query in a batch. No syntax tree, body or type is checked a second time.
+pub unique mutable type ViewOperands {
+    int Owner;
+    ReportOperands Data;
+    Dictionary<Site, Site> Sources;
+}
+
+pub ViewOperands ViewPrepareOperands(World w) {
+    let data = ReportCollectOperands(w);
+    var sources = DictionaryBuilder<Site, Site>();
+    foreach (let row in data.Spreads) { sources.Add(row.Value.At, row.Key); }
+    return ViewOperands(w.Owner, move data, Dictionary<Site, Site>.From(move sources));
+}
+
+pub ExprInfo? ViewOperand(World w, ViewOperands operands, Site at) {
+    if (operands.Owner != w.Owner) { return None; }
+    let source = operands.Sources.TryGet(at) ?? at;
+    if (let raw = ViewExpr(w, source)) {
+        let item = ReportOperand(operands.Data, raw);
+        if (let spread = operands.Data.Spreads.TryGet(source)) {
+            if (at == source) {
+                return Some(item with { Role = "value", Expected = spread.Expected });
+            }
+            var state = item.Status;
+            if (operands.Data.Errors.Contains(at)) { state = "error"; }
+            else if (state != "known") { state = "blocked"; }
+            return Some(item with { At = at, Role = "argument", Expected = Unknown(), Status = state });
+        }
+        return Some(item);
+    }
+    return None;
+}

@@ -1,0 +1,343 @@
+import semantics.check;
+import semantics.source;
+import std.io;
+
+// Exit codes identify the first violated expectation, independently of
+// checker event output. Inputs in Box have equal byte length.
+source.Project Read(string text) throws source.SourceError {
+    let memory = source.Memory(Dictionary { "main.lite": text });
+    return source.LoadFrom(memory, ["main.lite"])?;
+}
+
+bool Has(check.World w, string code) {
+    foreach (let d in check.ViewDiagnostics(w)) { if (d.Code == code) { return true; } }
+    return false;
+}
+
+bool Box(check.World w, bool good) {
+    let at = check.Site(0, 148, 157);
+    let name = check.Site(0, 152, 155);
+    let def = check.ViewLookup(w, name);
+    if (!good) {
+        if (def >= 0) { return false; }
+        if (let binding = check.ViewBinding(w, name)) { return binding.Reason == "missing_member"; }
+        return false;
+    }
+    if (check.ViewLocation(w, def) != check.Site(0, 33, 36)) { return false; }
+    if (let expr = check.ViewExpr(w, at)) {
+        if (expr.Status != "known" || check.ViewDisplay(w, expr.Type) != "byte" ||
+            check.ViewDisplay(w, expr.Expected) != "int" ||
+            check.ViewConversion(w, at) != "numeric_widening") { return false; }
+    } else { return false; }
+    if (let call = check.ViewCallAt(w, 0, 152)) {
+        return call.At == at && call.Valid && call.Def == def &&
+               check.ViewDisplay(w, call.Receiver) == "Box<byte>";
+    }
+    return false;
+}
+
+bool References(check.World a, check.World b) {
+    if (check.ViewOwner(a) == check.ViewOwner(b)) { return false; }
+    let at = check.Site(0, 152, 155);
+    if (let id = check.ViewReference(a, at)) {
+        if (let foreign = check.ViewSite(b, id)) { return false; }
+        if (let foreign = check.ViewDefinition(b, id)) { return false; }
+        if (let decl = check.ViewDefinition(a, id)) {
+            if (decl.Node.Kind != "Function") { return false; }
+        } else { return false; }
+    } else { return false; }
+    if (let id = check.ViewInstanceIdAt(a, 0)) {
+        if (let foreign = check.ViewInstance(b, id)) { return false; }
+        if (let local = check.ViewInstance(a, id)) {
+            if (local.Body < 0) { return false; }
+        } else { return false; }
+    } else { return false; }
+    if (let id = check.ViewBodyId(a, 0)) {
+        if (let foreign = check.ViewBody(b, id)) { return false; }
+        if (let local = check.ViewBody(a, id)) {
+            if (local.At.File != 0) { return false; }
+        } else { return false; }
+    } else { return false; }
+    let ty = check.ViewTypeAt(a, 0);
+    if (let foreign = check.ViewType(b, ty)) { return false; }
+    if (check.ViewDisplay(b, ty) != "" || check.ViewDisplay(a, ty) == "") { return false; }
+    let operands = check.ViewPrepareOperands(a);
+    if (let foreign = check.ViewOperand(b, operands, check.Site(0, 148, 157))) { return false; }
+    if (let local = check.ViewOperand(a, operands, check.Site(0, 148, 157))) {
+        return local.Status == "known";
+    }
+    return false;
+}
+
+int Boxes() throws source.SourceError {
+    let text = "type Box<T> {\n    T Value;\n    T Get() { return this.Value; }\n}\nint Other() { return 4200; }\nint Main() {\n    let box = Box<byte>(b'*');\n    return box.Get();\n}\n";
+    let project = Read(text)?;
+    let a = check.Analyze(project, true, false);
+    if (check.ViewIssueCount(a) != 0 || !Box(a, true)) { return 11; }
+    let again = check.Analyze(project, true, false);
+    if (!References(a, again)) { return 12; }
+    let b = check.Analyze(Read($"{text.SliceBytes(0, 85)}true{text.SliceBytes(89, text.ByteLength)}")?, true, false);
+    if (check.ViewIssueCount(b) == 0 || !Box(b, true)) { return 13; }
+    let coverage = check.ViewCoverageOf(b);
+    if (!coverage.Failed || coverage.Blocked != 0) { return 18; }
+    if (let call = check.ViewCall(b, check.Site(0, 148, 157))) {
+        if (let id = check.ViewBodyId(b, call.Body)) {
+            if (check.ViewBodyStatus(b, coverage, id, "") != "known" ||
+                check.ViewBodyStatus(a, coverage, id, "") != "") { return 19; }
+        } else { return 20; }
+    } else { return 10; }
+    let root = project.Files[0].Tree.Root;
+    if (let foreign = check.ViewNode(b, 0, root)) { return 14; }
+    if (let local = check.ViewNode(a, 0, root)) {
+        if (let foreign = check.ViewSite(again, local)) { return 15; }
+    } else { return 16; }
+    let c = check.Analyze(Read($"{text.SliceBytes(0, 120)}42             {text.SliceBytes(135, text.ByteLength)}")?, true, false);
+    if (check.ViewIssueCount(c) == 0 || !Box(c, false) || !Box(a, true) ||
+        check.ViewCoverageOf(c).Blocked != 1) { return 17; }
+    return 0;
+}
+
+int Names(check.World w) {
+    let limit = check.ViewLookup(w, check.Site(0, 518, 523));
+    if (limit < 0 || check.ViewName(w, limit) != "limit") { return 21; }
+    var uses = 0;
+    var contracts = 0;
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let row = check.ViewUseAt(w, i);
+        let binding = check.ViewUseBinding(w, i);
+        if (check.ViewUseStatus(w, i) != "known") { return 22; }
+        if (binding.Def == limit) {
+            if (row.Start != 623 && row.Start != 642) { return 23; }
+            uses += 1;
+        }
+        if (row.Start == 409) {
+            if (row.State != "deferred" || binding.Contracts.Count != 1 ||
+                check.ViewLocation(w, binding.Contracts[0]).Start != 33) { return 24; }
+            contracts += 1;
+        }
+        i += 1;
+    }
+    if (uses != 2 || contracts != 1 || check.ViewCaptureCount(w) != 1) { return 25; }
+    let cap = check.ViewCaptureAt(w, 0);
+    if (cap.At != check.Site(0, 623, 628) || cap.Def != limit || cap.Mode != "read") { return 26; }
+    if (let end = check.ViewLocate(w, 0, 523)) { return 27; }
+    return 0;
+}
+
+int Calls(check.World w) {
+    if (let call = check.ViewCall(w, check.Site(0, 596, 648))) {
+        if (!call.Valid || check.ViewName(w, call.Def) != "ReportTo" ||
+            call.OwnerArgs.Count != 1 || check.ViewDisplay(w, call.OwnerArgs[0]) != "int" ||
+            call.Args.Count != 1 || check.ViewDisplay(w, call.Args[0]) != "Total") { return 31; }
+    } else { return 32; }
+    var dispatch = 0;
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        if (edge.Kind == "dispatch") {
+            let target = check.ViewInstanceAt(w, edge.Callee);
+            let body = check.ViewBodyAt(w, target.Body);
+            let effect = check.ViewEffectAt(w, edge.Callee);
+            if (check.ViewLocation(w, body.Def).Start != 120 || effect.Gc || effect.Unknown) { return 33; }
+            dispatch += 1;
+        }
+        i += 1;
+    }
+    if (dispatch != 1) { return 34; }
+    if (let arg = check.ViewExprAt(w, 0, 615)) {
+        if (check.ViewDisplay(w, arg.Type) != "Total") { return 35; }
+    } else { return 36; }
+    return 0;
+}
+
+int Permissions(check.World w) {
+    var borrows = 0;
+    var ends = 0;
+    foreach (let row in check.ViewAccesses(w)) {
+        let item = row.Item;
+        if (item.Path != "total") { continue; }
+        if (item.At.Start == 615 && item.Action == "borrow_mut") { borrows += 1; }
+        if (item.At.Start == 596 && item.Action == "release" &&
+            item.Related.Start == 615 && row.Ordinal == 1) { ends += 1; }
+    }
+    if (borrows != 1 || ends != 1) { return 41; }
+    let clean = check.ViewCleanups(w);
+    if (clean.Count != 2 || clean[0].Path != "batch" || clean[1].Path != "values" ||
+        clean[1].Ordinal != 1 || clean[0].Exit != "return" || clean[0].At.Start != 654) { return 42; }
+    return 0;
+}
+
+int Batch(source.Project project) throws source.SourceError {
+    let w = check.Analyze(project, true, false);
+    if (!check.ViewValid(w) || check.ViewTruncated(w) || check.ViewIssueCount(w) != 0) { return 50; }
+    let checks = check.ViewBodyChecks(w);
+    let count = check.ViewTypeCount(w);
+    foreach (let result in [Names(w), Calls(w), Permissions(w), Permissions(w), Calls(w), Names(w)]) {
+        if (result != 0) { return result; }
+    }
+    if (checks != 4 || check.ViewBodyChecks(w) != checks || check.ViewTypeCount(w) != count) { return 51; }
+    let text = project.Files[0].Text;
+    let denied = check.Analyze(Read($"{text.SliceBytes(0, 570)}let{text.SliceBytes(573, text.ByteLength)}")?, true, false);
+    if (!Has(denied, "E0201")) { return 52; }
+    let absent = check.Analyze(Read($"{text.SliceBytes(0, 622)}{text.SliceBytes(630, text.ByteLength)}")?, true, false);
+    if (!Has(absent, "E1702")) { return 53; }
+    return 0;
+}
+
+int Project() throws source.SourceError {
+    let files = source.Memory(Dictionary {
+        "lite.toml": "[project]\nname=\"demo\"\nsource=\"src\"\n[targets]\na=\"cmd.a\"\nb=\"cmd.b\"\n",
+        "src/cmd/a/main.lite": "import lib as l; int Main() { return l.Value(); }",
+        "src/cmd/b/main.lite": "import lib; int Main() { return lib.Value(); }",
+        "src/lib/lib.lite": "// 中文\npub int Value() { return 42; }"
+    });
+    let both = source.LoadFrom(files, ["--project", "lite.toml", "--all-targets"])?;
+    let w = check.Analyze(both, true, false);
+    if (!check.ViewValid(w) || check.ViewIssueCount(w) != 0 || check.ViewImportCount(w) != 2 ||
+        check.ViewBodyChecks(w) != 3 || check.ViewInstanceCount(w) != 4) { return 61; }
+    var i = 0;
+    var aliases = 0;
+    var sharedBody = -1;
+    while (i < check.ViewSymbolCount(w)) {
+        let symbol = check.ViewSymbolAt(w, i);
+        if (symbol.Kind == "alias") {
+            let edge = check.ViewAliasImport(w, i);
+            if (edge < 0 || check.ViewImportAt(w, edge).Alias != symbol.Name ||
+                check.ViewImportAt(w, edge).Path != "lib" ||
+                check.ViewScopeAt(w, check.ViewSymbolScope(w, i)).Kind != "file") { return 62; }
+            aliases += 1;
+        }
+        if (symbol.Name == "Value") {
+            if (let split = check.ViewReference(w, check.Site(symbol.File, 4, 5))) { return 63; }
+            if (both.Files[symbol.File].Targets.Count != 2) { return 64; }
+            sharedBody = check.ViewFunction(w, i);
+        }
+        i += 1;
+    }
+    if (aliases != 2 || sharedBody < 0) { return 65; }
+    var targets = SetBuilder<string>();
+    i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let inst = check.ViewInstanceAt(w, i);
+        if (inst.Body == sharedBody) { targets.Add(inst.Target); }
+        i += 1;
+    }
+    if (!targets.Contains("a") || !targets.Contains("b")) { return 66; }
+    let one = check.Analyze(source.LoadFrom(files, ["--project", "lite.toml", "--target", "a"])?, true, false);
+    if (check.ViewBodyChecks(one) != 2 || check.ViewInstanceCount(one) != 2) { return 67; }
+    return 0;
+}
+
+int Abilities() throws source.SourceError {
+    let text = "type Pair<A, B> { A First; }\ntype Wrap<T, U> { Pair<U, T> Item; }\nkey type Name<T> where T : Key { T Value; }\nint Main() { return 0; }\n";
+    let w = check.Analyze(Read(text)?, true, false);
+    if (check.ViewIssueCount(w) != 0) { return 71; }
+    var found = 0;
+    var i = 0;
+    while (i < check.ViewDeclCount(w)) {
+        let d = check.ViewDeclAt(w, i);
+        let name = check.ViewName(w, i);
+        if (name == "Wrap") {
+            let eq = check.ViewRequirements(w, d.Type, false);
+            if (!eq.Possible || eq.Required.Count != 1 || eq.Required[0] != d.Params[1] ||
+                check.ViewCapability(w, d.Type, true)) { return 72; }
+            found += 1;
+        }
+        if (name == "Name") {
+            if (!check.ViewCapability(w, d.Type, true) || !check.ViewCapability(w, d.Type, false)) { return 73; }
+            found += 1;
+        }
+        i += 1;
+    }
+    if (found != 2) { return 74; }
+    return 0;
+}
+
+int Problems() throws source.SourceError {
+    let duplicate = check.Analyze(Read("int F() { return 1; } int F() { return 2; } int Main() { return F(); }")?, true, false);
+    if (!Has(duplicate, "E0101") || check.ViewProblemCount(duplicate) < 1 ||
+        check.ViewProblemRelated(duplicate, 0).Count != 1 ||
+        check.ViewProblemRelated(duplicate, 0)[0].Start != 4) { return 81; }
+    let missing = check.Analyze(Read("import gone; int Main() { return gone.F(); }")?, true, false);
+    if (!Has(missing, "E0601") || check.ViewImportAt(missing, 0).State != "missing") { return 82; }
+    let empty = check.Analyze(Read("")?, true, false);
+    if (!Has(empty, "E0102") || check.ViewBodyChecks(empty) != 0) { return 83; }
+    let broken = check.Analyze(Read("int Main() { return ; @ }")?, true, false);
+    if (!check.ViewValid(broken) || check.ViewIssueCount(broken) == 0) { return 84; }
+    let heap = Read("mutable type Node { mut Shared<Node>? Next; }\nint Heap() { var a = shared Node(null); var b = shared Node(null); a.Next = b; b.Next = a; return 42; }\nint Main() { return Heap(); }\n")?;
+    let yes = check.Analyze(heap, false, false);
+    let no = check.Analyze(heap, true, false);
+    if (check.ViewCoverageOf(yes).Failed || !check.ViewCoverageOf(no).Failed ||
+        !Has(no, "E0501") || !check.ViewEffectAt(no, 0).Gc) { return 85; }
+    foreach (let issue in check.ViewDiagnostics(no)) {
+        if (issue.Code == "E0501" && issue.Reason == "gc_dependency" && issue.Related.Count > 0) {
+            return 0;
+        }
+    }
+    return 86;
+}
+
+bool Contracts(check.World w, bool conflict) {
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (check.ViewUseName(w, i) == "Read") {
+            let binding = check.ViewUseBinding(w, i);
+            if (binding.Contracts.Count != 2 ||
+                check.ViewName(w, check.ViewDeclAt(w, binding.Contracts[0]).Owner) != "A" ||
+                check.ViewName(w, check.ViewDeclAt(w, binding.Contracts[1]).Owner) != "B") { return false; }
+            if (conflict) {
+                return binding.Def < 0 && binding.Reason == "constraint" &&
+                       check.ViewUseStatus(w, i) == "blocked";
+            }
+            return binding.Def >= 0 && check.ViewUseStatus(w, i) == "known";
+        }
+        i += 1;
+    }
+    return false;
+}
+
+int Members() throws source.SourceError {
+    let prefix = "interface A { int Read(); }\ninterface B { ";
+    let rest = "int Read(); }\ntype X : A, B { pub int Read() { return 42; } }\nint Run<T>(T x) where T : B, A { return x.Read(); }\nint Main() { return Run(X()); }\n";
+    let valid = check.Analyze(Read(prefix + rest)?, true, false);
+    let invalid = check.Analyze(Read(prefix + "mut " + rest)?, true, false);
+    if (check.ViewIssueCount(valid) != 0 || !Contracts(valid, false)) { return 91; }
+    if (check.ViewIssueCount(invalid) == 0 || !Contracts(invalid, true)) { return 92; }
+    let provider = source.Memory(Dictionary {
+        "main.lite": "import lib; int Main() { return lib.Secret(1).Value; }",
+        "lib.lite": "pub type Secret { int Value; }"
+    });
+    let w = check.Analyze(source.LoadFrom(provider, ["main.lite"])?, true, false);
+    var failures = 0;
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (check.ViewUseStatus(w, i) == "error" && check.ViewUseBinding(w, i).Def >= 0) {
+            failures += 1;
+        }
+        i += 1;
+    }
+    if (!Has(w, "E0604") || failures != 2) { return 93; }
+    return 0;
+}
+
+int Test(List<string> args) throws source.SourceError {
+    let boxes = Boxes()?;
+    if (boxes != 0) { return boxes; }
+    let project = Project()?;
+    if (project != 0) { return project; }
+    let abilities = Abilities()?;
+    if (abilities != 0) { return abilities; }
+    let problems = Problems()?;
+    if (problems != 0) { return problems; }
+    let members = Members()?;
+    if (members != 0) { return members; }
+    return Batch(source.Load(args)?)?;
+}
+
+int Main(List<string> args) {
+    return match (Test(args)) {
+        Ok(code) => match (io.WriteLine($"views {code}")) { Ok => code, Err(_) => 99 },
+        Err(_) => 98
+    };
+}

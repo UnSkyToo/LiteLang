@@ -1,0 +1,102 @@
+import semantics.check;
+import syntax.ast;
+
+MPlace MExprOffset(mut check.CoreInput w, mut MBuilder b, MPlace base, ast.Node index) {
+    if (index.Kind != "FromEnd") { return MExprInput(mut w, mut b, index); }
+    let at = check.At(b.File, index);
+    let operand = check.Part(b.Tree, index, "value");
+    let amount = MExprInput(mut w, mut b, operand);
+    let t = w.Basic("int");
+    let op = MOp.Invoke(MCallee.Builtin("Offset"));
+    return MExprResult(mut b, t, op, [MRead(base), MRead(amount)], at, "from_end");
+}
+
+MPlace MExprIndex(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Ty t) {
+    let tree = b.Tree;
+    let at = check.At(b.File, node);
+    let base = MExpr(mut w, mut b, check.Part(tree, node, "target"));
+    if (node.Kind == "Index") {
+        let key = MExprOffset(mut w, mut b, base, check.Part(tree, node, "index"));
+        let op = MOp.Invoke(MCallee.Builtin("Get"));
+        return MExprResult(mut b, t, op, [MRead(base), MRead(key)], at, "index");
+    }
+    let start = check.Part(tree, node, "start");
+    let end = check.Part(tree, node, "end");
+    let number = w.Basic("int");
+    var low = MNone();
+    var high = MNone();
+    if (start.Kind == "Invalid") {
+        low = MExprResult(mut b, number, MOp.Integer(0), [], at, "slice_start");
+    } else {
+        let pos = MExprOffset(mut w, mut b, base, start);
+        low = MExprSave(mut b, pos, check.At(at.File, start));
+    }
+    if (end.Kind == "Invalid") {
+        let count = MOp.Invoke(MCallee.Builtin("Count"));
+        high = MExprResult(mut b, number, count, [MRead(base)], at, "slice_end");
+    } else { high = MExprOffset(mut w, mut b, base, end); }
+    let op = MOp.Invoke(MCallee.Builtin("View"));
+    return MExprResult(mut b, t, op, [MRead(base), MRead(low), MRead(high)], at, "slice");
+}
+
+void MExprAdd(mut check.CoreInput w, mut MBuilder b, MPlace builder, ast.Node item, string kind, check.Ty t) {
+    let tree = b.Tree;
+    let at = check.At(b.File, item);
+    var name = "Add";
+    var args = List<MArg>();
+    if (item.Kind == "Spread") {
+        let source = MExprInput(mut w, mut b, check.Part(tree, item, "value"));
+        name = "Spread";
+        args = [MMut(builder), MRead(source)];
+    } else if (item.Kind == "Pair") {
+        let key = check.Part(tree, item, "key");
+        let first = MExprInput(mut w, mut b, key);
+        let saved = MExprSave(mut b, first, check.At(at.File, key));
+        let second = MExprInput(mut w, mut b, check.Part(tree, item, "value"));
+        args = [MMut(builder), MRead(saved), MRead(second)];
+    } else {
+        let value = MExprInput(mut w, mut b, item);
+        if (kind == "StringBuilder") {
+            name = "Append";
+            var text = value;
+            if (w.Info(value.Type).Name == "char") {
+                name = "AppendChar";
+            } else if (value.Type != t) {
+                text = MExprResult(mut b, t, MOp.Convert, [MRead(value)], at, "interpolation");
+            }
+            args = [MMut(builder), MRead(text)];
+        } else if (kind == "ListBuilder") { args = [MMut(builder), MTake(b, value)]; }
+        else { args = [MMut(builder), MRead(value)]; }
+    }
+    if (b.Current < 0 || b.Failure != "") { return; }
+    var out = MNone();
+    if (kind == "SetBuilder" && name == "Add") { out = b.Temp(w.Basic("bool"), at); }
+    b.Emit(MOp.Invoke(MCallee.Builtin(name)), out, args, at, "append");
+}
+
+// One live builder owns exactly the initialized prefix. An exit inside an
+// item (including an interpolated expression or a pair's value) therefore
+// goes through the same unwind as an exit inside ordinary user code.
+MPlace MExprCollection(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Ty t) {
+    let at = check.At(b.File, node);
+    let tree = b.Tree;
+    let info = w.Info(t);
+    var name = info.Name;
+    if (node.Kind == "Interpolate") { name = "StringBuilder"; }
+    else if (!check.CoreCallBuilder(name)) { name = name + "Builder"; }
+    let builderType = w.Make(name, -1, info.Args);
+    let init = MOp.Invoke(MCallee.Builtin(name));
+    let builder = MExprResult(mut b, builderType, init, [], at, "begin_collection");
+    let mark = b.Live.Count;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "item" && node.Kind != "Interpolate") { continue; }
+        let item = check.Child(tree, edge.Child);
+        MExprAdd(mut w, mut b, builder, item, name, t);
+        if (b.Current < 0 || b.Failure != "") { return MNone(); }
+        b.EndTo(mark, check.At(at.File, item));
+        b.Forget(mark);
+    }
+    if (builderType == t) { return builder; }
+    let finish = MOp.Invoke(MCallee.Builtin("From"));
+    return MExprResult(mut b, t, finish, [MMove(builder)], at, "finish_collection");
+}

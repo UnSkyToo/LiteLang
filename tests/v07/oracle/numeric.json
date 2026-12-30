@@ -1,0 +1,22 @@
+{
+  "reject": [
+    ["let-overflow", "let x = 2147483647; return x + 1;", "E0301", 40, 45, "integer_overflow", 40, 45],
+    ["let-zero", "let n = 2 - 2; return 1 / n;", "E0302", 39, 40, "division_by_zero", 35, 40],
+    ["literal", "return 2147483648;", "E0301", 20, 30, "integer_range", 20, 30],
+    ["addition", "return 2147483647 + 1;", "E0301", 20, 34, "integer_overflow", 20, 34],
+    ["quotient", "return -2147483648 / -1;", "E0301", 20, 36, "integer_overflow", 20, 36],
+    ["remainder", "return -2147483648 % -1;", "E0301", 20, 36, "integer_overflow", 20, 36],
+    ["zero", "return 42 / 0;", "E0302", 25, 26, "division_by_zero", 20, 26],
+    ["byte", "let b: byte = 1; return 0;", "E0104", 27, 28, "type_mismatch", 27, 28]
+  ],
+  "runtime": [
+    ["", 0, "256 -255 -2 -1\n-1 255 -1\n-2147483648 -1\n32768 16384\n", ""],
+    ["a", 1, "", "20:31: integer overflow"],
+    ["s", 1, "", "21:31: integer overflow"],
+    ["m", 1, "", "22:31: integer overflow"],
+    ["d", 1, "", "23:31: integer overflow"],
+    ["r", 1, "", "24:31: integer overflow"],
+    ["z", 1, "", "25:31: division by zero"],
+    ["p", 1, "", "26:31: division by zero"]
+  ]
+}

@@ -1,0 +1,120 @@
+import std.path;
+import std.fs;
+import json;
+
+// Fixed ustar headers. The manifest restricts target names to ASCII.
+// One executable at a time, no timestamps, build logs or path prefixes.
+string Octal(int n, int width) throws Failure {
+    var s = "";
+    var value = n;
+    while (s.ByteLength < width) {
+        s = $"{value % 8}{s}";
+        value = value / 8;
+    }
+    Require(value == 0, "tar field overflow")?;
+    return s;
+}
+
+void Field(mut ListBuilder<byte> header, int start, string value) {
+    var i = 0;
+    while (i < value.ByteLength) {
+        header[start + i] = value.ByteAt(i);
+        i += 1;
+    }
+}
+
+List<byte> Zeros(int count) {
+    var result = ListBuilder<byte>();
+    while (result.Count < count) { result.Add(b'\0'); }
+    return List<byte>.From(move result);
+}
+
+List<byte> Header(string name, int size) throws Failure {
+    Require(name.ByteLength <= 100, $"target exceeds tar name limit {name}")?;
+    var h = ListBuilder<byte>();
+    while (h.Count < 512) { h.Add(b'\0'); }
+    Field(mut h, 0, name);
+    Field(mut h, 100, "0000755");
+    Field(mut h, 108, "0000000");
+    Field(mut h, 116, "0000000");
+    Field(mut h, 124, Octal(size, 11)?);
+    Field(mut h, 136, "00000000000");
+    Field(mut h, 148, "        0");
+    Field(mut h, 257, "ustar");
+    Field(mut h, 263, "00");
+    var total = 0;
+    foreach (let b in h) { total += b; }
+    Field(mut h, 148, Octal(total, 6)?);
+    h[154] = b'\0';
+    return List<byte>.From(move h);
+}
+
+path.Path Archive(Build build) throws Failure {
+    let file = Join(Parent(build.Job.Root)?, "programs.tar")?;
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?(Failure.Write);
+    let padding = Zeros(1024);
+    foreach (let name in build.Job.Names) {
+        let row = build.Target(name)?;
+        let data = fs.ReadBytes(Artifact(row, "exe")?, 134217728)?(Failure.Read);
+        let header = Header($"{name}.exe", data.Count)?;
+        writer.WriteBytes(header[0..512])?(Failure.Write);
+        writer.WriteBytes(data[0..data.Count])?(Failure.Write);
+        let tail = (512 - data.Count % 512) % 512;
+        writer.WriteBytes(padding[0..tail])?(Failure.Write);
+    }
+    writer.WriteBytes(padding[0..1024])?(Failure.Write);
+    fs.Commit(move writer)?(Failure.Write);
+    return file;
+}
+
+string At(List<byte> bytes, int i) {
+    if (i == bytes.Count) { return "null"; }
+    return $"{bytes[i].ToInt()}";
+}
+
+string Info(path.Path file, int count, string digest) {
+    return $"{{\"path\":{json.Quote(path.ToString(file))},\"bytes\":{count},\"sha256\":\"{digest}\"}}";
+}
+
+void Compare(mut Report report, string name, string layer, path.Path left, path.Path right) throws Failure {
+    let a = fs.ReadBytes(left, 268435456)?(Failure.Read);
+    let b = fs.ReadBytes(right, 268435456)?(Failure.Read);
+    let ha = Digest(left)?;
+    let hb = Digest(right)?;
+    var at = 0;
+    while (at < a.Count && at < b.Count && a[at] == b[at]) { at += 1; }
+    let equal = at == a.Count && at == b.Count;
+    let required = layer != "map";
+    let key = $"\"target\":{json.Quote(name)},\"layer\":\"{layer}\",\"step\":\"{report.Step}\"";
+    var difference = "null";
+    if (!equal) {
+        difference = $"{{{key},\"offset\":{at},\"left\":{At(a, at)},\"right\":{At(b, at)}}}";
+        if (required && report.Difference == "null") { report.Difference = difference; }
+    }
+    Require(equal == (ha == hb), $"files changed during comparison {name} {layer}")?;
+    let pair = $"\"left\":{Info(left, a.Count, ha)},\"right\":{Info(right, b.Count, hb)}";
+    let row = $"{{{key},{pair},\"equal\":{equal},\"required_equal\":{required},\"first_difference\":{difference}}}";
+    if (report.Pairs != "") { report.Pairs = $"{report.Pairs},"; }
+    report.Pairs = $"{report.Pairs}{row}";
+}
+
+void CompareTargets(mut Report report, Build left, Build right) throws Failure {
+    foreach (let name in right.Job.Names) {
+        let a = left.Target(name)?;
+        let b = right.Target(name)?;
+        Require(a.Get("inputs").Raw() == b.Get("inputs").Raw() && a.Get("config").Raw() == b.Get("config").Raw(),
+                $"changed inputs or configuration for {name}")?;
+        foreach (let layer in Layers()) {
+            Compare(mut report, name, layer, Artifact(a, layer)?, Artifact(b, layer)?)?;
+        }
+        let first = Join(Parent(Artifact(a, "ir")?)?, "verified.ll")?;
+        let second = Join(Parent(Artifact(b, "ir")?)?, "verified.ll")?;
+        Compare(mut report, name, "optimized_ir", first, second)?;
+    }
+}
+
+void CompareAll(mut Report report, Build left, Build right) throws Failure {
+    CompareTargets(mut report, left, right)?;
+    Compare(mut report, "", "archive", Archive(left)?, Archive(right)?)?;
+    if (report.Difference != "null") { throw Failure.Diverged($"different original bytes {report.Difference}"); }
+}

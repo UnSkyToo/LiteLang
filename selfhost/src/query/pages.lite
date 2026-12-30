@@ -1,0 +1,275 @@
+import inspect;
+import workspace;
+import json;
+import std.fs;
+
+// A window is a half-open range in the concatenation of display sections.
+// Facts and coverage are computed once, before choosing a window.
+type Window { int First; int End; }
+type Reply {
+    string Id;
+    string Kind;
+    string Resolution;
+    string Reliability;
+    string Selection;
+    json.Value Body;
+    int Count;
+}
+type Response {
+    Request Args;
+    workspace.Snapshot Snap;
+    inspect.Navigation Info;
+    List<Reply> Results;
+    int Code;
+    int Total;
+    string Key;
+    string Work;
+    string Snapshot;
+}
+
+int LimitIndex(int value, int count) {
+    if (value < 0) { return 0; }
+    if (value > count) { return count; }
+    return value;
+}
+
+string Token(string key, int index) throws Failure {
+    let hash = fs.TextDigest($"{key}/{index}")?(Failure.Digest);
+    return $"{index}.sha256:{hash}";
+}
+
+int First(Request r, string key, int count) throws Failure {
+    if (r.Cursor == "") { return 0; }
+    var i = 0;
+    while (i < r.Cursor.ByteLength && r.Cursor.ByteAt(i) != b'.') { i += 1; }
+    if (i == 0 || i == r.Cursor.ByteLength) { throw Failure.Cursor; }
+    match (Decimal(r.Cursor.SliceBytes(0, i))) {
+        Ok(n) => {
+            if (n <= 0 || n >= count || Token(key, n)? != r.Cursor) { throw Failure.Cursor; }
+            return n;
+        }
+        Err(_) => { throw Failure.Cursor; }
+    }
+}
+
+string Page(int first, int end, int total, string extra) {
+    let n = end - first;
+    let range = $"\"start\":{first},\"total\":{total},\"returned\":{n},\"omitted\":{total - n}";
+    return $"{{{range},\"truncated\":{end < total}{extra}}}";
+}
+
+bool PagedField(string key, int version) {
+    if (version == 2) { return key != "selected" && key != "use" && key != "symbol"; }
+    return key == "references" || key == "symbols" || key == "modules" ||
+           key == "implementations" || key == "instances" || key == "members" ||
+           key == "callers" || key == "callees" || key == "matches" ||
+           key == "related_types" || key == "potential_conflicts";
+}
+
+int Rows(json.Value node, int version, bool batch) {
+    if (node.Kind == "array") { return node.Count(); }
+    var count = 0;
+    if (node.Kind == "object") {
+        foreach (let key in node.Keys()) {
+            let item = node.Get(key);
+            if (batch && (item.Kind != "array" || item.Count() == 0)) { count += 1; }
+            else if (PagedField(key, version)) {
+                if (item.Kind == "array") { count += item.Count(); }
+                else if (version == 2) { count += Rows(item, version, false); }
+            }
+        }
+    }
+    return count;
+}
+
+string SliceArray(json.Value items, Window win, int base) {
+    var i = LimitIndex(win.First - base, items.Count());
+    let end = LimitIndex(win.End - base, items.Count());
+    if (i == 0 && end == items.Count()) { return items.Raw(); }
+    var b = StringBuilder();
+    b.Append("[");
+    var first = true;
+    while (i < end) {
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append(items.At(i).Raw());
+        i += 1;
+    }
+    b.Append("]");
+    return string.From(move b);
+}
+
+string ProjectRows(json.Value node, int version, bool batch, Window win, int start) {
+    var base = start;
+    var b = StringBuilder();
+    b.Append("{");
+    var first = true;
+    foreach (let key in node.Keys()) {
+        let v = node.Get(key);
+        var text = "";
+        if (batch && (v.Kind != "array" || v.Count() == 0)) {
+            let show = base >= win.First && base < win.End;
+            base += 1;
+            if (!show) { continue; }
+            text = v.Raw();
+        } else if (v.Kind == "array" && (batch || PagedField(key, version))) {
+            text = SliceArray(v, win, base);
+            base += v.Count();
+        } else if (version == 2 && v.Kind == "object" && PagedField(key, version)) {
+            text = ProjectRows(v, version, false, win, base);
+            base += Rows(v, version, false);
+        } else { text = v.Raw(); }
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append(json.Quote(key));
+        b.Append(":");
+        b.Append(text);
+    }
+    b.Append("}");
+    return string.From(move b);
+}
+
+string Results(Response data, Window win, int start) {
+    let batch = data.Args.Kind == "query";
+    var base = start;
+    var rows = StringBuilder();
+    if (batch) { rows.Append("["); }
+    var first = true;
+    foreach (let reply in data.Results) {
+        if (!first) { rows.Append(","); }
+        first = false;
+        let n = reply.Count;
+        if (batch) {
+            let page = Page(LimitIndex(win.First - base, n), LimitIndex(win.End - base, n), n, "");
+            rows.Append($"{{\"id\":{json.Quote(reply.Id)},\"kind\":{json.Quote(reply.Kind)},\"page\":{page},");
+            rows.Append($"\"selection\":{reply.Selection},\"resolution\":{json.Quote(reply.Resolution)},");
+            rows.Append($"\"reliability\":{json.Quote(reply.Reliability)},\"result\":");
+        }
+        if (base >= win.First && base + n <= win.End) { rows.Append(reply.Body.Raw()); }
+        else { rows.Append(ProjectRows(reply.Body, data.Args.Version, batch, win, base)); }
+        if (batch) { rows.Append("}"); }
+        base += n;
+    }
+    if (batch) { rows.Append("]"); }
+    return string.From(move rows);
+}
+
+void Mentioned(json.Value node, mut SetBuilder<string> names) {
+    if (node.Kind == "object") {
+        foreach (let key in node.Keys()) {
+            let v = node.Get(key);
+            if (key == "file" && v.Kind == "string") { names.Add(v.Text); }
+            if (key == "files" && v.Kind == "array") {
+                var j = 0;
+                while (j < v.Count()) { names.Add(v.At(j).Text); j += 1; }
+            }
+            if (v.Kind == "object" || v.Kind == "array") { Mentioned(v, mut names); }
+        }
+    } else if (node.Kind == "array") {
+        var i = 0;
+        while (i < node.Count()) { Mentioned(node.At(i), mut names); i += 1; }
+    }
+}
+
+string Inputs(workspace.Snapshot snap, string rendered, int version) throws Failure {
+    let parsed = json.Parse(rendered)?(Failure.Encoding);
+    var names = SetBuilder<string>();
+    Mentioned(parsed, mut names);
+    var result = StringBuilder();
+    result.Append("[");
+    var first = true;
+    let order = inspect.InputOrder(snap);
+    var i = 0;
+    foreach (let item in order) {
+        var index = i;
+        if (version == 2) { index = item; }
+        let f = snap.Project.Files[index];
+        i += 1;
+        let embedded = f.Path == f.Module;
+        if (!names.Contains(f.Path) || (embedded && version == 1)) { continue; }
+        if (!first) { result.Append(","); }
+        first = false;
+        let digest = workspace.InputDigest(snap, index);
+        result.Append($"{{\"file\":{json.Quote(f.Path)},\"fingerprint\":\"sha256:{digest}\"");
+        if (version == 2) { result.Append($",\"embedded\":{embedded}"); }
+        result.Append("}");
+    }
+    result.Append("]");
+    return string.From(move result);
+}
+
+string Decorate(Response data, Window win) throws Failure {
+    let info = data.Info;
+    let v = data.Args.Version;
+    let kind = data.Args.Kind;
+    var tail = "";
+    if (win.End < data.Total) { tail = $",\"next_cursor\":{json.Quote(Token(data.Key, win.End)?)}"; }
+    var page = Page(win.First, win.End, data.Total, tail);
+    if (v == 1) {
+        let n = win.End - win.First;
+        page = $"{{\"total\":{data.Total},\"returned\":{n},\"truncated\":{win.End < data.Total}{tail}}}";
+    }
+    let header = $"\"version\":{v},\"query\":{json.Quote(kind)},\"snapshot\":{json.Quote(data.Snapshot)}";
+    var before = 0;
+    if (v == 2 && info.Errors.Count > 0) { before = 1; }
+    let payload = Results(data, win, before);
+    var offset = data.Total - info.Blocked - info.Errors.Count;
+    if (v == 1) { offset = 0; }
+    var i = 0;
+    var shown = ListBuilder<string>();
+    foreach (let diagnostic in info.Errors) {
+        var pos = offset + i;
+        if (i == 0) { pos = 0; }
+        if (v == 1 || (win.First <= pos && pos < win.End)) { shown.Add(diagnostic); }
+        i += 1;
+    }
+    let errors = NameArray(shown);
+    var coverage = info.Coverage(0, info.Blocked);
+    if (v == 1) {
+        let full = json.Parse(coverage)?(Failure.Encoding);
+        let scope = full.Get("scope").Raw();
+        let blocks = full.Get("blocked").Raw();
+        coverage = $"{{\"scope\":{scope},\"targets\":{info.Targets},\"complete\":{info.Blocked == 0},\"blocked\":{blocks}}}";
+    }
+    if (v == 2 && info.Blocked > 0) {
+        let base = data.Total - info.Blocked;
+        coverage = info.Coverage(win.First - base, win.End - base);
+    }
+    let meta = $"\"page\":{page},\"coverage\":{coverage},\"diagnostics\":{errors}";
+    let reply = data.Results[0];
+    var fields = "";
+    if (v == 1) {
+        if (payload != "{}") { fields = "," + payload.SliceBytes(1, payload.ByteLength - 1); }
+    } else {
+        fields = $",\"ok\":{data.Code == 0},\"targets\":{info.Targets},\"diagnostics_total\":{info.Errors.Count}";
+        fields = fields + $",\"command\":{json.Quote(kind)}";
+        if (kind == "query") { fields = fields + $",\"work\":{data.Work},\"results\":{payload}"; }
+        else {
+            let state = json.Quote(reply.Resolution);
+            fields = fields + $",\"selection\":{reply.Selection},\"resolution\":{state},\"result\":{payload}";
+        }
+    }
+    let relevant = $"[{{{meta}{fields}}},{reply.Selection}]";
+    let inputs = Inputs(data.Snap, relevant, v)?;
+    return $"{{{header},\"inputs\":{inputs},{meta}{fields}}}";
+}
+
+string Paginate(Response data) throws Failure {
+    let budget = data.Args.Budget;
+    let first = First(data.Args, data.Key, data.Total)?;
+    let full = Decorate(data, Window(first, data.Total))?;
+    if (budget < 0 || full.ByteLength < budget) { return full; }
+    var lo = first;
+    var hi = data.Total;
+    var best = "";
+    while (lo + 1 < hi) {
+        let end = lo + (hi - lo) / 2;
+        let text = Decorate(data, Window(first, end))?;
+        if (text.ByteLength < budget) { lo = end; best = text; }
+        else { hi = end; }
+    }
+    if (best != "") { return best; }
+    let min = Decorate(data, Window(first, hi))?;
+    if (min.ByteLength < full.ByteLength) { throw Failure.Budget(min.ByteLength + 1); }
+    throw Failure.Budget(full.ByteLength + 1);
+}

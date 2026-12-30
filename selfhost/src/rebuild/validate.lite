@@ -1,0 +1,161 @@
+import std.path;
+import std.fs;
+import json;
+import semantics.source;
+
+void Exact(path.Path dir, List<string> names) throws Failure {
+    Regular(dir)?;
+    let items = fs.ReadDir(dir)?(Failure.Read);
+    Require(items.Count == names.Count, $"unexpected files or cache in {path.ToString(dir)}")?;
+    foreach (let entry in items) {
+        var known = false;
+        foreach (let name in names) { if (name == entry.Name) { known = true; } }
+        Require(known, $"unexpected {entry.Name} in {path.ToString(dir)}")?;
+        Regular(Join(dir, entry.Name)?)?;
+    }
+}
+
+void Configuration(json.Value config, bool noGc, bool summary) throws Failure {
+    Require(config.Get("profile").Text == "release" && config.Get("optimize").Text == "speed" &&
+            config.Get("debug").Text == "none" && config.Get("linker").Text == "lld" &&
+            config.Get("emit").Text == "exe" && config.Get("locked").Raw() == "true" &&
+            config.Get("test_runtime").Raw() == "false" && config.Get("mir_opt").Text == "on" &&
+            config.Get("reproducible").Raw() == "true" && config.Get("platform").Text == "windows-x64" &&
+            config.Get("no_gc").Raw() == $"{noGc}",
+            "wrong locked release configuration")?;
+    if (summary) {
+        Require(config.Get("cpu").Text == "x86-64" && config.Get("module").Text == "O2" &&
+                config.Get("machine").Raw() == "2", "wrong release CPU or optimization")?;
+    } else {
+        Require(config.Get("gc").Kind == "bool" && (!noGc || config.Get("gc").Raw() == "false"),
+                "wrong target GC mode")?;
+    }
+}
+
+void Actions(json.Value row) throws Failure {
+    let phases = row.Get("phases");
+    let tools = row.Get("commands");
+    let labels = ["emit", "object", "link"];
+    let reasons = ["fresh_analysis", "disabled", "disabled"];
+    let commands = ["opt", "llc", "link"];
+    Require(row.Get("cache").Text == "disabled" && phases.Count() == 3 && tools.Count() == 3,
+            "cache enabled or incomplete build")?;
+    var i = 0;
+    while (i < 3) {
+        let phase = phases.At(i);
+        let tool = tools.At(i);
+        Require(phase.Get("phase").Text == labels[i] && phase.Get("result").Text == "rebuilt" &&
+                phase.Get("reason").Text == reasons[i] && tool.Get("stage").Text == commands[i] &&
+                tool.Get("exit").Raw() == "0" && tool.Get("stdout_truncated").Raw() == "false" &&
+                tool.Get("stderr_truncated").Raw() == "false" &&
+                tool.Get("executable").Text == row.Get("toolchain").Get("files").Get(commands[i]).Get("file").Text,
+                $"missing fresh {labels[i]}")?;
+        i += 1;
+    }
+}
+
+void Inputs(Job job, json.Value row) throws Failure {
+    var args = ["--", path.ToString(Join(job.Root, "main.lite")?)];
+    if (job.Manifest != "") {
+        args = ["--project", path.ToString(Join(job.Root, job.Manifest)?), "--target", row.Get("target").Text];
+    }
+    let project = source.Load(args)?(Failure.Source);
+    let recorded = row.Get("inputs");
+    Require(project.Entries[0] == row.Get("module").Text && recorded.Count() == project.Files.Count,
+            "incomplete input coverage")?;
+    foreach (let item in project.Files) {
+        Require(fs.TextDigest(item.Text)?(Failure.Read) == recorded.Get(item.Path).Text,
+                $"wrong input {item.Path}")?;
+    }
+}
+
+List<string> Layers() {
+    return ["ir", "object", "exe", "map", "instances"];
+}
+
+path.Path Artifact(json.Value row, string layer) throws Failure {
+    return path.Parse(row.Get("artifacts").Get(layer).Text)?(Failure.Path);
+}
+
+void Products(path.Path dir, json.Value row, mut SetBuilder<string> seen) throws Failure {
+    let files = ["program.ll", "program.obj", "program.exe", "program.map", "instances.json", "verified.ll"];
+    Exact(dir, files)?;
+    let paths = row.Get("artifacts");
+    let hashes = row.Get("sha256");
+    Require(row.Get("output").Text == paths.Get("exe").Text && paths.Count() == 5 && hashes.Count() == 5 &&
+            row.Get("directory_id").Text == fs.FileIdentity(dir)?(Failure.Read), "invalid artifact set")?;
+    var i = 0;
+    foreach (let layer in Layers()) {
+        let file = Join(dir, files[i])?;
+        Require(paths.Get(layer).Text == path.ToString(file), $"wrong artifact path {layer}")?;
+        Check(file, hashes.Get(layer).Text)?;
+        Require(seen.Add(fs.FileIdentity(file)?(Failure.Read)), $"alias {layer}")?;
+        Require((fs.ReadPrefix(file, 1)?(Failure.Read)).Count == 1, $"empty {layer}")?;
+        i += 1;
+    }
+}
+
+void Validate(Build build) throws Failure {
+    let job = build.Job;
+    job.Tool.CheckPair()?;
+    Require(Read(Join(job.Root, "lite.toolchain.lock")?)? == job.Tool.Lock, "stage lock changed")?;
+    let result = build.Result;
+    let rows = result.Get("outputs");
+    let generation = result.Get("generation").Text;
+    Require(result.Get("version").Raw() == "2" && result.Get("backend").Text == "selfhost" &&
+            result.Get("ok").Raw() == "true" && result.Get("stage").Text == "complete" &&
+            result.Get("status").Text == "built" && result.Get("publication").Text == "published" &&
+            result.Get("cleanup").Text == "kept" && result.Get("cache").Get("enabled").Raw() == "false" &&
+            result.Get("jobs").Raw() == $"{job.Jobs}" && rows.Kind == "array" && rows.Count() == job.Names.Count &&
+            result.Get("targets").Raw() == rows.Raw() && generation.ByteLength == 34 && Prefix(generation, "v-"),
+            "incomplete publication")?;
+    Configuration(result.Get("configuration"), job.NoGc, true)?;
+    let base = Join(job.Root, ".lite")?;
+    Exact(base, ["build"])?;
+    let folder = Join(base, "build")?;
+    let entries = fs.ReadDir(folder)?(Failure.Read);
+    Require(entries.Count == 1 && entries[0].Name.ByteLength == 32, "unexpected build channels")?;
+    let channel = Join(folder, entries[0].Name)?;
+    Exact(channel, ["current.json", generation])?;
+    let dir = Join(channel, generation)?;
+    let pointer = Join(channel, "current.json")?;
+    let text = Read(pointer)?;
+    let manifest = json.Parse(text)?(Failure.Json);
+    Require(path.ToString(pointer) == result.Get("manifest").Text && text == Read(Join(dir, "build.json")?)? &&
+            manifest.Get("generation").Text == generation && manifest.Get("version").Raw() == "2" &&
+            manifest.Get("backend").Text == "selfhost" && manifest.Get("outputs").Count() == rows.Count() &&
+            manifest.Get("snapshot").Text == result.Get("snapshot").Text &&
+            manifest.Get("configuration").Raw() == result.Get("configuration").Raw(), "damaged build manifest")?;
+    var seen = SetBuilder<string>();
+    var allowed = ListBuilder<string>();
+    allowed.Add("build.json");
+    var i = 0;
+    foreach (let name in job.Names) {
+        let row = rows.At(i);
+        let staged = manifest.Get("outputs").At(i);
+        Require(row.Get("target").Text == name && row.Get("generation").Text == generation &&
+                row.Get("compiler").Text == job.Tool.Hash && row.Get("publication").Text == "published" &&
+                row.Get("ok").Raw() == "true" && row.Get("manifest").Text == path.ToString(pointer) &&
+                row.Get("status").Text == "built" && row.Get("stage").Text == "complete" &&
+                staged.Get("publication").Text == "staged" && staged.Count() == row.Count(), $"wrong target {name}")?;
+        foreach (let key in row.Keys()) {
+            if (key != "publication") {
+                Require(staged.Get(key).Raw() == row.Get(key).Raw(), $"manifest mismatch {name} {key}")?;
+            }
+        }
+        allowed.Add($"t{i}");
+        if (job.Jobs > 1) {
+            allowed.Add($"task-{i}.json");
+            let receipt = result.Get("timings").Get("tasks").At(i);
+            Check(Join(dir, $"task-{i}.json")?, receipt.Get("receipt").Text)?;
+            Require(receipt.Get("reaped").Raw() == "true" && receipt.Get("exit").Raw() == "0" &&
+                    result.Get("timings").Get("workers").Raw() == "2", $"incomplete worker {i}")?;
+        }
+        Configuration(row.Get("config"), job.NoGc, false)?;
+        Actions(row)?;
+        Inputs(job, row)?;
+        Products(Join(dir, $"t{i}")?, row, mut seen)?;
+        i += 1;
+    }
+    Exact(dir, List<string>.From(move allowed))?;
+}

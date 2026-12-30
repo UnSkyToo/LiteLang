@@ -1,0 +1,59 @@
+import std.io;
+import std.binary;
+
+int Read32(List<byte> bytes) {
+    return match (binary.ReadI32LE(bytes[..], 0)) {
+        Ok(value) => value,
+        Err(_) => 99
+    };
+}
+
+int Narrow(int value) {
+    return match (byte.FromInt(value)) {
+        Ok(b) => b.ToInt(),
+        Err(_) => -1
+    };
+}
+
+int Run(string mode) {
+    let n = mode.ByteLength;
+    if (mode == "a") { return 2147483647 + n; }
+    if (mode == "s") { return -2147483648 - n; }
+    if (mode == "m") { return 1073741824 * (n + 1); }
+    if (mode == "d") { return -2147483648 / -n; }
+    if (mode == "r") { return -2147483648 % -n; }
+    if (mode == "z") { return 1 / (n - 1); }
+    if (mode == "p") { return 1 % (n - 1); }
+    let high = b'\xFF';
+    let low = b'\x00';
+    let quotient = -7 / (n + 3);
+    let remainder = -7 % (n + 3);
+    print($"{high + b'\x01'} {low - high} {quotient} {remainder}");
+    print($"{Narrow(-1)} {Narrow(255)} {Narrow(256)}");
+    let word = Read32([low, low, low, b'\x80']);
+    let ones = Read32([high, high, high, high]);
+    print($"{word} {ones}");
+    var i = 0;
+    var dll = 0;
+    var both = 0;
+    while (i < 65536) {
+        let lo = i % 256;
+        let hi = i / 256;
+        let isDll = hi / 32 % 2 == 1;
+        let executable = lo / 2 % 2 == 1;
+        if (isDll) { dll += 1; }
+        if (isDll && executable) { both += 1; }
+        if (isDll != (i % 16384 >= 8192)) { return 97; }
+        if (executable != (i % 4 >= 2)) { return 98; }
+        i += 1;
+    }
+    print($"{dll} {both}");
+    return 0;
+}
+
+int Main() {
+    return match (io.ReadStdinUtf8()) {
+        Ok(mode) => Run(mode),
+        Err(_) => 99
+    };
+}

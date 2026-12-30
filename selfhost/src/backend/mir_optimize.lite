@@ -1,0 +1,79 @@
+import semantics.check;
+
+// Fold only immediately adjacent fresh integer definitions. An intervening
+// write, projection, conversion, loan, or transfer removes the proof.
+int? MFoldLiteral(check.CoreInput w, MInst inst, MArg arg) {
+    if (!MPresent(inst.Out) || inst.Out.Root != arg.Place.Root ||
+        inst.Out.Path.Count != 0 || arg.Place.Path.Count != 0 ||
+        inst.Out.Type != arg.Place.Type || w.Info(inst.Out.Type).Name != "int") { return None; }
+    match (arg.Mode) {
+        MMode.Move => { return None; }
+        MMode.Mut => { return None; }
+        MMode.Copy => {}
+        MMode.Read => {}
+    }
+    return match (inst.Op) {
+        MOp.Integer(n) => Some(n),
+        MOp.Text(_) => None, MOp.Unary(_) => None, MOp.Binary(_) => None, MOp.Convert => None,
+        MOp.Assign => None, MOp.Replace => None, MOp.Record => None, MOp.Variant(_) => None,
+        MOp.Allocate => None, MOp.Address(_) => None, MOp.Invoke(_) => None, MOp.Tag => None,
+        MOp.Reserve(_) => None, MOp.Activate(_) => None, MOp.Cancel(_) => None, MOp.EndLoan(_) => None,
+        MOp.End => None, MOp.Retain => None, MOp.Release => None, MOp.ReleaseIfLive => None,
+        MOp.Root => None, MOp.Unroot => None
+    };
+}
+
+int? MFoldComparison(string op, int a, int b) {
+    var result = false;
+    if (op == "<") { result = a < b; }
+    else if (op == "<=") { result = a <= b; }
+    else if (op == ">") { result = a > b; }
+    else if (op == ">=") { result = a >= b; }
+    else if (op == "==") { result = a == b; }
+    else if (op == "!=") { result = a != b; }
+    else { return None; }
+    if (result) { return Some(1); }
+    return Some(0);
+}
+
+type MFoldResult { MirBody Body; int Count; }
+
+MFoldResult MFold(check.CoreInput w, MirBody body) {
+    var output = ListBuilder<MInst>();
+    var copied = 0;
+    var replaced = DictionaryBuilder<int, MInst>();
+    foreach (let block in body.Blocks) {
+        var i = block.First + 2;
+        while (i < block.End) {
+            let at = i;
+            let inst = body.Code[i];
+            i += 1;
+            if (inst.Args.Count != 2 || w.Info(inst.Out.Type).Name != "bool") { continue; }
+            if (inst.Args[0].Place.Root == inst.Args[1].Place.Root) { continue; }
+            match (inst.Op) {
+                MOp.Binary(op) => {
+                    if (let left = MFoldLiteral(w, body.Code[at - 2], inst.Args[0])) {
+                        if (let right = MFoldLiteral(w, body.Code[at - 1], inst.Args[1])) {
+                            if (let n = MFoldComparison(op, left, right)) {
+                                replaced.Add(at, MInst(MOp.Integer(n), inst.Out, List<MArg>(),
+                                                       inst.At, "fold_integer_comparison:" + op));
+                            }
+                        }
+                    }
+                }
+                MOp.Integer(_) => {} MOp.Text(_) => {} MOp.Unary(_) => {} MOp.Convert => {}
+                MOp.Assign => {} MOp.Replace => {} MOp.Record => {} MOp.Variant(_) => {}
+                MOp.Allocate => {} MOp.Address(_) => {} MOp.Invoke(_) => {} MOp.Tag => {}
+                MOp.Reserve(_) => {} MOp.Activate(_) => {} MOp.Cancel(_) => {} MOp.EndLoan(_) => {}
+                MOp.End => {} MOp.Retain => {} MOp.Release => {} MOp.ReleaseIfLive => {}
+                MOp.Root => {} MOp.Unroot => {}
+            }
+        }
+    }
+    if (replaced.Count == 0) { return MFoldResult(body, 0); }
+    foreach (let inst in body.Code) {
+        output.Add(replaced.TryGet(copied) ?? inst);
+        copied += 1;
+    }
+    return MFoldResult(body with { Code = List<MInst>.From(move output) }, replaced.Count);
+}

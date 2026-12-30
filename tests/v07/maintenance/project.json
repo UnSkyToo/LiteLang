@@ -1,0 +1,13 @@
+{
+  "files": {
+    "lite.toml": "[project]\nname = \"maintain\"\nsource = \"src\"\n[targets]\none = \"one\"\ntwo = \"two\"\n",
+    "src/lib/add.lite": "pub int Bump(int n) { return n + 1; }\n",
+    "src/one/main.lite": "import lib;\nint Main() { return lib.Bump(40); }\n",
+    "src/two/main.lite": "import lib;\nint Main() { return lib.Bump(41); }\n"
+  },
+  "rename": {
+    "to": "Advance",
+    "spans": {"src/lib/add.lite": [8, 12], "src/one/main.lite": [36, 40], "src/two/main.lite": [36, 40]}
+  },
+  "exit": {"one": 41, "two": 42}
+}

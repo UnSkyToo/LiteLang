@@ -1,0 +1,48 @@
+import backend;
+import semantics.check;
+import semantics.source;
+
+// This client can only move an analysis into the gate. It cannot provide a
+// replacement instance list, an ABI, or a claimed verification result.
+backend.NativeResult Compile(move check.World analysis, bool noGc) throws backend.Failure {
+    let options = backend.NativeOptions(noGc, false, false, true, false, "", 0, 4096, "", "");
+    let target = backend.RequireCheckedTarget(move analysis, options)?;
+    let verified = backend.Lower(move target)?;
+    return backend.Emit(verified);
+}
+
+bool Test(source.Project project, bool library, bool noGc, int expected, string reason) {
+    let analysis = check.Analyze(project, true, library);
+    return match (Compile(move analysis, noGc)) {
+        Ok(result) => expected == 0 && result.Status == 0 && result.Ir != "" && result.Instances != "",
+        Err(failure) => match (failure) {
+            backend.Failure.Stopped(result) => result.Status == expected && result.Message == reason &&
+                result.Ir == "" && result.Mir == "" && result.Instances == ""
+        }
+    };
+}
+
+int Run() throws source.SourceError {
+    let text = "int Main() { return 42; }\n";
+    let files = source.Memory(Dictionary {
+        "lite.toml": "[project]\nname = \"sample\"\nsource = \"src\"\n[targets]\na = \"a\"\nb = \"b\"\n",
+        "src/a/main.lite": text, "src/b/main.lite": text
+    });
+    let all = source.LoadFrom(files, ["--project", "lite.toml", "--all-targets"])?;
+    let one = source.LoadFrom(files, ["--project", "lite.toml", "--target", "b"])?;
+    let simple = source.LoadFrom(source.Memory(Dictionary { "main.lite": text }), ["main.lite"])?;
+    let bad = source.LoadFrom(source.Memory(Dictionary {
+        "main.lite": "int Other() { return false; }\n" + text
+    }), ["main.lite"])?;
+    if (!Test(one, false, true, 0, "")) { return 1; }
+    if (!Test(all, false, true, 2, "expected exactly one entry")) { return 2; }
+    if (!Test(simple, true, true, 2, "expected exactly one entry")) { return 3; }
+    if (!Test(simple, false, false, 2, "inconsistent GC policy")) { return 4; }
+    if (!Test(bad, false, true, 1, "source rejected")) { return 5; }
+    if (!Test(simple, false, true, 0, "")) { return 6; }
+    return 0;
+}
+
+int Main() {
+    return match (Run()) { Ok(code) => code, Err(_) => 7 };
+}

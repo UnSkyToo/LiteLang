@@ -1,0 +1,9 @@
+{"name":"semicolon","text":"\ufeff// 中文🦀\r\nint Main() { let a = 42 // a\r\nreturn a }","fixed":"\ufeff// 中文🦀\r\nint Main() { let a = 42; // a\r\nreturn a; }","groups":2}
+{"name":"paren","text":"int F(int n) { return n; } int Main() { return F(42; }","fixed":"int F(int n) { return n; } int Main() { return F(42); }","groups":1}
+{"name":"nested","text":"int F(int n) { return n; } int Main() { return F(F(42; }","groups":0}
+{"name":"gap","text":"int Main() { let divisor = ; return 12 / divisor; }","groups":0}
+{"name":"no-grant","text":"mutable type Box { mut int N; } int Main() { let x = Box(42); x.N = 0; return x.N; }","groups":0}
+{"name":"throw","text":"enum E { Bad } type Box { int N; } Box Read() throws E { return Box(42); } int Get() throws E { return Read()?.N; } int Main() { return match (Get()) { Ok(x) => x, Err(_) => 1 }; }","fixed":"enum E { Bad } type Box { int N; } Box Read() throws E { return Box(42); } int Get() throws E { return (Read()?).N; } int Main() { return match (Get()) { Ok(x) => x, Err(_) => 1 }; }","groups":1}
+{"name":"error-type","text":"enum E { Bad } enum Other { Stop } type Box { int N; } Box Read() throws E { return Box(42); } int Get() throws Other { return Read()?.N; } int Main() { return 42; }","groups":0}
+{"name":"option","text":"enum E { Bad } type Box { int N; } Box? Read() throws E { return Some(Box(42)); } int Get() throws E { return Read()?.N ?? 0; } int Main() { return 42; }","groups":0}
+{"name":"remaining-error","text":"int Bad() { return true; } int Main() { return 42 }","fixed":"int Bad() { return true; } int Main() { return 42; }","groups":1,"remaining":true}

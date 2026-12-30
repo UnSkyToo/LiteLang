@@ -1,0 +1,246 @@
+import semantics.check;
+import json;
+
+check.Site ContextScope(check.World w, int def) {
+    let scope = check.ViewScopeAt(w, check.ViewSymbolScope(w, def));
+    if (scope.Kind == "module") {
+        let file = check.ViewLocation(w, def).File;
+        return check.Site(file, 0, check.ViewProject(w).Files[file].Text.ByteLength);
+    }
+    return check.Site(scope.File, scope.Start, scope.End);
+}
+
+string ContextGenerics(check.World w, check.Decl d) {
+    var params = ListBuilder<string>();
+    var bounds = ListBuilder<string>();
+    foreach (let id in d.Params) {
+        var kind = "value";
+        if (check.ViewDeclAt(w, id).Borrowed) { kind = "borrow"; }
+        let name = json.Quote(check.ViewName(w, id));
+        params.Add($"{{\"name\":{name},\"constraint\":\"{kind}\"}}");
+        var items = ListBuilder<string>();
+        foreach (let req in d.Bounds) {
+            if (req.Param == id) { items.Add(json.Quote(check.ViewDisplay(w, req.Bound))); }
+        }
+        if (items.Count > 0) { bounds.Add($"{{\"parameter\":{name},\"bounds\":{NameArray(items)}}}"); }
+    }
+    return $",\"type_parameters\":{NameArray(params)},\"constraints\":{NameArray(bounds)}";
+}
+
+string ContextEffects(check.World w, int def) {
+    let body = check.ViewFunction(w, def);
+    let p = check.ViewProject(w);
+    let file = check.ViewLocation(w, def).File;
+    var targets = p.Files[file].Targets;
+    if (!p.Manifest) { targets = [NameEntry(p)]; }
+    var condition = ListBuilder<string>();
+    var seen = SetBuilder<string>();
+    var indirect = false;
+    if (body >= 0) {
+        foreach (let site in check.ViewCallSites(w)) {
+            if (site.File != file) { continue; }
+            if (let call = check.ViewCall(w, site)) {
+                if (call.Body != body) { continue; }
+                foreach (let method in call.Contracts) {
+                    let name = check.ViewName(w, NameOwner(w, method)) + "." + check.ViewName(w, method);
+                    if (seen.Add(name)) { condition.Add(json.Quote(name)); }
+                }
+                if (let value = check.ViewLocal(w, check.ViewLookup(w, call.Target))) {
+                    if (let ty = check.ViewType(w, value.Type)) {
+                        if (ty.Name == "fn") { indirect = true; }
+                    }
+                }
+            }
+        }
+    }
+    if (indirect) { condition.Add("\"indirect\""); }
+    let conditional = NameArray(condition);
+    var byTarget = StringBuilder();
+    var prior = "";
+    var same = true;
+    foreach (let target in targets) {
+        var fields = "";
+        var i = 0;
+        while (i < check.ViewInstanceCount(w)) {
+            let item = check.ViewInstanceAt(w, i);
+            if (item.Body == body && (!p.Manifest || item.Target == target)) {
+                let summary = TEffects(check.ViewEffectAt(w, i), conditional);
+                if (fields != "" && fields != summary) { fields = ""; break; }
+                fields = summary;
+            }
+            i += 1;
+        }
+        var value = "null";
+        if (fields != "") { value = "{" + fields + "}"; }
+        if (prior != "") { byTarget.Append(","); if (prior != value) { same = false; } }
+        prior = value;
+        byTarget.Append(TField(target, value));
+    }
+    if (same && prior != "" && prior != "null") { return "," + prior.SliceBytes(1, prior.ByteLength - 1); }
+    return ",\"effects\":null,\"by_target\":{" + string.From(move byTarget) + "}";
+}
+
+string ContextContract(check.World w, int def) {
+    let s = check.ViewSymbolAt(w, def);
+    let d = check.ViewDeclAt(w, def);
+    let kind = s.Kind;
+    var fields = $"\"public\":{s.Public}";
+    if (kind == "function" || kind == "method") {
+        fields = fields + ContextGenerics(w, d) + "," + TSignature(w, d, true);
+        if (kind == "method") { fields = fields + "," + TStr("receiver", d.Mode); }
+        fields = fields + ContextEffects(w, def);
+    } else if (kind == "type" || kind == "enum" || kind == "interface") {
+        fields = fields + ContextGenerics(w, d);
+        if (kind != "interface") { fields = fields + $",\"key\":{d.IsKey}"; }
+        if (kind == "type") {
+            let tree = check.ViewProject(w).Files[s.File].Tree;
+            var construct = false;
+            foreach (let edge in d.Node.Children) {
+                if (check.Child(tree, edge.Child).Kind == "Constructor") { construct = true; }
+            }
+            fields = fields + $",\"implements\":{TList(w, d.Implements)},\"mutable\":{d.Mutable}," +
+                     $"\"unique\":{d.Unique},\"public_constructor\":{construct}";
+        }
+    } else if (kind == "variant") {
+        fields = fields + ",\"payload\":" + TNull(check.ViewDisplay(w, d.Type));
+    } else if (kind == "local" || kind == "field" || kind == "parameter") {
+        fields = fields + ",\"type\":" + TNull(TDeclarationType(w, def));
+        if (kind == "local") { fields = fields + ",\"scope\":" + TPlace(w, ContextScope(w, def)); }
+        if (kind == "field") { fields = fields + $",\"mutable\":{d.Mutable}"; }
+        if (kind == "parameter") { fields = fields + "," + TStr("mode", d.Mode); }
+    }
+    return "{" + fields + "}";
+}
+
+string ContextDescription(check.World w, int def) {
+    return TExtend(NameSymbol(w, def), TField("contract", ContextContract(w, def)));
+}
+
+List<int> ContextOccupied(check.World w, int def) {
+    let s = check.ViewSymbolAt(w, def);
+    let files = check.ViewProject(w).Files;
+    let scope = ContextScope(w, def);
+    var ids = ListBuilder<NameOrder>();
+    var i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        let other = check.ViewSymbolAt(w, i);
+        let id = i;
+        i += 1;
+        if (id == def || files[s.File].Module != files[other.File].Module) { continue; }
+        let kind = other.Kind;
+        var relevant = false;
+        if (s.Kind == "function") {
+            relevant = kind == "function" || kind == "type" || kind == "enum" || kind == "interface" || kind == "alias";
+        } else if (s.Kind == "local" || s.Kind == "parameter") {
+            if (kind == "alias") { relevant = other.File == s.File; }
+            if (kind == "local" || kind == "parameter" || kind == "type_parameter") {
+                let region = ContextScope(w, id);
+                relevant = TContains(scope, region) || TContains(region, scope);
+            }
+        }
+        if (relevant) { ids.Add(NameDeclOrder(w, id)); }
+    }
+    return NameOrdered(move ids);
+}
+
+string ContextReference(check.World w, int index, bool expanded, bool signature) {
+    let u = check.ViewUseAt(w, index);
+    let symbol = check.Site(u.File, u.Start, u.End);
+    var at = symbol;
+    var row = NameSite(w, index);
+    let owner = check.ViewScopeAt(w, check.ViewUseScope(w, index)).Owner;
+    if (owner >= 0) { row = TExtend(row, TStr("caller", NameQualified(w, owner))); }
+    if (expanded || signature) {
+        foreach (let node in TPath(w, symbol)) {
+            if (node.Kind != "Call" && node.Kind != "Shared") { continue; }
+            if (let call = check.ViewCall(w, check.At(u.File, node))) {
+                if (call.Target != symbol) { continue; }
+                at = call.At;
+                var args = ListBuilder<string>();
+                foreach (let arg in TArguments(w, call)) {
+                    args.Add($"{{\"mode\":\"{arg.Mode}\",\"site\":{TPlace(w, arg.At)}}}");
+                }
+                let handling = THandling(w, at);
+                row = TExtend(row, TField("call", TPlace(w, at)) + "," + TField("arguments", NameArray(args)) +
+                              "," + TStr("error_handling", handling));
+                if (handling == "map") {
+                    let tree = check.ViewProject(w).Files[at.File].Tree;
+                    foreach (let parent in TPath(w, at)) {
+                        if (parent.Kind != "Propagate" || check.At(at.File, check.Part(tree, parent, "target")) != at) {
+                            continue;
+                        }
+                        let mapping = check.Part(tree, parent, "mapping");
+                        let site = check.At(at.File, mapping);
+                        row = TExtend(row, $"\"mapping\":{{\"name\":{json.Quote(mapping.Data)},\"site\":{TPlace(w, site)}}}");
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (expanded) { row = TExtend(row, TField("snippet", TSnippet(w, at))); }
+    return row;
+}
+
+Answer Context(check.World w, Question q, string semantic) {
+    let ids = NameSelect(w, q.Symbol, q.File, q.Offset);
+    let hit = NameHit(w, q.File, q.Offset);
+    let pick = NameLookup(w, ids, hit, q.Offset);
+    var intent = q.Value("--intent");
+    var level = q.Value("--level");
+    if (intent == "") { intent = "inspect"; }
+    if (level == "") {
+        level = "direct";
+        if (intent == "inspect") { level = "summary"; }
+    }
+    let expanded = level == "expanded";
+    var out = StringBuilder();
+    out.Append($"{{\"resolution\":\"{pick.Status}\",{pick.Fields},\"intent\":\"{intent}\",\"level\":\"{level}\"");
+    if (semantic != "") { out.Append("," + semantic); }
+    let def = pick.Def;
+    var skip = level == "summary";
+    var conflicts = List<int>();
+    if (def >= 0) {
+        let kind = check.ViewKind(w, def);
+        out.Append(",\"contract\":" + ContextContract(w, def));
+        if (intent == "rename") {
+            conflicts = ContextOccupied(w, def);
+            let external = check.ViewSymbolAt(w, def).Public;
+            out.Append($",\"rename\":{{\"scope\":{TPlace(w, ContextScope(w, def))}," +
+                       $"\"external_callers_unverified\":{external},\"new_name_checked\":false,\"potential_conflicts\":{conflicts.Count}}}");
+        }
+        if (expanded) {
+            let lookup = NameExplain(w, hit, def, pick.Status);
+            if (lookup != "") { out.Append(",\"lookup\":" + lookup); }
+        }
+        if (!skip && (kind == "interface" || kind == "enum" || kind == "type")) {
+            var members = ListBuilder<string>();
+            foreach (let id in check.ViewDeclAt(w, def).Members) { members.Add(ContextDescription(w, id)); }
+            out.Append(",\"members\":" + NameArray(members));
+            if (kind == "interface") {
+                out.Append(",\"implementations\":" + NameImplementations(w, def, -1));
+                out.Append(",\"instances\":" + NameDispatches(w, def, -1));
+            }
+            if (kind == "enum" && intent == "extend") { out.Append(",\"matches\":" + ContextMatches(w, def)); }
+            if (intent == "extend") { skip = true; }
+        }
+    }
+    var status = "known";
+    if (pick.Status != "resolved") { status = "blocked"; }
+    else if (!skip) {
+        var rows = ListBuilder<string>();
+        let signature = intent == "change-signature";
+        foreach (let index in NameReferences(w, def, pick.Builtin)) {
+            let u = check.ViewUseAt(w, index);
+            if (signature && u.Role != "call" && u.Role != "construct") { continue; }
+            rows.Add(ContextReference(w, index, expanded, signature));
+        }
+        out.Append(",\"references\":" + NameArray(rows));
+        if (expanded && def >= 0) {
+            if (intent == "rename") { out.Append(",\"potential_conflicts\":" + NameSymbols(w, conflicts, "")); }
+            out.Append(ContextGraph(w, def));
+        }
+    }
+    out.Append("}");
+    return Answer(pick.Status, status, string.From(move out));
+}

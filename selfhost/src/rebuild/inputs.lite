@@ -1,0 +1,223 @@
+import std.path;
+import std.env;
+import std.fs;
+import semantics.source;
+
+path.Path Join(path.Path root, string leaf) throws Failure {
+    return path.Join(root, leaf)?(Failure.Path);
+}
+
+path.Path Parent(path.Path file) throws Failure {
+    if (let parent = path.Parent(file)) { return parent; }
+    throw Failure.Invalid("missing parent directory");
+}
+
+path.Path Resolve(path.Path root, string relative) throws Failure {
+    return source.Absolute(root, relative)?(Failure.Source);
+}
+
+void Regular(path.Path file) throws Failure {
+    match (fs.IsReparsePoint(file)) {
+        Ok(link) => { if (link) { throw Failure.Invalid($"linked input {path.ToString(file)}"); } }
+        Err(e) => { throw Failure.Source(source.Failure(path.ToString(file), e)); }
+    }
+}
+
+string Read(path.Path file) throws Failure {
+    Regular(file)?;
+    match (fs.ReadUtf8(file, 67108864)) {
+        Ok(s) => { return s; }
+        Err(e) => { throw Failure.Source(source.Failure(path.ToString(file), e)); }
+    }
+}
+
+string Digest(path.Path file) throws Failure {
+    Regular(file)?;
+    match (fs.FileDigest(file)) {
+        Ok(s) => { return s; }
+        Err(e) => { throw Failure.Source(source.Failure(path.ToString(file), e)); }
+    }
+}
+
+void Require(bool valid, string message) throws Failure {
+    if (!valid) { throw Failure.Invalid(message); }
+}
+
+void Check(path.Path file, string expected) throws Failure {
+    Require(expected.ByteLength == 64 && Digest(file)? == expected, $"digest mismatch {path.ToString(file)}")?;
+}
+
+void Write(path.Path file, string text) throws Failure {
+    fs.WriteUtf8(file, text, fs.WriteMode.CreateNew)?(Failure.Write);
+}
+
+void Save(string file, string text) throws Failure {
+    Write(path.Parse(file)?(Failure.Path), $"{text}\n")?;
+}
+
+path.Path Fresh(path.Path root, string leaf) throws Failure {
+    let dir = Join(root, leaf)?;
+    Require(fs.Generation(dir)?(Failure.Read) == "", $"existing {leaf}")?;
+    fs.EnsureDirectory(dir)?(Failure.Write);
+    Regular(dir)?;
+    Require((fs.ReadDir(dir)?(Failure.Read)).Count == 0, $"polluted {leaf}")?;
+    return dir;
+}
+
+path.Path Evidence(path.Path project) throws Failure {
+    let name = env.Get("LITE_VERIFY_ROOT")?(Failure.Env) ?? (env.Get("TEMP")?(Failure.Env) ?? "");
+    Require(name != "", "set LITE_VERIFY_ROOT outside the project")?;
+    let root = Resolve(env.CurrentDirectory()?(Failure.Env), name)?;
+    let id = fs.FileIdentity(project)?(Failure.Read);
+    var dir = root;
+    while (true) {
+        match (fs.FileIdentity(dir)) {
+            Ok(found) => { Require(found != id, "evidence root inside project")?; Regular(dir)?; }
+            Err(e) => {
+                match (e) {
+                    fs.FsError.NotFound(_) => {}
+                    fs.FsError.Denied(_) => { throw Failure.Read(e); }
+                    fs.FsError.InvalidUtf8(_) => { throw Failure.Read(e); }
+                    fs.FsError.TooLarge(_) => { throw Failure.Read(e); }
+                    fs.FsError.InvalidLimit(_) => { throw Failure.Read(e); }
+                    fs.FsError.WrongKind(_) => { throw Failure.Read(e); }
+                    fs.FsError.System(_) => { throw Failure.Read(e); }
+                    fs.FsError.InvalidName => { throw Failure.Read(e); }
+                }
+            }
+        }
+        if (let next = path.Parent(dir)) { dir = next; }
+        else { break; }
+    }
+    fs.EnsureDirectory(root)?(Failure.Write);
+    let reserved = fs.CreateTempDirIn(root, "verify-")?(Failure.Temp);
+    return fs.KeepTempDir(move reserved)?(Failure.Temp);
+}
+
+type Input {
+    string Name;
+    string Text;
+}
+
+void Collect(path.Path root, string relative, mut ListBuilder<Input> files,
+             mut SetBuilder<string> ids, int depth) throws Failure {
+    Require(depth <= 128, "source tree too deep")?;
+    let directory = Resolve(root, relative)?;
+    Regular(directory)?;
+    foreach (let entry in fs.ReadDir(directory)?(Failure.Read)) {
+        let file = Join(directory, entry.Name)?;
+        let name = $"{relative}/{entry.Name}";
+        match (entry.Kind) {
+            fs.EntryKind.Directory => {
+                Require(entry.Name != ".lite" && entry.Name != "cache", $"unexpected cache {name}")?;
+                Collect(root, name, mut files, mut ids, depth + 1)?;
+            }
+            fs.EntryKind.File => {
+                let n = name.ByteLength;
+                Require(n > 5 && name.IsBoundary(n - 5) && name.ViewBytes(n - 5, n).Equals(".lite"),
+                        $"unexpected non-source input {name}")?;
+                Require(ids.Add(fs.FileIdentity(file)?(Failure.Read)), $"aliased input {name}")?;
+                files.Add(Input(name, Read(file)?));
+            }
+            fs.EntryKind.ReparsePoint => { throw Failure.Invalid($"linked input {name}"); }
+            fs.EntryKind.Other => { throw Failure.Invalid($"unexpected input {name}"); }
+        }
+    }
+}
+
+List<Input> Sources(path.Path root, string name) throws Failure {
+    var files = ListBuilder<Input>();
+    var ids = SetBuilder<string>();
+    Collect(root, name, mut files, mut ids, 0)?;
+    Require(files.Count > 0, $"empty {name}")?;
+    return List<Input>.From(move files);
+}
+
+type Project {
+    path.Path Root;
+    string Name;
+    string Manifest;
+    string Lock;
+    source.Selection Selection;
+    List<Input> Files;
+    List<string> Targets;
+    bool NoGc;
+    string Generated;
+    List<Input> Standard;
+    string Embed;
+}
+
+Project Freeze(Request request) throws Failure {
+    let file = Resolve(env.CurrentDirectory()?(Failure.Env), request.Project)?;
+    let root = Parent(file)?;
+    Regular(root)?;
+    let name = path.FileName(file);
+    let manifest = Read(file)?;
+    let selection = source.ParseManifest(name, manifest)?(Failure.Source);
+    let lock = Read(Join(root, "lite.toolchain.lock")?)?;
+    let compiler = (selection.Entries.TryGet("lexer") ?? "") == "cmd.lexer";
+    var targets = selection.Targets;
+    var generated = "";
+    var standard = List<Input>();
+    var embed = "";
+    if (request.Stage == "lexer") {
+        Require(compiler, "expected lexer = cmd.lexer")?;
+        targets = ["lexer"];
+    }
+    if (request.Stage == "full") {
+        let names = ["checker", "lexer", "lite", "native", "parser", "resolver"];
+        Require(targets.Count == names.Count, "full requires exactly six compiler targets")?;
+        foreach (let key in names) {
+            Require((selection.Entries.TryGet(key) ?? "") == $"cmd.{key}", $"expected {key} = cmd.{key}")?;
+        }
+        generated = $"{selection.Source}/semantics/builtin/sources.lite";
+        let parent = Parent(root)?;
+        standard = Sources(parent, "std")?;
+        let tool = Resolve(parent, "bootstrap/embed.lite")?;
+        Check(tool, "d4700ff5492fdb49eed4b9f8a88017be62ff2d9f6b5db3381f3740161e5d50ea")?;
+        embed = Read(tool)?;
+    }
+    if (request.NativeTarget != "") {
+        Require(selection.Entries.ContainsKey(request.NativeTarget), "unknown --native-target")?;
+    }
+    let files = Sources(root, selection.Source)?;
+    return Project(root, name, manifest, lock, selection, files, targets,
+                   compiler || selection.Build.Gc == "forbid", generated, standard, embed);
+}
+
+void CopyFiles(path.Path root, List<Input> files, bool reverse, string skip) throws Failure {
+    var i = 0;
+    while (i < files.Count) {
+        var index = i;
+        if (reverse) { index = files.Count - i - 1; }
+        let item = files[index];
+        i += 1;
+        if (item.Name == skip) { continue; }
+        let to = Resolve(root, item.Name)?;
+        fs.EnsureDirectory(Parent(to)?)?(Failure.Write);
+        Write(to, item.Text)?;
+    }
+}
+
+void Recheck(path.Path root, string directory, List<Input> inputs, string generated) throws Failure {
+    var expected = DictionaryBuilder<string, string>();
+    foreach (let input in inputs) { expected.Add(input.Name, input.Text); }
+    let actual = Sources(root, directory)?;
+    var count = expected.Count;
+    if (generated != "" && !expected.ContainsKey(generated)) { count += 1; }
+    Require(actual.Count == count, $"input set changed {directory}")?;
+    foreach (let item in actual) {
+        if (item.Name == generated) {
+            Check(Resolve(root, generated)?, "34d30b63fc72262b4a4a70107e267590be0149c3e58aa4a7ac63f2f11655835b")?;
+        }
+        if (item.Name != generated || expected.ContainsKey(item.Name)) {
+            Require(expected.ContainsKey(item.Name) && expected[item.Name] == item.Text, $"changed {item.Name}")?;
+        }
+    }
+}
+
+void Unchanged(Project p, path.Path root, string lock, string generated) throws Failure {
+    Require(Read(Join(root, p.Name)?)? == p.Manifest, "manifest changed")?;
+    Require(Read(Join(root, "lite.toolchain.lock")?)? == lock, "lock changed")?;
+    Recheck(root, p.Selection.Source, p.Files, generated)?;
+}

@@ -221,6 +221,6 @@ def suite_for(project):
     old = ["lexer", "parser", "resolver"]
     suite = [*file_cases(), *integration_cases(), *negative_cases(), *unused_error_cases(),
              *project_cases(LEGACY, "v04", old),
-             *project_cases(project, "selfhost", old + ["checker", "native"])]
+             *project_cases(project, "selfhost", old + ["checker", "native", "lite"])]
     check_inventory(suite)
     return suite

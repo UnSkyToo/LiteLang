@@ -1,0 +1,246 @@
+import inspect;
+import workspace;
+import json;
+import semantics.source;
+import semantics.check;
+import std.fs;
+import std.io;
+
+type Output { int Code; string Text; }
+
+string Selection(Question q) {
+    if (q.Has("--diagnostic")) { return $"{{\"diagnostic_ref\":{json.Quote(q.Value("--diagnostic"))}}}"; }
+    if (q.Symbol != "") { return $"{{\"symbol\":{json.Quote(q.Symbol)}}}"; }
+    if (q.File < 0) { return "null"; }
+    let file = json.Quote(q.Snap.Project.Files[q.File].Path);
+    if (q.End >= 0) { return $"{{\"file\":{file},\"start\":{q.Offset},\"end\":{q.End}}}"; }
+    if (q.Offset >= 0) { return $"{{\"file\":{file},\"offset\":{q.Offset}}}"; }
+    return $"{{\"file\":{file}}}";
+}
+
+workspace.Snapshot Open(Request r) throws source.SourceError {
+    let options = inspect.Options(r.NoGc);
+    if (r.Kind == "query" && r.Rule != "") {
+        match (json.Parse(r.Rule)) {
+            Ok(group) => {
+                var names = ListBuilder<string>();
+                var i = 0;
+                while (i < group.Count()) { names.Add(group.At(i).Text); i += 1; }
+                return workspace.OpenGroup(r.Inputs, List<string>.From(move names), options)?;
+            }
+            Err(_) => { throw source.SourceError.Failure("invalid targets"); }
+        }
+    }
+    return workspace.Open(r.Inputs, options)?;
+}
+
+Reply AnswerOne(check.World w, Question q, string id) throws Failure {
+    let answer = {
+        if (q.Kind == "context" || NewQuery(q.Kind, "")) { yield Typed(w, q); }
+        yield Names(w, q);
+    };
+    if (answer.Status == "invalid_request" || answer.Status == "stale_reference") {
+        var message = answer.Result;
+        match (json.Parse(message)) {
+            Ok(value) => { if (value.Kind == "string") { message = value.Text; } }
+            Err(_) => {}
+        }
+        if (answer.Status == "stale_reference" || q.Has("--diagnostic")) { throw Failure.Stale(message); }
+        throw Failure.Invalid(message);
+    }
+    let body = json.Parse(answer.Result)?(Failure.Encoding);
+    if (body.Kind != "object") { throw Failure.Internal("expected semantic object"); }
+    var status = answer.Status;
+    if (status == "") { status = "resolved"; }
+    var n = Rows(body, q.Version, id != "");
+    if (q.Version == 1 && n == 0 && answer.Status == "resolved") {
+        var table = false;
+        foreach (let key in body.Keys()) {
+            if (PagedField(key, 1) && body.Get(key).Kind == "array") { table = true; }
+        }
+        if (!table) { n = 1; }
+    }
+    return Reply(id, q.Kind, status, answer.Reliability, Selection(q), body, n);
+}
+
+Output Offline(Request r) throws Failure {
+    if (r.Cursor != "") { throw Failure.Cursor; }
+    let result = Rule(r.Rule)?;
+    let selection = $"{{\"code\":{json.Quote(r.Rule)}}}";
+    let page = Page(0, 0, 0, "");
+    let header = "\"version\":2,\"command\":\"explain\",\"ok\":true,\"resolution\":\"resolved\"";
+    let text = $"{{{header},\"result\":{result},\"selection\":{selection},\"diagnostics\":[],\"diagnostics_total\":0,\"page\":{page}}}";
+    if (r.Budget >= 0 && text.ByteLength >= r.Budget) { throw Failure.Budget(text.ByteLength + 1); }
+    return Output(0, text);
+}
+
+unique mutable type Work {
+    mut int Analyses;
+    mut int Bodies;
+
+    mut check.World Analyze(workspace.Snapshot snap, bool noGc) {
+        this.Analyses += 1;
+        let w = check.Analyze(snap.Project, noGc, false);
+        this.Bodies += check.ViewBodyChecks(w);
+        return move w;
+    }
+
+    string Report(workspace.Snapshot snap) {
+        let load = $"\"reads\":{snap.Reads},\"listings\":{snap.Listings},\"parses\":{snap.Parses}";
+        return $"{{{load},\"analyses\":{this.Analyses},\"body_checks\":{this.Bodies}}}";
+    }
+}
+
+Output Evaluate(Request r, workspace.Snapshot snap) throws Failure {
+    var questions = ListBuilder<Question>();
+    foreach (let a in r.Questions) { questions.Add(Locate(r, snap, a)?); }
+    var work = Work(0, 0);
+    let w = work.Analyze(snap, r.NoGc);
+    if (!check.ViewValid(w)) { throw Failure.Internal("inconsistent semantic records"); }
+    let all = r.Inputs.Count == 3 && r.Inputs[2] == "--all-targets";
+    var gaps = ListBuilder<inspect.NavigationGap>();
+    var row = 0;
+    while (row < check.ViewUseCount(w)) {
+        if (check.ViewUseStatus(w, row) != "known") {
+            let binding = NameBound(w, row);
+            if (binding.State != "resolved") {
+                let u = check.ViewUseAt(w, row);
+                gaps.Add(inspect.NavigationGap(u.File, binding.Reason, NameSite(w, row)));
+            }
+        }
+        row += 1;
+    }
+    let info = inspect.DescribeQuery(snap, w, r.NoGc, r.Version == 2, all,
+                                     Some(List<inspect.NavigationGap>.From(move gaps)));
+    var code = 0;
+    if (info.Blocked != 0) { code = 1; }
+    var replies = ListBuilder<Reply>();
+    var total = 0;
+    if (r.Version == 2) { total = info.Blocked + info.Errors.Count; }
+    var i = 0;
+    foreach (let q in questions) {
+        let reply = AnswerOne(w, q, r.Questions[i].Id)?;
+        if (reply.Resolution != "resolved" || reply.Reliability != "known") { code = 1; }
+        total += reply.Count;
+        replies.Add(reply);
+        i += 1;
+    }
+    let identity = $"query/{r.Version}/{r.Kind}/{snap.Guard}/{snap.Fingerprint}/{r.Identity}";
+    let key = fs.TextDigest(identity)?(Failure.Digest);
+    var snapshot = $"sha256:{snap.Fingerprint}";
+    if (r.Version == 1) {
+        snapshot = workspace.LegacyFingerprint(snap, r.NoGc);
+        if (snapshot == "") { throw Failure.Internal("cannot encode the legacy snapshot"); }
+    }
+    let data = Response(r, snap, info, List<Reply>.From(move replies), code, total, key, work.Report(snap), snapshot);
+    return Output(code, Paginate(data)?);
+}
+
+Output Execute(List<string> args) throws Failure {
+    let r = Arguments(args)?;
+    if (r.Kind == "explain" && r.Rule != "") { return Offline(r)?; }
+    match (Open(r)) {
+        Ok(snap) => { return Evaluate(r, snap)?; }
+        Err(error) => {
+            match (error) {
+                source.SourceError.Failure(msg) => { throw Failure.Invalid(msg); }
+                source.SourceError.InvalidUtf8(at) => { throw Failure.Invalid($"invalid UTF-8 [{at.Start},{at.End})"); }
+            }
+        }
+    }
+}
+
+int Print(string text, int code) {
+    return match (io.WriteLine(text)) {
+        Ok => match (io.FlushStdout()) { Ok => code, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+int Machine(string text, int code) {
+    let doc = json.Canonical(text);
+    if (doc == "") { return Print("{\"diagnostics\":[],\"ok\":false,\"status\":\"internal_error\",\"version\":2}", 2); }
+    return Print(doc, code);
+}
+
+int Human(json.Value item, string indent) {
+    if (item.Kind == "array") {
+        var i = 0;
+        while (i < item.Count()) {
+            if (Human(item.At(i), indent) != 0) { return 2; }
+            i += 1;
+        }
+    } else if (item.Kind == "object") {
+        if (item.Get("file").Kind == "string" && item.Get("start").Kind == "number" && item.Get("end").Kind == "number") {
+            let file = item.Get("file").Text;
+            let start = item.Get("start").Text;
+            let end = item.Get("end").Text;
+            if (Print($"{indent}{file} [{start},{end})", 0) != 0) { return 2; }
+        }
+        foreach (let key in item.Keys()) {
+            let child = item.Get(key);
+            if (child.Kind == "object" || child.Kind == "array") {
+                if (Print(indent + key, 0) != 0 || Human(child, indent + "  ") != 0) { return 2; }
+            } else if (Print($"{indent}{key}  {child.Text}", 0) != 0) { return 2; }
+        }
+    } else { return Print(indent + item.Text, 0); }
+    return 0;
+}
+
+int Reject(string kind, Failure error, bool v2, bool machine) {
+    var reason = "tool_error";
+    var extra = "";
+    var message = "";
+    match (error) {
+        Failure.Invalid(msg) => { message = msg; }
+        Failure.Stale(msg) => { message = msg; reason = "stale_reference"; }
+        Failure.Internal(msg) => { message = msg; reason = "internal_error"; }
+        Failure.Path(_) => { message = "invalid batch path"; }
+        Failure.Read(_) => { message = "cannot read batch inputs or request exceeds 1 MiB"; }
+        Failure.Environment(_) => { message = "working directory unavailable"; }
+        Failure.Document(e) => {
+            message = match (e) { json.Error.Invalid(pos) => $"invalid batch JSON at byte {pos}" };
+        }
+        Failure.Encoding(e) => {
+            reason = "internal_error";
+            message = match (e) { json.Error.Invalid(pos) => $"invalid result JSON at byte {pos}" };
+        }
+        Failure.Digest(_) => { message = "cannot hash query"; }
+        Failure.Cursor => { message = "续页游标无效，或快照与查询选项已变更"; reason = "invalid_cursor"; }
+        Failure.Budget(n) => {
+            message = $"--max-bytes 太小，本页至少需要 {n} 字节（含末尾 LF）";
+            reason = "budget_too_small";
+            extra = $",\"required_bytes\":{n}";
+        }
+    }
+    if (!machine) { return match (io.WriteErrorLine(message)) { Ok => 2, Err(_) => 2 }; }
+    var header = "\"version\":1";
+    if (v2) { header = $"\"version\":2,\"command\":{json.Quote(kind)},\"resolution\":\"error\""; }
+    let row = $"\"code\":\"E9001\",\"severity\":\"error\",\"reason\":{json.Quote(reason)},\"message\":{json.Quote(message)}";
+    let cause = $"{{{row},\"primary\":null,\"related\":[],\"suggestions\":[]}}";
+    return Machine($"{{{header},\"ok\":false,\"diagnostics\":[{cause}]{extra}}}", 2);
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 0) { return 2; }
+    let kind = args[0];
+    var v2 = NewQuery(kind, "");
+    var machine = kind == "query";
+    var prev = "";
+    foreach (let arg in args) {
+        if (arg == "--json" || arg == "--max-bytes" || arg == "--json-version") { machine = true; }
+        if ((prev == "--json-version" && arg != "1") || (prev == "--intent" && arg == "fix")) { v2 = true; }
+        prev = arg;
+    }
+    match (Execute(args)) {
+        Err(error) => { return Reject(kind, error, v2, machine); }
+        Ok(out) => {
+            if (machine) { return Machine(out.Text, out.Code); }
+            match (json.Parse(out.Text)) {
+                Ok(node) => { if (Human(node, "") == 0) { return out.Code; } }
+                Err(_) => {}
+            }
+            return 2;
+        }
+    }
+}

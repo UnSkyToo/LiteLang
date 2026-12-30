@@ -1,0 +1,240 @@
+import semantics.check;
+import syntax.ast;
+import syntax.scanner;
+import json;
+
+// The token and its containing value need not have the same extent.
+type TypeFocus {
+    check.Site Site;
+    check.Site Value;
+    check.Site Parent;
+    check.Site Name;
+    string Role;
+    check.Invocation? Call;
+    int Def;
+}
+
+bool TContains(check.Site outer, check.Site inner) {
+    return outer.File >= 0 && outer.File == inner.File &&
+           outer.Start <= inner.Start && inner.End <= outer.End;
+}
+
+bool THit(check.Site at, int offset) { return at.Start <= offset && offset < at.End; }
+
+string TPlace(check.World w, check.Site at) {
+    if (at.File < 0) { return "null"; }
+    return NamePlace(check.ViewProject(w), at.File, at.Start, at.End);
+}
+
+string TText(check.World w, check.Site at) {
+    let p = check.ViewProject(w);
+    if (!p.Files.IsValidIndex(at.File)) { return ""; }
+    let text = p.Files[at.File].Text;
+    if (at.Start < 0 || at.Start > at.End || at.End > text.ByteLength ||
+        !text.IsBoundary(at.Start) || !text.IsBoundary(at.End)) { return ""; }
+    return text.SliceBytes(at.Start, at.End);
+}
+
+string TExtend(string object, string fields) {
+    if (fields == "") { return object; }
+    if (object == "{}") { return "{" + fields + "}"; }
+    return object.SliceBytes(0, object.ByteLength - 1) + "," + fields + "}";
+}
+
+string TField(string key, string raw) { return json.Quote(key) + ":" + raw; }
+string TStr(string key, string text) { return TField(key, json.Quote(text)); }
+string TNull(string text) {
+    if (text == "") { return "null"; }
+    return json.Quote(text);
+}
+
+List<ast.Node> TPath(check.World w, check.Site at) {
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    var node = check.Child(tree, tree.Root);
+    var path = ListBuilder<ast.Node>();
+    var found = true;
+    while (found) {
+        path.Add(node);
+        found = false;
+        let children = node.Children;
+        foreach (let edge in children) {
+            let child = check.Child(tree, edge.Child);
+            if (child.Kind != "Invalid" && TContains(check.At(at.File, child), at)) {
+                node = child;
+                found = true;
+                break;
+            }
+        }
+    }
+    return List<ast.Node>.From(move path);
+}
+
+ast.Node TNode(check.World w, check.Site at) {
+    let path = TPath(w, at);
+    foreach (let node in path) {
+        if (check.At(at.File, node) == at && node.Kind != "Argument") { return node; }
+    }
+    return path[path.Count - 1];
+}
+
+// Scan only a syntax-delimited gap. Starting at an arbitrary offset would
+// treat words inside a comment or a quoted string as identifiers.
+check.Site TToken(string text, int file, int start, int end, int offset) throws scanner.Diagnostic {
+    let input = text.SliceBytes(start, end);
+    var cursor = scanner.CreateCursor();
+    while (scanner.Offset(cursor) < input.ByteLength) {
+        match (scanner.Next(input, mut cursor)?) {
+            scanner.LexStep.End(_) => { return check.Absent(); }
+            scanner.LexStep.Found(token) => {
+                let lo = token.Location.Start;
+                var hi = token.Location.End;
+                if (input.ByteAt(lo) == b'"') {
+                    let part = scanner.NextStringPart(input, mut cursor, token)?;
+                    hi = part.Delimiter.End;
+                }
+                if (start + lo <= offset && offset < start + hi) {
+                    return check.Site(file, start + lo, start + hi);
+                }
+            }
+        }
+    }
+    return check.Absent();
+}
+
+check.Site TGap(check.World w, int file, ast.Node node, int offset) {
+    let f = check.ViewProject(w).Files[file];
+    var lo = node.Location.Start;
+    var hi = node.Location.End;
+    foreach (let edge in node.Children) {
+        let child = check.Child(f.Tree, edge.Child);
+        let at = child.Location;
+        if (at.End <= offset && at.End > lo) { lo = at.End; }
+        if (at.Start > offset && at.Start < hi) { hi = at.Start; }
+    }
+    if (lo < 0 || lo > offset || offset >= hi || hi > f.Text.ByteLength) { return check.Absent(); }
+    return match (TToken(f.Text, file, lo, hi, offset)) {
+        Ok(site) => site, Err(_) => check.Absent()
+    };
+}
+
+string TRole(string kind, string token, string role) {
+    if (kind == "Binary" || kind == "Unary" || kind == "Index" || kind == "Slice" ||
+        kind == "Propagate" || kind == "Move" || kind == "FromEnd" || kind == "With" ||
+        kind == "Member" || kind == "OptionalMember" || kind == "Spread" || kind == "Pair") {
+        if (token != ")" && token != "]" && token != "(" && token != ",") { return "operator"; }
+        return "";
+    }
+    if (kind == "Lambda" && token == "=>") { return "operator"; }
+    if (kind == "List" && token == "[") {
+        if (role != "value") { return role; }
+        return "expression";
+    }
+    if ((kind == "MatchExpr" && token == "match") || (kind == "BlockExpr" && token == "{") ||
+        (kind == "Interpolate" && token == "$\"")) { return "expression"; }
+    if (kind == "Integer" || kind == "Byte" || kind == "Char" || kind == "String" ||
+        kind == "Boolean" || kind == "Null") {
+        if (token == "(" || token == ")") { return ""; }
+        if (role != "value") { return role; }
+        return "literal";
+    }
+    return "";
+}
+
+TypeFocus? TSelect(check.World w, check.Site at, bool exact, bool diagnostic) {
+    if (!check.ViewProject(w).Files.IsValidIndex(at.File)) { return None; }
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    let absent = check.Absent();
+    var site = absent;
+    var value = absent;
+    var parent = absent;
+    var name = absent;
+    var role = "";
+    var call = check.ViewCall(w, absent);
+    let path = TPath(w, at);
+    var index = path.Count;
+    let word = check.ViewLocate(w, at.File, at.Start) ?? absent;
+    while (index > 0) {
+        index -= 1;
+        let node = path[index];
+        let span = check.At(at.File, node);
+        if (node.Kind == "Argument" || node.Kind == "Bind" || node.Kind == "Assign") {
+            if (role == "" && !exact && word.File < 0) {
+                let token = TGap(w, at.File, node, at.Start);
+                let text = TText(w, token);
+                if (text == "mut" || text == "move" || text == "=" || text == "+=" ||
+                    text == "-=" || text == "*=" || text == "/=") {
+                    site = token;
+                    value = check.At(at.File, check.Part(tree, node, "value"));
+                    role = "assignment_operator";
+                    if (node.Kind == "Argument") { role = "argument_mode"; }
+                }
+            }
+            continue;
+        }
+        if (let invocation = check.ViewCall(w, span)) {
+            if (let outer = call) { } else { call = Some(invocation); }
+            if (!exact && THit(invocation.Target, at.Start) && role == "") {
+                site = invocation.Target;
+                name = site;
+                value = span;
+                role = "callee";
+                let target = check.Part(tree, node, "target");
+                if (target.Kind == "Member" || target.Kind == "OptionalMember") { role = "member"; }
+            }
+        }
+        if (let expr = check.ViewExpr(w, span)) {
+            if (role != "") {
+                if (parent.File < 0 && value != span && TContains(span, value)) { parent = span; }
+                continue;
+            }
+            if (exact && at == span) {
+                site = span;
+                value = span;
+                role = "expression";
+                if (let invocation = check.ViewCall(w, span)) { name = invocation.Target; }
+                else if (node.Kind == "Name") { name = word; }
+            } else if (!exact) {
+                if (word.File >= 0 && (node.Kind == "Name" || node.Kind == "Member" ||
+                    node.Kind == "OptionalMember" || node.Kind == "Collection")) {
+                    role = expr.Role;
+                    if (role == "value") { role = "name"; }
+                    if (node.Kind == "Member" || node.Kind == "OptionalMember") { role = "member"; }
+                    site = word;
+                    name = word;
+                    value = span;
+                } else if (word.File < 0) {
+                    let token = TGap(w, at.File, node, at.Start);
+                    if (token.File >= 0) {
+                        let label = TRole(node.Kind, TText(w, token), expr.Role);
+                        if (label != "") { site = token; role = label; value = span; }
+                    }
+                }
+            }
+        }
+        if (!exact && role == "" && node.Kind == "Capture" && word.File >= 0) {
+            site = word; value = word; name = word; role = "capture";
+        }
+    }
+    if (role == "") {
+        if (exact && !diagnostic) { return None; }
+        if (word.File < 0 && !diagnostic) { return None; }
+        site = word;
+        role = "reference";
+        if (diagnostic) { site = at; role = "diagnostic"; }
+        value = site;
+        name = site;
+        if (check.ViewLocation(w, check.ViewLookup(w, site)) == site) { role = "declaration"; }
+    }
+    var def = check.ViewLookup(w, name);
+    if (let binding = check.ViewBinding(w, name)) {
+        if (binding.Contracts.Count > 1 || binding.Reason != "") { def = -1; }
+    }
+    return Some(TypeFocus(site, value, parent, name, role, call, def));
+}
+
+string TSelected(check.World w, TypeFocus focus) {
+    var fields = TStr("role", focus.Role);
+    if (focus.Value != focus.Site) { fields = fields + "," + TField("expression", TPlace(w, focus.Value)); }
+    if (focus.Parent.File >= 0) { fields = fields + "," + TField("parent", TPlace(w, focus.Parent)); }
+    return TExtend(TPlace(w, focus.Site), fields);
+}

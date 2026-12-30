@@ -1,0 +1,282 @@
+import semantics.source;
+import std.fs;
+import std.path;
+import workspace;
+import json;
+
+type TxFile {
+    string Name;
+    path.Path Path;
+    string Before;
+    string After;
+    string Expected;
+    string Hash;
+}
+
+string TxError(source.SourceError error) {
+    return match (error) {
+        source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 [{at.Start},{at.End})",
+        source.SourceError.Failure(message) => message
+    };
+}
+
+string TxFailure(fs.Failure f) { return $"stage={f.Stage} code={f.Code} state={f.State}"; }
+
+string TxGeneration(path.Path file) throws source.SourceError {
+    match (fs.Generation(file)) {
+        Ok(key) => { return key; }
+        Err(error) => { throw source.Failure(path.ToString(file), error); }
+    }
+}
+
+string TxDigest(string text) throws source.SourceError {
+    match (fs.TextDigest(text)) {
+        Ok(key) => { return key; }
+        Err(error) => { throw source.Failure("text digest", error); }
+    }
+}
+
+// Write and flush through the runtime's relative-handle publication API.
+// Recheck the destination after staging, immediately before replacement.
+string TxStage(path.Path file, string text, string generation) {
+    // Bound both the number of attempts and the extra I/O for large files.
+    // A persistent sharing violation still fails and triggers rollback.
+    var retries = 15;
+    if (text.ByteLength > 524288) { retries = 8388608 / text.ByteLength; }
+    return TxAttempt(file,text,generation,retries);
+}
+
+string TxAttempt(path.Path file, string text, string generation, int retries) {
+    match (fs.BeginWrite(file, fs.WriteMode.CreateOrReplace)) {
+        Err(f) => { return TxWrite(f); }
+        Ok(writer) => {
+            var output = move writer;
+            match (output.WriteUtf8(text)) {
+                Err(f) => { return TxWrite(f); }
+                Ok => {}
+            }
+            match (TxGeneration(file)) {
+                Err(error) => { return TxError(error); }
+                Ok(value) => { if (value != generation) { return "destination changed"; } }
+            }
+            match (fs.Commit(move output)) {
+                Err(f) => {
+                    // A live reader can briefly deny replacement on Windows.
+                    // Only retry a known unpublished rename (runtime/write.h).
+                    // Restage and recheck the original generation every time.
+                    match (f) {
+                        fs.WriteError.Failed(detail) => {
+                            if (retries > 0 && detail.State == 0 && detail.Stage == 6 &&
+                                (detail.Code == 5 || detail.Code == 32)) {
+                                return TxAttempt(file,text,generation,retries-1);
+                            }
+                            return TxFailure(detail);
+                        }
+                    }
+                }
+                Ok => { return ""; }
+            }
+        }
+    }
+}
+
+string TxRead(path.Path file, string expected) {
+    match (fs.ReadUtf8(file, 67108864)) {
+        Err(error) => { return TxError(source.Failure(path.ToString(file), error)); }
+        Ok(text) => {
+            if (text != expected) { return "readback mismatch"; }
+            return "";
+        }
+    }
+}
+
+string TxRestore(TxFile item, string generation) {
+    if (generation == "") { return "unknown generation, inspect backup"; }
+    let error = TxStage(item.Path, item.Before, generation);
+    if (error != "") { return error; }
+    let check = TxRead(item.Path, item.Before);
+    if (check != "") { return check; }
+    return "restored";
+}
+
+string TxBackup(path.Path directory, List<TxFile> files) {
+    var index = 0;
+    var manifest = StringBuilder();
+    foreach (let item in files) {
+        match (path.Join(directory, $"{index}.bak")) {
+            Err(_) => { return "backup path"; }
+            Ok(dest) => {
+                match (fs.WriteUtf8(dest, item.Before, fs.WriteMode.CreateNew)) {
+                    Err(f) => { return TxWrite(f); }
+                    Ok => {}
+                }
+                let error = TxRead(dest, item.Before);
+                if (error != "") { return error; }
+                if (index != 0) { manifest.Append(","); }
+                let name = json.Quote(item.Name);
+                let original = item.Expected.SliceBytes(item.Expected.ByteLength - 64, item.Expected.ByteLength);
+                manifest.Append($"{{\"file\":{name},\"backup\":\"{index}.bak\",\"original\":\"{original}\",\"candidate\":\"{item.Hash}\"}}");
+            }
+        }
+        index += 1;
+    }
+    // Retain a self-describing recovery set when a destination cannot be
+    // restored. A retained copy is evidence, never permission to overwrite.
+    let rows = string.From(move manifest);
+    let contents = $"{{\"version\":1,\"files\":[{rows}]}}\n";
+    match (path.Join(directory, "recovery.json")) {
+        Err(_) => { return "recovery path"; }
+        Ok(record) => {
+            match (fs.WriteUtf8(record, contents, fs.WriteMode.CreateNew)) {
+                Err(error) => { return TxWrite(error); }
+                Ok => { return TxRead(record, contents); }
+            }
+        }
+    }
+}
+
+List<TxFile> TxPrepare(workspace.Snapshot base, workspace.Snapshot candidate,
+                      Dictionary<string, string> replacements) throws source.SourceError {
+    workspace.CheckWrite(base)?;
+    let rebuilt = workspace.WithChanges(base, replacements)?;
+    if (candidate.AnalysisOnly || !candidate.Candidate || candidate.Fingerprint != rebuilt.Fingerprint || !candidate.Complete ||
+        replacements.Count == 0 || candidate.Project.Files.Count != base.Project.Files.Count) {
+        throw source.SourceError.Failure("invalid candidate");
+    }
+    var files = ListBuilder<TxFile>();
+    var i = 0;
+    foreach (let file in base.Project.Files) {
+        let after = candidate.Project.Files[i];
+        if (file.Path != after.Path || file.Module != after.Module || file.Targets.Count != after.Targets.Count ||
+            after.Text != (replacements.TryGet(file.Path) ?? file.Text)) {
+            throw source.SourceError.Failure($"unexpected candidate member {file.Path}");
+        }
+        var j = 0;
+        while (j < file.Targets.Count) {
+            if (file.Targets[j] != after.Targets[j]) { throw source.SourceError.Failure("target ownership changed"); }
+            j += 1;
+        }
+        if (replacements.ContainsKey(file.Path)) {
+            let expected = workspace.ExpectedGeneration(base, file.Path)?;
+            let location = source.Absolute(base.Root, file.Path)?;
+            files.Add(TxFile(file.Path, location, file.Text, after.Text, expected, workspace.InputDigest(candidate, i)));
+        }
+        i += 1;
+    }
+    return List<TxFile>.From(move files);
+}
+
+string TxExecute(workspace.Snapshot base, workspace.Snapshot candidate, List<TxFile> files,
+                 move fs.TempDir backup) {
+    let directory = backup.Path();
+    let saved = TxBackup(directory, files);
+    if (saved != "") { return "backup failed: " + saved; }
+    match (workspace.CheckWrite(base)) {
+        Err(error) => { return TxError(error); }
+        Ok => {}
+    }
+    var generations = DictionaryBuilder<string, string>();
+    var installed = ListBuilder<string>();
+    var error = "";
+    var uncertain = false;
+    foreach (let item in files) {
+        let problem = TxStage(item.Path, item.After, item.Expected);
+        match (TxGeneration(item.Path)) {
+            Err(reason) => {
+                error = item.Name + ": " + problem + " " + TxError(reason);
+                uncertain = true;
+            }
+            Ok(current) => {
+                if (problem != "") {
+                    error = item.Name + ": " + problem;
+                    uncertain = current != item.Expected;
+                } else if (current.ByteLength != item.Expected.ByteLength || current.ByteLength < 64 ||
+                           current.SliceBytes(current.ByteLength - 64, current.ByteLength) != item.Hash) {
+                    error = item.Name + ": concurrent replacement";
+                    uncertain = true;
+                } else {
+                    generations.Add(item.Name, current);
+                    installed.Add(current);
+                    let verify = TxRead(item.Path, item.After);
+                    if (verify != "") { error = item.Name + ": " + verify; }
+                }
+            }
+        }
+        if (error != "") { break; }
+    }
+    if (error == "") {
+        match (workspace.VerifyWritten(base, candidate, Dictionary<string, string>.From(move generations))) {
+            Ok => {}
+            Err(reason) => { error = TxError(reason); }
+        }
+    }
+    var log = StringBuilder();
+    if (error != "") {
+        var i = files.Count;
+        while (i > 0) {
+            i -= 1;
+            let item = files[i];
+            var state = "not written";
+            if (i < installed.Count) {
+                state = TxRestore(item, installed[i]);
+                if (state != "restored") { uncertain = true; }
+            } else if (i == installed.Count && uncertain) { state = "inspect destination"; }
+            log.Append($" [{i}.bak {item.Name}: {state}]");
+        }
+        error = error + string.From(move log);
+    }
+    if (uncertain) {
+        match (fs.KeepTempDir(move backup)) {
+            Ok(kept) => { return error + " recovery=" + path.ToString(kept); }
+            Err(tempError) => { return error + " inspect=" + path.ToString(directory) + " " + TxTemp(tempError); }
+        }
+    }
+    match (fs.CloseTempDir(move backup)) {
+        Ok => { return error; }
+        Err(tempError) => {
+            if (error == "") { error = "published"; }
+            return error + " cleanup failed " + path.ToString(directory) + " " + TxTemp(tempError);
+        }
+    }
+}
+
+string TxLocked(workspace.Snapshot base, workspace.Snapshot candidate, Dictionary<string, string> replacements) {
+    match (TxPrepare(base, candidate, replacements)) {
+        Err(error) => { return TxError(error); }
+        Ok(files) => {
+            match (fs.CreateTempDirIn(base.Root, "lite-recovery-")) {
+                Err(tempError) => { return TxTemp(tempError); }
+                Ok(backup) => { return TxExecute(base, candidate, files, move backup); }
+            }
+        }
+    }
+}
+
+string Publish(workspace.Snapshot base, workspace.Snapshot candidate, Dictionary<string, string> replacements) {
+    match (path.Join(base.Root, "lite-changes.lock")) {
+        Err(_) => { return "invalid publication root"; }
+        Ok(key) => {
+            match (fs.Lock(key)) {
+                Err(f) => { return TxWrite(f); }
+                Ok(guard) => {
+                    let result = TxLocked(base, candidate, replacements);
+                    match (fs.Unlock(move guard)) {
+                        Ok => { return result; }
+                        Err(f) => {
+                            if (result == "") { return "published, unlock failed " + TxWrite(f); }
+                            return result + " unlock failed " + TxWrite(f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+string TxWrite(fs.WriteError error) {
+    return match (error) { fs.WriteError.Failed(f) => TxFailure(f) };
+}
+
+string TxTemp(fs.TempError error) {
+    return match (error) { fs.TempError.Failed(f) => TxFailure(f) };
+}

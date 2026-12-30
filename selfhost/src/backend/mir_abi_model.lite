@@ -1,0 +1,50 @@
+import semantics.check;
+
+type AbiField { int Def; check.Ty Type; int Offset; }
+type TypeLayout {
+    check.Ty Type;
+    int Size;
+    int Align;
+    int Stride;
+    int Payload;
+    List<AbiField> Fields;
+    List<check.Ty> Variants;
+    bool Drop;
+    bool Trace;
+    string Ll;
+    string Kind;
+    bool Platform;
+}
+
+type AbiParam {
+    string Role;
+    int Input;
+    check.Ty Type;
+    string Mode;
+    string Ll;
+    int Align;
+}
+
+type FnAbi {
+    check.Ty Result;
+    check.Ty Throws;
+    string Ret;
+    List<AbiParam> Params;
+    bool Out;
+    bool Env;
+    bool External;
+    string Symbol;
+}
+
+type AbiPlan {
+    string Failure;
+    Dictionary<check.Ty, TypeLayout> Layouts;
+    List<FnAbi> Functions;
+    Dictionary<check.Ty, FnAbi> Callbacks;
+
+    bool Has(check.Ty t) { return this.Layouts.ContainsKey(t); }
+
+    TypeLayout Get(check.Ty t) { return this.Layouts[t]; }
+
+    FnAbi Indirect(check.Ty t) { return this.Callbacks[t]; }
+}

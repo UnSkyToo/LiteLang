@@ -1,0 +1,107 @@
+import json;
+import semantics.check;
+
+string NameArray(ListBuilder<string> rows) {
+    var text = StringBuilder();
+    text.Append("[");
+    var first = true;
+    foreach (let row in rows) {
+        if (!first) { text.Append(","); }
+        text.Append(row);
+        first = false;
+    }
+    text.Append("]");
+    return string.From(move text);
+}
+
+string NameSymbols(check.World w, List<int> ids, string name) {
+    var rows = ListBuilder<string>();
+    foreach (let id in ids) {
+        if (name == "" || name == check.ViewName(w, id) || name == NameQualified(w, id)) {
+            rows.Add(NameSymbol(w, id));
+        }
+    }
+    return NameArray(rows);
+}
+
+type NameSelection { string Status; int Def; string Builtin; string Fields; }
+
+NameSelection NameLookup(check.World w, List<int> ids, int hit, int offset) {
+    var fields = "";
+    if (hit >= 0) { fields = "\"use\":" + NameSite(w, hit) + ","; }
+    if (ids.Count == 1) {
+        return NameSelection("resolved", ids[0], "", fields + "\"symbol\":" + NameSymbol(w, ids[0]));
+    }
+    if (ids.Count > 1) {
+        return NameSelection("ambiguous", -1, "", fields + "\"candidates\":" + NameSymbols(w, ids, ""));
+    }
+    if (hit < 0) {
+        var reason = "not_found";
+        if (offset >= 0) { reason = "no_identifier"; }
+        return NameSelection("missing", -1, "", $"\"reason\":\"{reason}\"");
+    }
+    let b = NameBound(w, hit);
+    if (b.State == "resolved" && b.Builtin != "") {
+        let word = json.Quote(b.Builtin);
+        let value = $"{{\"kind\":\"builtin\",\"name\":{word},\"definition\":{{\"builtin\":{word}}}}}";
+        return NameSelection("resolved", -1, b.Builtin, fields + "\"symbol\":" + value);
+    }
+    var status = b.State;
+    if (status == "resolved") { status = "error"; }
+    fields = fields + "\"reason\":" + json.Quote(b.Reason);
+    if (b.Def >= 0) { fields = fields + ",\"candidates\":[" + NameSymbol(w, b.Def) + "]"; }
+    return NameSelection(status, -1, "", fields);
+}
+
+// Build the complete unpaged result. The caller owns coverage, diagnostics,
+// input fingerprints, cursor validation and the v1/v2 envelope.
+Answer Names(check.World w, Question q) {
+    let targeted = q.Offset >= 0 || q.Symbol != "";
+    let ids = NameSelect(w, q.Symbol, q.File, q.Offset);
+    let hit = NameHit(w, q.File, q.Offset);
+    var selected = NameSelection("", -1, "", "");
+    var text = "";
+    var comma = "";
+    var reliability = "known";
+    if (targeted) {
+        selected = NameLookup(w, ids, hit, q.Offset);
+        text = "\"resolution\":" + json.Quote(selected.Status) + "," + selected.Fields;
+        comma = ",";
+        if (selected.Status != "resolved") { reliability = "blocked"; }
+    }
+    let def = selected.Def;
+    if (q.Kind == "symbols") {
+        let name = q.Value("--name");
+        var listed = ids;
+        if (!targeted) { listed = NameDeclarations(w, name, q.File, -1); }
+        text = text + comma + "\"symbols\":" + NameSymbols(w, listed, name);
+    } else if (q.Kind == "resolve") {
+        let path = NameExplain(w, hit, def, selected.Status);
+        if (path != "") { text = text + ",\"lookup\":" + path; }
+    } else if (reliability == "known") {
+        if (q.Kind == "references") {
+            var rows = ListBuilder<string>();
+            foreach (let row in NameReferences(w, def, selected.Builtin)) { rows.Add(NameSite(w, row)); }
+            text = text + ",\"references\":" + NameArray(rows);
+        } else if (q.Kind == "deps") {
+            var file = -1;
+            if (def >= 0) { file = check.ViewLocation(w, def).File; }
+            else if (q.Has("--file")) { file = q.File; }
+            text = text + comma + "\"modules\":" + NameModules(w, file);
+        } else if (q.Kind == "implementations") {
+            if (def < 0) { return Answer("invalid_request", "error", json.Quote("内置名字没有显式实现声明")); }
+            var owner = def;
+            var method = -1;
+            if (check.ViewKind(w, def) == "method") {
+                owner = NameOwner(w, def);
+                method = def;
+            }
+            if (check.ViewKind(w, owner) != "interface") {
+                return Answer("invalid_request", "error", json.Quote("请选择接口或接口方法"));
+            }
+            text = text + ",\"implementations\":" + NameImplementations(w, owner, method);
+            text = text + ",\"instances\":" + NameDispatches(w, owner, method);
+        }
+    }
+    return Answer(selected.Status, reliability, "{" + text + "}");
+}

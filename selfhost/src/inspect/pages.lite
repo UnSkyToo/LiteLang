@@ -1,0 +1,236 @@
+import json;
+import workspace;
+
+type Window { int First; int End; int Total; }
+
+string Slice(Window page, int base, List<string> rows) {
+    if (base >= page.First && base + rows.Count <= page.End) { return Join(rows); }
+    var i = 0;
+    if (page.First > base) { i = page.First - base; }
+    var items = ListBuilder<string>();
+    while (i < rows.Count && i + base < page.End) { items.Add(rows[i]); i += 1; }
+    return Join(List<string>.From(move items));
+}
+
+type Count { int Total; int Returned; }
+
+void Add(mut DictionaryBuilder<string, Count> counts, string key, int returned) {
+    let old = counts.TryGet(key) ?? Count(0, 0);
+    counts.Upsert(key, Count(old.Total + 1, old.Returned + returned));
+}
+
+string Groups(DictionaryBuilder<string, Count> counts) {
+    var out = StringBuilder();
+    out.Append("{");
+    var first = true;
+    foreach (let entry in counts) {
+        if (!first) { out.Append(","); }
+        first = false;
+        let n = entry.Value;
+        out.Append($"{Q(entry.Key)}:{{\"total\":{n.Total},\"returned\":{n.Returned},\"omitted\":{n.Total - n.Returned}}}");
+    }
+    out.Append("}");
+    return string.From(move out);
+}
+
+string Coverage(Result result, Window page, int base, string targets) {
+    var byReason = DictionaryBuilder<string, Count>();
+    var byTarget = DictionaryBuilder<string, Count>();
+    var rows = ListBuilder<string>();
+    var i = base;
+    foreach (let item in result.Blocked) {
+        var shown = 0;
+        if (i >= page.First && i < page.End) { rows.Add(item.Row); shown = 1; }
+        Add(mut byReason, item.Reason, shown);
+        foreach (let name in item.Targets) { Add(mut byTarget, name, shown); }
+        i += 1;
+    }
+    let n = rows.Count;
+    let total = result.Blocked.Count;
+    let items = Join(List<string>.From(move rows));
+    let header = $"\"scope\":{Q(result.Scope)},\"targets\":{targets},\"complete\":{total == 0}";
+    let counts = $"\"blocked_total\":{total},\"blocked_returned\":{n},\"blocked_omitted\":{total - n}";
+    return $"{{{header},{counts},\"blocked\":{items},\"blocked_by_reason\":{Groups(byReason)},\"blocked_by_target\":{Groups(byTarget)}}}";
+}
+
+string Cursor(string key, int index) {
+    let digest = Hash($"{key}/{index}");
+    if (digest == "") { return ""; }
+    return $"{index}.{digest}";
+}
+
+string Render(Request r, workspace.Snapshot snap, Result result, Window page, string key) {
+    let targets = json.Strings(Selected(snap));
+    let n = page.End - page.First;
+    var next = "";
+    if (page.End < page.Total) {
+        let token = Cursor(key, page.End);
+        if (token == "") { return ""; }
+        next = $",\"next_cursor\":{Q(token)}";
+    }
+    var out = StringBuilder();
+    out.Append($"{{\"version\":2,\"command\":{Q(r.Kind)},\"query\":{Q(r.Kind)},\"ok\":{result.Status == 0}");
+    out.Append($",\"resolution\":\"resolved\",\"selection\":null,\"targets\":{targets},\"snapshot\":\"sha256:{snap.Fingerprint}\"");
+    out.Append($",\"page\":{{\"start\":{page.First},\"total\":{page.Total},\"returned\":{n},\"omitted\":{page.Total - n}");
+    out.Append($",\"truncated\":{page.End < page.Total}{next}}}");
+    out.Append($",\"diagnostics_total\":{result.Errors.Count},\"diagnostics\":{Slice(page, 0, result.Errors)}");
+    out.Append($",\"result\":{{{result.Body.Fields}");
+    var base = result.Errors.Count;
+    foreach (let part in result.Body.Parts) {
+        out.Append($",{Q(part.Name)}:{Slice(page, base, part.Rows)}");
+        base += part.Rows.Count;
+    }
+    out.Append("}");
+    out.Append($",\"coverage\":{Coverage(result, page, base, targets)}");
+    base += result.Blocked.Count;
+    out.Append($",\"inputs\":{Slice(page, base, result.Inputs)}");
+    if (result.Details.Count > 0) {
+        base += result.Inputs.Count;
+        out.Append($",\"details\":{Slice(page, base, result.Details)}");
+    }
+    out.Append("}");
+    return string.From(move out);
+}
+
+int Start(string token, string key, int total) {
+    if (token == "") { return 0; }
+    var i = 0;
+    while (i < token.ByteLength && token.ByteAt(i) != b'.') { i += 1; }
+    let index = Number(token.SliceBytes(0, i));
+    if (index < 1 || index >= total || token != Cursor(key, index)) { return -1; }
+    return index;
+}
+
+// Apply the old detail_path projection only when the complete report does
+// not fit. JSON here is the just-rendered row, never an analysis input.
+bool SplitField(string field) {
+    return field == "functions" || field == "types" || field == "methods" || field == "fields" ||
+           field == "variants" || field == "interfaces" || field == "enums" || field == "imports" ||
+           field == "gc_path" || field == "related" || field == "candidates" || field == "paths";
+}
+
+string Nested(json.Value value, string path, string field, mut ListBuilder<string> details) {
+    if (value.Kind == "array") {
+        let split = value.Count() > 1 && SplitField(field);
+        var items = ListBuilder<string>();
+        var i = 0;
+        while (i < value.Count()) {
+            items.Add(Nested(value.At(i), $"{path}/{i}", "", mut details));
+            i += 1;
+        }
+        if (!split) { return Join(List<string>.From(move items)); }
+        i = 0;
+        foreach (let item in items) {
+            details.Add($"{{\"path\":{Q(path)},\"index\":{i},\"item\":{item}}}");
+            i += 1;
+        }
+        return $"{{\"detail_path\":{Q(path)},\"total\":{i}}}";
+    }
+    if (value.Kind != "object") { return value.Raw(); }
+    var text = StringBuilder();
+    text.Append("{");
+    var first = true;
+    foreach (let key in value.Keys()) {
+        if (!first) { text.Append(","); }
+        first = false;
+        text.Append(Q(key));
+        text.Append(":");
+        text.Append(Nested(value.Get(key), $"{path}/{key}", key, mut details));
+    }
+    text.Append("}");
+    return string.From(move text);
+}
+
+List<string> Expand(List<string> rows, string path, mut ListBuilder<string> details) {
+    var items = ListBuilder<string>();
+    foreach (let row in rows) {
+        match (json.Parse(row)) {
+            Ok(value) => { items.Add(Nested(value, $"{path}/{items.Count}", "", mut details)); }
+            Err(_) => { items.Add(row); }
+        }
+    }
+    return List<string>.From(move items);
+}
+
+Result DetailRows(Result result) {
+    var details = ListBuilder<string>();
+    var parts = ListBuilder<Section>();
+    foreach (let part in result.Body.Parts) {
+        let rows = Expand(part.Rows, $"/result/{part.Name}", mut details);
+        parts.Add(Section(part.Name, rows));
+    }
+    let errors = Expand(result.Errors, "/diagnostics", mut details);
+    let body = Payload(result.Body.Fields, List<Section>.From(move parts));
+    return result with { Body = body, Errors = errors, Details = List<string>.From(move details) };
+}
+
+// v2 counts every outer result array (including top-level effects) but
+// keeps nested arrays within a row intact until detail paging is needed.
+Payload InventoryParts(Payload body) throws json.Error {
+    let fields = json.Parse($"{{{body.Fields}}}")?;
+    var header = StringBuilder();
+    var first = true;
+    var sections = DictionaryBuilder<string, Section>();
+    var keys = ListBuilder<string>();
+    foreach (let part in body.Parts) {
+        sections.Add(part.Name, part);
+        keys.Add(part.Name);
+    }
+    foreach (let name in fields.Keys()) {
+        let value = fields.Get(name);
+        if (value.Kind == "array") {
+            var rows = ListBuilder<string>();
+            var i = 0;
+            while (i < value.Count()) { rows.Add(value.At(i).Raw()); i += 1; }
+            sections.Add(name, Section(name, List<string>.From(move rows)));
+            keys.Add(name);
+        } else {
+            if (!first) { header.Append(","); }
+            header.Append($"{Q(name)}:{value.Raw()}");
+            first = false;
+        }
+    }
+    var parts = ListBuilder<Section>();
+    foreach (let name in Sorted(List<string>.From(move keys))) { parts.Add(sections[name]); }
+    return Payload(string.From(move header), List<Section>.From(move parts));
+}
+
+int Pages(Request r, workspace.Snapshot snap, Result raw) {
+    var body = raw.Body;
+    match (InventoryParts(raw.Body)) {
+        Ok(value) => { body = value; }
+        Err(_) => { return Fail(r.Kind, true, true, "内部报告格式错误", "internal_error", 0); }
+    }
+    let full = raw with { Body = body };
+    var result = full;
+    var total = result.Errors.Count + result.Blocked.Count + result.Inputs.Count;
+    foreach (let part in result.Body.Parts) { total += part.Rows.Count; }
+    if (r.Cursor == "") {
+        let document = Render(r, snap, result, Window(0, total, total), "");
+        if (r.Limit < 0 || document.ByteLength < r.Limit) { return Document(document, result.Status); }
+    }
+    result = DetailRows(full);
+    total += result.Details.Count;
+    let key = Hash($"inspect.v2/{snap.Fingerprint}/{json.Strings(r.Args)}/{r.Kind}/{r.NoGc}/{r.Limit}");
+    if (key == "") { return Fail(r.Kind, true, true, "无法验证分页摘要", "tool_error", 0); }
+    let first = Start(r.Cursor, key, total);
+    if (first < 0) { return Fail(r.Kind, true, true, "续页游标无效，或快照与查询选项已变更", "invalid_cursor", 0); }
+    var lo = first;
+    var hi = total;
+    var best = "";
+    // A final page drops the cursor and may be shorter than its predecessor.
+    let rest = Render(r, snap, result, Window(first, total, total), key);
+    if (rest.ByteLength < r.Limit) { return Document(rest, result.Status); }
+    while (lo + 1 < hi) {
+        let mid = lo + (hi - lo) / 2;
+        let item = Render(r, snap, result, Window(first, mid, total), key);
+        if (item == "") { return Fail(r.Kind, true, true, "无法生成分页游标", "tool_error", 0); }
+        if (item.ByteLength < r.Limit) { best = item; lo = mid; }
+        else { hi = mid; }
+    }
+    if (best != "") { return Document(best, result.Status); }
+    let one = Render(r, snap, result, Window(first, hi, total), key);
+    var required = one.ByteLength + 1;
+    if (required > rest.ByteLength + 1) { required = rest.ByteLength + 1; }
+    return Fail(r.Kind, true, true, $"--max-bytes 太小，本页至少需要 {required} 字节（含末尾 LF）", "budget_too_small", required);
+}

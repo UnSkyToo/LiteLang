@@ -29,7 +29,7 @@ WORK = ROOT / "target/v06/events"
 REV = "2bbf49278dbd1ea74c31f2c3a87fa918c3d50221"
 TREE = "8a3b3f3bde750497b604ffd6e3e973c8c7168ea7a3c505b45d281c745630ed87"
 BASELINE = "6cc11699c8253112fa8d60dbdbd214558898b144d78ed1952748bc64606adf6c"
-TARGETS = ("lexer", "parser", "resolver", "checker", "native")
+TARGETS = ("lexer", "parser", "resolver", "checker", "native", "lite")
 HISTORY = dict(zip(TARGETS[:4], (959, 300, 73, 197)))
 REPORT = {k: ("" if k == "lexer" else k + "-") + "conformance.json" for k in HISTORY}
 
@@ -112,6 +112,7 @@ def expected_cases(stage, files, historical):
         # A renamed source still has to be covered, and the unchanged corpus must remain intact.
         return {n for n in names if not source(n)} | {n for n in files if source(n)}
     names.add("selfhost-native")
+    names.add("selfhost-lite")
     return names | ({"v06-stdlib"} if stage == "resolver" else {"unused-error-clean", "unused-error-stale"})
 
 

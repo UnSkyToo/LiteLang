@@ -1,0 +1,183 @@
+import json;
+import workspace;
+import std.path;
+
+string EscapePointer(string part) {
+    var out = StringBuilder();
+    var start = 0;
+    var i = 0;
+    while (i < part.ByteLength) {
+        let ch = part.ByteAt(i);
+        if (ch == b'~' || ch == b'/') {
+            out.Append(part.SliceBytes(start, i));
+            if (ch == b'~') { out.Append("~0"); }
+            else { out.Append("~1"); }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    out.Append(part.SliceBytes(start, i));
+    return string.From(move out);
+}
+
+void Leaves(json.Value value, string prefix, mut ListBuilder<string> items) {
+    if (value.Count() == 0) {
+        items.Add($"{{\"path\":{Quote(prefix)},\"value\":{value.Raw()}}}");
+    } else if (value.Kind == "object") {
+        foreach (let key in value.Keys()) {
+            Leaves(value.Get(key), $"{prefix}/{EscapePointer(key)}", mut items);
+        }
+    } else {
+        var i = 0;
+        while (i < value.Count()) {
+            Leaves(value.At(i), $"{prefix}/{i}", mut items);
+            i += 1;
+        }
+    }
+}
+
+int PlanPage(Request r, string report, int code) throws Fault {
+    let digest = Hash(report)?;
+    var start = 0;
+    if (r.Has("--cursor")) {
+        let cursor = r.Value("--cursor", "");
+        if (!Starts(cursor, $"{digest}.")) { throw Fault.Invalid("stale build plan cursor"); }
+        start = Number(cursor.SliceBytes(65, cursor.ByteLength))?;
+        if (start < 1 || cursor != $"{digest}.{start}") { throw Fault.Invalid("invalid build plan cursor"); }
+    }
+    let root = Decode(report)?;
+    var items = ListBuilder<string>();
+    Leaves(root, "", mut items);
+    let total = items.Count;
+    if (start >= total) { throw Fault.Invalid("build plan cursor out of range"); }
+    let budget = Number(r.Value("--max-bytes", "0"))?;
+    let ok = code == 0;
+    let status = root.Get("status").Raw();
+    let head = $"{{\"version\":2,\"backend\":\"selfhost\",\"ok\":{ok},\"status\":{status},\"publication\":\"not_published\"";
+    let header = $"{head},\"snapshot\":\"{digest}\",\"diagnostics\":[],\"total\":{total},\"start\":{start},\"items\":[";
+    var text = StringBuilder();
+    text.Append(header);
+    var size = header.ByteLength + 1;
+    var tail = "";
+    var i = start;
+    while (i < total) {
+        var next = "null";
+        if (i + 1 < total) { next = $"\"{digest}.{i + 1}\""; }
+        let end = $"],\"cursor\":{next}}}";
+        if (i > start) { size += 1; }
+        size += items[i].ByteLength;
+        let required = size + end.ByteLength;
+        if (required > budget) {
+            if (i == start) {
+                return PrintBuild($"{{\"version\":2,\"ok\":false,\"status\":\"failed\",\"required_bytes\":{required},\"publication\":\"not_published\",\"diagnostics\":[{{\"code\":\"E9001\",\"reason\":\"budget_too_small\"}}]}}", 2);
+            }
+            break;
+        }
+        if (i > start) { text.Append(","); }
+        text.Append(items[i]);
+        tail = end;
+        i += 1;
+    }
+    text.Append(tail);
+    return PrintBuild(string.From(move text), code);
+}
+
+string LegacyInventory(workspace.Snapshot snap) {
+    var listed = StringBuilder();
+    listed.Append("[");
+    var index = 0;
+    foreach (let file in snap.Project.Files) {
+        if (index > 0) { listed.Append(","); }
+        var targets = file.Targets;
+        if (!snap.Project.Manifest) { targets = [snap.Entry]; }
+        var bytes = file.Text.ByteLength;
+        if (let invalid = file.Invalid) { bytes = invalid.InputLength; }
+        let id = workspace.InputDigest(snap, index);
+        let embedded = file.Module == file.Path;
+        listed.Append($"{{\"file\":{Quote(file.Path)},\"embedded\":{embedded},\"bytes\":{bytes},");
+        listed.Append($"\"fingerprint\":\"sha256:{id}\",\"targets\":{JsonArgs(targets)}}}");
+        index += 1;
+    }
+    listed.Append("]");
+    return string.From(move listed);
+}
+
+string OldDiagnostics(string text) throws Fault {
+    let rows = Decode(text)?;
+    var out = StringBuilder();
+    out.Append("[");
+    var i = 0;
+    while (i < rows.Count()) {
+        let row = rows.At(i);
+        if (i > 0) { out.Append(","); }
+        out.Append("{");
+        var first = true;
+        foreach (let key in row.Keys()) {
+            if (key == "reason" || key == "diagnostic_ref" || key == "targets" ||
+                key == "source_code" || key == "source_reason") { continue; }
+            if (!first) { out.Append(","); }
+            first = false;
+            out.Append($"{Quote(key)}:{row.Get(key).Raw()}");
+        }
+        out.Append("}");
+        i += 1;
+    }
+    out.Append("]");
+    return string.From(move out);
+}
+
+int LegacyResult(Request r, Summary summary, string report) throws Fault {
+    let ok = summary.Code == 0;
+    let v2 = r.Value("--json-version", "1") == "2";
+    var errors = summary.Diagnostics;
+    if (summary.Code == 2) { errors = ToolDiagnostic(summary.Message); }
+    if (!v2) { errors = OldDiagnostics(errors)?; }
+    var target = r.Target;
+    var scope = "target";
+    if (target == "") {
+        target = path.FileName(path.Parse(r.Entry)?(Fault.Path));
+        scope = "entry";
+    }
+    var body = $"\"ok\":{ok}";
+    var items = 0;
+    var state = $"\"target\":{Quote(target)},\"ok\":{ok}";
+    if (summary.Rows.Count == 1 && summary.Publication == "published") {
+        let row = summary.Rows[0];
+        let facts = row.Get("legacy");
+        if (facts.Kind != "object") { throw Fault.Invalid("missing instance summary"); }
+        let text = facts.Raw();
+        let fields = text.SliceBytes(1, text.ByteLength - 1);
+        body = $"{body},\"output\":{row.Get("output").Raw()},{fields}";
+        items = facts.Get("instances").Count();
+        state = $"{state},\"module\":{row.Get("module").Raw()},\"version\":1,\"diagnostics\":[]";
+        foreach (let key in ["requires_gc", "effects", "conditional_effects", "gc_path", "io"]) {
+            state = $"{state},{Quote(key)}:{facts.Get(key).Raw()}";
+        }
+    }
+    if (v2 || r.Target != "" || !ok) { body = $"{body},\"truncated\":{summary.Truncated}"; }
+    if (v2 || r.Target != "") {
+        body = $"{body},\"targets\":[{{{state}}}]";
+        items += 1;
+    }
+    if (!v2) {
+        if (r.Target != "" && summary.ViewId != "") { body = $"{body},\"snapshot\":\"sha256:{summary.ViewId}\""; }
+        return Print($"{{\"version\":1,{body},\"diagnostics\":{errors}}}", summary.Code);
+    }
+    let result = Decode(report)?;
+    let count = (Decode(errors)?).Count();
+    let total = count + items + (Decode(summary.Inventory)?).Count();
+    let names = JsonArgs([target]);
+    let page = $"{{\"start\":0,\"total\":{total},\"returned\":{total},\"omitted\":0,\"truncated\":false}}";
+    let coverage = $"\"scope\":\"{scope}\",\"targets\":{names},\"complete\":{ok},\"blocked\":[],\"blocked_by_reason\":{{}},\"blocked_by_target\":{{}}";
+    var out = StringBuilder();
+    out.Append($"{{\"version\":2,\"command\":\"build\",\"query\":\"build\",\"ok\":{ok},\"selection\":null,\"resolution\":\"resolved\",");
+    out.Append($"\"snapshot\":\"sha256:{summary.ViewId}\",\"targets\":{names},\"page\":{page},\"inputs\":{summary.Inventory},");
+    out.Append($"\"coverage\":{{{coverage},\"blocked_total\":0,\"blocked_returned\":0,\"blocked_omitted\":0}},");
+    out.Append($"\"diagnostics_total\":{count},\"diagnostics\":{errors},\"result\":{{{body}}}");
+    foreach (let key in ["status", "backend", "stage", "publication", "cleanup", "generation", "outputs", "artifacts", "output", "sha256"]) {
+        let value = result.Get(key);
+        if (value.Kind != "") { out.Append($",{Quote(key)}:{value.Raw()}"); }
+    }
+    out.Append("}");
+    return PrintBuild(string.From(move out), summary.Code);
+}

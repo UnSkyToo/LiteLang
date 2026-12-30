@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "entry": "examples/batch.lite",
+  "questions": [
+    { "id": "def", "kind": "definition", "offset": 603 },
+    { "id": "call", "kind": "type", "span": [596, 648], "why": true },
+    { "id": "borrow", "kind": "ownership", "offset": 615 }
+  ]
+}

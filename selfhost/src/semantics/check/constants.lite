@@ -1,0 +1,77 @@
+import syntax.ast;
+
+// Facts belong to resolved declarations in this snapshot. A lambda reads
+// captures through its environment, just like a parameter. Never traverse
+// the declaration's initializer at a use (even an alias chain can fan out).
+int? ConstantLocal(World w, int file, ast.Node expr, bool boolean) {
+    if (w.Probing) { return None; }
+    let def = w.Lookup(BodyIdentifier(w.Project.Files[file].Tree, file, expr));
+    if (let value = w.Constants.TryGet(def)) {
+        if (let use = w.Expressions.TryGet(At(file, expr))) {
+            let origin = w.Location(def);
+            let frame = w.Bodies[use.Body];
+            if (origin.File != file || origin.Start < frame.At.Start || origin.End > expr.Location.Start ||
+                use.Status != "known") { return None; }
+            let name = w.Types.Get(use.Type).Name;
+            if ((boolean && name == "bool") || (!boolean && BodyNumeric(name))) { return Some(value); }
+        }
+    }
+    return None;
+}
+
+void ConstantBind(mut World w, int file, int def, string name, ast.Node expr) {
+    if (BodyNumeric(name)) {
+        if (let value = BodyConstant(w, file, expr)) { w.Constants.Insert(def, value); }
+    } else if (name == "bool") {
+        if (let truth = ConstantTruth(w, file, expr)) {
+            var bit = 0;
+            if (truth) { bit = 1; }
+            w.Constants.Insert(def, bit);
+        }
+    }
+}
+
+// Flow still visits both operands for type checking. This only determines
+// which successors are reachable. Calls and mutable paths stay dynamic.
+bool? ConstantTruth(World w, int file, ast.Node expr) {
+    if (expr.Kind == "Boolean") { return Some(expr.Data == "true"); }
+    if (w.Probing) { return None; }
+    if (expr.Kind == "Name") {
+        if (let bit = ConstantLocal(w, file, expr, true)) { return Some(bit != 0); }
+        return None;
+    }
+    let tree = w.Project.Files[file].Tree;
+    let op = expr.Data;
+    if (expr.Kind == "Unary" && op == "!") {
+        if (let result = ConstantTruth(w, file, Part(tree, expr, "operand"))) { return Some(!result); }
+    }
+    if (expr.Kind != "Binary") { return None; }
+    let left = Part(tree, expr, "left");
+    let right = Part(tree, expr, "right");
+    if (op == "&&" || op == "||") {
+        let skip = op == "||";
+        let first = ConstantTruth(w, file, left);
+        if (first == Some(skip)) { return first; }
+        let last = ConstantTruth(w, file, right);
+        if (first == Some(!skip) || last == Some(skip)) { return last; }
+        return None;
+    }
+    let equality = op == "==" || op == "!=";
+    if (!equality && op != "<" && op != "<=" && op != ">" && op != ">=") { return None; }
+    if (equality && w.Types.Get(w.TypeOf(At(file, left))).Name == "bool") {
+        if (let a = ConstantTruth(w, file, left)) {
+            if (let b = ConstantTruth(w, file, right)) { return Some((a == b) == (op == "==")); }
+        }
+        return None;
+    }
+    if (let a = BodyConstant(w, file, left)) {
+        if (let b = BodyConstant(w, file, right)) {
+            if (op == "<") { return Some(a < b); }
+            if (op == "<=") { return Some(a <= b); }
+            if (op == ">") { return Some(a > b); }
+            if (op == ">=") { return Some(a >= b); }
+            return Some((a == b) == (op == "=="));
+        }
+    }
+    return None;
+}

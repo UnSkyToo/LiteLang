@@ -1,0 +1,11 @@
+{
+  "document": "learning-readu16le-v0.6.0.json",
+  "binary_mutation": {"before": "=> -1", "after": "=>  0", "stdout": "4660 65298\n0 0\n"},
+  "merge": {
+    "implementation": "selfhost/src/semantics/merge/merge.lite",
+    "input": "sort.lite",
+    "stdout": "90 10 11 20 21 91\n",
+    "mutation": {"before": "less(rows[b], left[a])", "after": "!less(left[a], rows[b])", "stdout": "90 11 10 21 20 91\n"}
+  },
+  "trap": {"task": 1, "arm": "plain", "exit": 1, "stdout": "start\nread\n", "stderr": "lite: main.lite:3:12: byte index out of bounds\r\n"}
+}

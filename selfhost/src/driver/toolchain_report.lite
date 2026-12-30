@@ -1,0 +1,173 @@
+import std.path;
+import std.env;
+
+string ChainOrigin(string key, string linker) throws Fault {
+    if (key == "lite") { return "current"; }
+    if (key == "native") {
+        if (let value = env.Get("LITE_NATIVE")?(Fault.Environment)) { return "LITE_NATIVE"; }
+        return "bundled";
+    }
+    if (Starts(key, "lib.")) {
+        if (let value = env.Get("LIB")?(Fault.Environment)) { return "LIB"; }
+        return "MSVC/SDK";
+    }
+    if (Starts(key, "dep.")) { return "MSVC"; }
+    var name = "";
+    if (key == "llc") { name = "LITE_LLC"; }
+    if (key == "opt") { name = "LITE_OPT"; }
+    if (key == "link") {
+        name = "LITE_LLD";
+        if (linker == "msvc") {
+            if (let value = env.Get("LITE_LINK")?(Fault.Environment)) { return "LITE_LINK"; }
+            if (let value = env.Get("VCToolsInstallDir")?(Fault.Environment)) { return "VCToolsInstallDir"; }
+            if (let libs = env.Get("LIB")?(Fault.Environment)) {
+                let dirs = env.Get("PATH")?(Fault.Environment) ?? "";
+                if (let file = SearchFile("PATH", dirs, "link.exe")?) { return "PATH"; }
+            }
+            return "MSVC";
+        }
+    }
+    if (name != "") {
+        if (let value = env.Get(name)?(Fault.Environment)) { return name; }
+    }
+    if (let value = env.Get("LITE_TOOLCHAIN")?(Fault.Environment)) { return "LITE_TOOLCHAIN"; }
+    let base = Parent(env.ExecutablePath()?(Fault.Environment))?;
+    if ((path.FileName(base) == "debug" || path.FileName(base) == "release") &&
+        !Exists(Join(base, "toolchain")?)?) { return "cargo"; }
+    return "bundled";
+}
+
+int LibraryIndex(string dirs, path.Path file) throws Fault {
+    var start = 0;
+    var i = 0;
+    var index = 0;
+    while (i <= dirs.ByteLength) {
+        if (i == dirs.ByteLength || dirs.ByteAt(i) == b';') {
+            if (i > start) {
+                let root = Configured("LIB", dirs.SliceBytes(start, i))?;
+                if (path.ToString(root) == path.ToString(Parent(file)?)) { return index; }
+                index += 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    throw Fault.Invalid("library search changed");
+}
+
+// The linker action includes platform and runtime inputs, but a linker
+// change alone must not invalidate the optimizer and object stages.
+string ChainStage(Dictionary<string, string> fields, string key) throws Fault {
+    if (key == "lite" || key == "native") { return fields[key]; }
+    var subset = DictionaryBuilder<string, string>();
+    foreach (let item in fields) {
+        let k = item.Key;
+        if (k == key || Starts(k, $"dep.{key}.") || k == "cpu" || k == "platform" ||
+            k == "abi" || k == "profiles" || k == "format" || k == "target" || k == "llvm" ||
+            (key == "link" && (k == "linker" || Starts(k, "lib.") || Starts(k, "rt") || Starts(k, "gc")))) {
+            subset.Add(k, item.Value);
+        }
+    }
+    return Hash(EncodeLock(Dictionary<string, string>.From(move subset)))?;
+}
+
+string ChainSummary(ChainInfo info) throws Fault {
+    let fields = info.Fields;
+    let old = info.Before;
+    let linker = fields["linker"];
+    let std = fields["std"];
+    let profile = fields["profiles"];
+    let tool = $"\"version\":2,\"ok\":true,\"status\":\"resolved\",\"diagnostics\":[],\"sha256\":\"{info.Identity}\"";
+    let header = $"\"format\":2,\"compiler_version\":\"0.7.0\",\"platform\":\"windows-x64\",\"abi\":\"lite-win64-6\"";
+    let inputs = $"\"target\":\"x86_64-pc-windows-msvc\",\"llvm\":\"20.1.8\",\"linker\":\"{linker}\",\"std\":\"{std}\"";
+    var gc = info.Options.Gc;
+    var dev = info.Options.Dev;
+    var release = info.Options.Release;
+    if (gc == "") { gc = "auto"; }
+    if (dev == "") { dev = "fast-build"; }
+    if (release == "") { release = "speed"; }
+    let config = $"\"configuration\":{{\"cpu\":\"x86-64\",\"gc\":\"{gc}\",\"dev\":\"{dev}\",\"release\":\"{release}\",\"profiles\":\"{profile}\"}}";
+    let from = Quote(old.Fields.TryGet("format") ?? "");
+    let changed = LockChanges(old, fields);
+    var state = "missing";
+    if (old.Digest != "") {
+        state = "different";
+        if (old.Text == info.Text) { state = "matched"; }
+    }
+    let migration = $"\"migration\":{{\"status\":\"{state}\",\"from\":{from},\"sha256\":\"{old.Digest}\",\"changed\":{changed}}}";
+    var ids = StringBuilder();
+    let primary = ["lite", "native", "opt", "llc", "link"];
+    foreach (let key in primary) {
+        if (key != "lite") { ids.Append(","); }
+        let digest = ChainStage(fields, key)?;
+        ids.Append($"\"{key}\":\"{digest}\"");
+    }
+    let identities = string.From(move ids);
+    return $"{tool},{header},{inputs},{config},{migration},\"identities\":{{{identities}}}";
+}
+
+List<string> ChainFiles(ChainInfo info) throws Fault {
+    var files = ListBuilder<string>();
+    var sidecars = ListBuilder<string>();
+    let dirs = LibrarySearch()?;
+    foreach (let item in info.Inputs.Files) {
+        let key = item.Key;
+        let file = item.Value.File;
+        let origin = ChainOrigin(key, info.Fields["linker"])?;
+        var extra = "";
+        if (Starts(key, "lib.")) {
+            let index = LibraryIndex(dirs, file)?;
+            extra = $",\"search_index\":{index}";
+        }
+        let name = Quote(path.ToString(file));
+        let row = $"\"{key}\":{{\"path\":{name},\"source\":\"{origin}\",\"sha256\":\"{item.Value.Digest}\"{extra}}}";
+        if (Starts(key, "dep.")) { sidecars.Add(row); }
+        else { files.Add(row); }
+    }
+    foreach (let item in List<string>.From(move sidecars)) { files.Add(item); }
+    return List<string>.From(move files);
+}
+
+// The page identity includes local tool selection and prior lock state.
+// Never accept a cursor as an input to the publishing command.
+string ChainPage(ChainInfo info, Request r) throws Fault {
+    let header = ChainSummary(info)?;
+    let rows = ChainFiles(info)?;
+    let total = rows.Count;
+    var raw = StringBuilder();
+    raw.Append(path.ToString(info.File));
+    raw.Append(Hash(info.Manifest)?);
+    raw.Append(header);
+    foreach (let row in rows) { raw.Append(row); }
+    let snapshot = Hash(string.From(move raw))?;
+    var start = 0;
+    if (r.Has("--cursor")) {
+        let cursor = r.Value("--cursor", "");
+        if (!Starts(cursor, $"{snapshot}.")) { throw Fault.Invalid("stale toolchain cursor"); }
+        start = Number(cursor.SliceBytes(65, cursor.ByteLength))?;
+        if (start < 1 || start >= total || cursor != $"{snapshot}.{start}") {
+            throw Fault.Invalid("invalid toolchain cursor");
+        }
+    }
+    var budget = 2147483647;
+    if (r.Has("--json")) { budget = Number(r.Value("--max-bytes", "4096"))?; }
+    var best = "";
+    var selected = "";
+    var minimum = 0;
+    var i = start;
+    while (i < total) {
+        if (i != start) { selected = $"{selected},"; }
+        selected = $"{selected}{rows[i]}";
+        i += 1;
+        let complete = i == total;
+        var next = "null";
+        if (!complete) { next = Quote($"{snapshot}.{i}"); }
+        let page = $"\"page\":{{\"start\":{start},\"total\":{total},\"complete\":{complete},\"next\":{next}}}";
+        let text = $"{{{header},\"files\":{{{selected}}},{page}}}";
+        if (i == start + 1) { minimum = text.ByteLength + 1; }
+        if (text.ByteLength >= budget) { break; }
+        best = text;
+    }
+    if (best == "") { throw Fault.Invalid($"toolchain page requires {minimum} bytes including LF"); }
+    return best;
+}

@@ -1,0 +1,81 @@
+import semantics.check;
+import workspace;
+
+// Advice never grants write permission. The changes module must recompute
+// the parser proof and validate the entire edit on its own snapshot.
+string Advice(string level, string title, string effect) {
+    return $"[{{\"applicability\":{Q(level)},\"title\":{Q(title)},\"effects\":[{Q(effect)}],\"edits\":[]}}]";
+}
+
+string Suggestions(Witness witness) {
+    if (witness.SuggestSome) {
+        return "[{\"action\":\"explicit_some\",\"effect\":\"使用 Some 显式构造可选值\"}]";
+    }
+    if (witness.Issue.Reason == "gc_dependency") {
+        return "[{\"action\":\"enable_gc\",\"effect\":\"去掉 --no-gc 将链接追踪式回收器，保留对象身份与共享行为\"}]";
+    }
+    return "[]";
+}
+
+string Fixes(workspace.Snapshot snap, Witness witness) {
+    let issue = witness.Issue;
+    let code = witness.Code;
+    if (code == "E0005" && snap.Project.Files.IsValidIndex(issue.At.File)) {
+        let file = snap.Project.Files[issue.At.File];
+        if (file.Module != file.Path) {
+            if (let proof = check.FixDelimiter(file,issue.At)) {
+                let site = check.Site(issue.At.File,proof.Position,proof.Position);
+                let record = Place(snap,site,$",\"replacement\":{Q(proof.Text)}");
+                return $"[{{\"title\":\"插入 '{proof.Text}'\",\"applicability\":\"automatic\",\"effects\":[\"insert_delimiter\"],\"edits\":[{record}]}}]";
+            }
+        }
+    }
+    if (code == "E1102") {
+        if (let call = witness.Legacy) {
+            let left = Place(snap,check.Site(call.File,call.Start,call.Start),",\"replacement\":\"(\"");
+            let right = Place(snap,check.Site(call.File,call.End+1,call.End+1),",\"replacement\":\")\"");
+            return "[{\"title\":\"给原有错误传播加括号，成功后再读取成员\",\"applicability\":\"automatic\"," +
+                   $"\"effects\":[\"preserve_propagation\"],\"edits\":[{left},{right}]}}]";
+        }
+    }
+    if (code == "E1002") {
+        return Advice("requires_context", "核对全部实参和所需的类型实例", "显式指定类型或修改数据会影响转换、可表示范围和后续写入");
+    }
+    if (code == "E1501" || code == "E1502" || code == "E1503") {
+        return Advice("requires_context", "核对约束来源、接口实参及每个实现", "变更契约会影响所有实现、调用权限、实际分派及错误出口");
+    }
+    if (code == "E1701" || code == "E1702" || code == "E1703") {
+        return Advice("requires_context", "核对回调签名、捕获项和借用期限", "扩大捕获或改为可写会影响别名、外部状态及失败后的可见结果");
+    }
+    if (code == "E0201" || code == "E0202") {
+        return Advice("suggested", "核对写入对象和权限", "将 let 改为 var 会允许后续写入，mut 形参需要调用方授权");
+    }
+    if (code == "E0203" || code == "E0205") {
+        return Advice("suggested", "核对独占值最后一次使用和移交顺序", "move 会转移清理责任，原绑定在重新初始化前不可用");
+    }
+    if (code == "E0204" || code == "E0206") {
+        return Advice("suggested", "检查借用区间和求值顺序", "缩短借用可能改变读写顺序，复制可能增加分配并使写入只影响副本");
+    }
+    if (code == "E0404" || code == "E0501") {
+        return Advice("requires_context", "检查共享对象的使用路径", "共享会引入别名，改为独占值会影响其他引用和 GC 依赖");
+    }
+    if ((code == "E0604" || code == "E1201") && witness.Links.Count > 0) {
+        return Advice("suggested", "核对公开接口或使用已有工厂", "扩大可见性会暴露实现，公开构造可能绕过验证");
+    }
+    if (code == "E0701") {
+        return Advice("requires_context", "为遗漏分支指定行为", "逐一决定如何使用载荷及返回什么值，空分支可能丢弃数据");
+    }
+    if (code == "E0801" || code == "E0802" || code == "E0803" || code == "E1102") {
+        return Advice("requires_context", "核对错误来源、传播目标和映射", "match 可就地处理失败，传播会提前退出并清理资源，映射会改变调用方收到的错误");
+    }
+    if (code == "E1101") {
+        return Advice("requires_context", "明确可选类型和缺失时的行为", "Some 和 None 表示不同数据，使用 ?? 需要确定缺失时才求值的回退表达式");
+    }
+    if (code == "E1202") {
+        return Advice("requires_context", "核对字段及其用途", "为每个字段选择绑定或明确丢弃，忽略字段可能丢失数据并触发清理");
+    }
+    if (code == "E0901" || code == "E0902") {
+        return Advice("suggested", "检查视图来源或显式复制", "视图不能超过来源的生命周期，独立副本可能需要堆分配");
+    }
+    return "[]";
+}

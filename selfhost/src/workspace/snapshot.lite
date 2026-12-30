@@ -1,0 +1,104 @@
+import semantics.source;
+import semantics.builtin;
+import std.identity;
+import std.path;
+
+// Owner is local. Content is portable. Fingerprint also binds the original
+// disk objects. Only a baseline has a Guard bound to the executing program.
+pub type Snapshot {
+    pub source.Project Project;
+    pub path.Path Root;
+    pub string Entry;
+    pub string ManifestText;
+    pub List<string> Available;
+    pub source.BuildOptions Build;
+    pub string Options;
+    pub string Fingerprint;
+    pub string Content;
+    pub string Tool;
+    pub string Guard;
+    pub int Owner;
+    pub bool Candidate;
+    pub bool Complete;
+    pub bool AnalysisOnly;
+    pub Dictionary<string, Set<string>> Directories;
+    pub List<string> Missing;
+    pub int Reads;
+    pub int Listings;
+    pub int Parses;
+    string Objects;
+    Dictionary<string, string> DirectoryIds;
+    Dictionary<string, string> Identities;
+    Dictionary<string, string> Digests;
+}
+
+pub string InputDigest(Snapshot snap, int file) {
+    if (let item = snap.Project.Files.TryGet(file)) { return snap.Digests[item.Path]; }
+    return "";
+}
+
+Snapshot Freeze(source.Inputs data, path.Path root, string entry, string options, string tool,
+                string objects, string executor, Dictionary<string,string> directories,
+                Dictionary<string, string> ids, Dictionary<string, string> invalid)
+    throws source.SourceError
+{
+    var hashes = DictionaryBuilder<string, string>();
+    foreach (let file in data.Project.Files) {
+        if (let at = file.Invalid) { hashes.Add(file.Path, invalid[file.Path]); }
+        else { hashes.Add(file.Path, Digest(file.Text)?); }
+    }
+    let digests = Dictionary<string, string>.From(move hashes);
+    let content = ContentKey(data, entry, options, tool, digests)?;
+    let key = Digest($"workspace-snapshot-v1:{objects}{content}")?;
+    let complete = data.Project.Targets.Count == data.Available.Count;
+    let candidate = executor == "";
+    var bound = "";
+    if (!candidate) { bound = Digest($"workspace-guard-v1:{executor}{key}")?; }
+    return Snapshot(data.Project, root, entry, data.ManifestText, data.Available, data.Build,
+                    options, key, content, tool, bound, identity.Next(), candidate, complete, false,
+                    data.Directories, data.Missing, data.Reads, data.Listings, data.Parses, objects, directories, ids, digests);
+}
+
+source.DiskInputs Observe(List<string> args, string options) throws source.SourceError {
+    if ((options == "api" || options == "api-no-gc") && args.Count == 1) {
+        if (let text = builtin.Source(args[0])) { return source.Embedded(args[0])?; }
+    }
+    return source.Observe(args)?;
+}
+
+pub Snapshot Open(List<string> args, string options) throws source.SourceError {
+    let disk = Observe(args, options)?;
+    return FreezeDisk(disk, options, false)?;
+}
+
+Snapshot FreezeDisk(source.DiskInputs disk, string options, bool candidate) throws source.SourceError {
+    let executable = Executable()?;
+    let tool = FileDigest(executable)?;
+    var invalid = DictionaryBuilder<string, string>();
+    foreach (let file in disk.Inputs.Project.Files) {
+        if (let at = file.Invalid) {
+            let location = source.Absolute(disk.Root, file.Path)?;
+            invalid.Add(file.Path, FileDigest(location)?);
+        }
+    }
+    var ids = DictionaryBuilder<string,string>();
+    foreach (let directory in disk.Inputs.Directories) {
+        ids.Add(directory.Key,Id(source.Absolute(disk.Root,directory.Key)?)?);
+    }
+    let directories = Dictionary<string,string>.From(move ids);
+    let objects = Physical(disk,directories)?;
+    var executor = "";
+    if (!candidate) { executor = Executor(executable)?; }
+    return Freeze(disk.Inputs, disk.Root, disk.Entry, options, tool, objects, executor, directories, disk.Identities,
+                  Dictionary<string, string>.From(move invalid))?;
+}
+
+List<string> Selection(Snapshot base, string entry) {
+    if (!base.Project.Manifest) { return ["--", entry]; }
+    if (base.Complete) { return ["--project", entry, "--all-targets"]; }
+    return ["--project", entry, "--target", base.Project.Targets[0]];
+}
+
+pub source.Project ForTarget(Snapshot view, string target) throws source.SourceError {
+    return source.ForTarget(view.Project, target)?;
+}

@@ -1,0 +1,315 @@
+import semantics.check;
+import json;
+
+type TypeArgument { check.Site At; check.Site Value; string Mode; }
+
+List<TypeArgument> TArguments(check.World w, check.Invocation call) {
+    let file = call.At.File;
+    let tree = check.ViewProject(w).Files[file].Tree;
+    let node = TNode(w, call.At);
+    var args = ListBuilder<TypeArgument>();
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arg") { continue; }
+        let arg = check.Child(tree, edge.Child);
+        let value = check.Part(tree, arg, "value");
+        args.Add(TypeArgument(check.At(file, arg), check.At(file, value), arg.Data));
+    }
+    return List<TypeArgument>.From(move args);
+}
+
+string THandling(check.World w, check.Site at) {
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    foreach (let node in TPath(w, at)) {
+        if ((node.Kind == "MatchExpr" || node.Kind == "MatchStmt") &&
+            check.At(at.File, check.Part(tree, node, "subject")) == at) { return "match"; }
+        if (node.Kind == "Propagate" && check.At(at.File, check.Part(tree, node, "target")) == at) {
+            if (check.Part(tree, node, "mapping").Kind != "Invalid") { return "map"; }
+            return "propagate";
+        }
+    }
+    return "none";
+}
+
+check.Ty TDeclared(check.World w, int def) {
+    if (let local = check.ViewLocal(w, def)) { return local.Type; }
+    if (def >= 0) { return check.ViewDeclAt(w, def).Type; }
+    return check.ViewUnknown();
+}
+
+void TInitializer(check.World w, int def, mut ListBuilder<string> evidence) {
+    if (def < 0) { return; }
+    let at = check.ViewLocation(w, def);
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    let ty = check.ViewDisplay(w, TDeclared(w, def));
+    foreach (let node in TPath(w, at)) {
+        if (node.Kind != "Bind") { continue; }
+        let token = check.Part(tree, node, "name");
+        if (check.At(at.File, token) != at) { continue; }
+        let value = check.At(at.File, check.Part(tree, node, "value"));
+        if (let expr = check.ViewExpr(w, value)) {
+            let actual = check.ViewDisplay(w, expr.Type);
+            if (actual != "") {
+                let fields = TStr("type", actual) + "," + TField("definition", TPlace(w, at));
+                let line = TExtend(TPlace(w, value), "\"rule\":\"initializer\"," + fields);
+                foreach (let prior in evidence) { if (prior == line) { return; } }
+                evidence.Add(line);
+            }
+        }
+        let annotation = check.Part(tree, node, "annotation");
+        if (annotation.Kind != "Invalid") {
+            let site = TPlace(w, check.At(at.File, annotation));
+            evidence.Add($"{{\"rule\":\"local_annotation\",\"site\":{site},\"type\":{json.Quote(ty)}}}");
+        }
+        return;
+    }
+    if (ty != "" && check.ViewKind(w, def) == "parameter") {
+        evidence.Add($"{{\"rule\":\"binding_type\",\"site\":{TPlace(w, at)},\"type\":{json.Quote(ty)}}}");
+    }
+}
+
+string TSignature(check.World w, check.Decl decl, bool named) {
+    var params = ListBuilder<string>();
+    foreach (let p in decl.Inputs) {
+        var fields = TStr("mode", p.Mode) + "," + TStr("type", check.ViewDisplay(w, p.Type));
+        if (named) {
+            fields = fields + "," + TStr("name", check.ViewName(w, p.Def)) +
+                     "," + TField("definition", TPlace(w, check.ViewLocation(w, p.Def)));
+        }
+        params.Add("{" + fields + "}");
+    }
+    return TField("params", NameArray(params)) + "," + TStr("return_type", check.ViewDisplay(w, decl.Type)) +
+           "," + TField("throws", TNull(check.ViewDisplay(w, decl.Throws)));
+}
+
+string TContracts(check.World w, check.Invocation call) {
+    var rows = ListBuilder<string>();
+    foreach (let def in call.Contracts) {
+        let owner = check.ViewDeclAt(w, def).Owner;
+        var fields = TStr("qualified", NameQualified(w, def));
+        if (let receiver = check.ViewType(w, call.Receiver)) {
+            if (receiver.Def >= 0) {
+                let parent = check.ViewDeclAt(w, receiver.Def).Owner;
+                if (parent >= 0) {
+                    foreach (let req in check.ViewDeclAt(w, parent).Bounds) {
+                        if (req.Param != receiver.Def) { continue; }
+                        if (let bound = check.ViewType(w, req.Bound)) {
+                            if (bound.Def != owner) { continue; }
+                            fields = fields + "," + TStr("interface", check.ViewDisplay(w, req.Bound)) +
+                                     "," + TField("constraint", TPlace(w, req.At));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        rows.Add(TExtend(TPlace(w, check.ViewLocation(w, def)), fields));
+    }
+    return NameArray(rows);
+}
+
+bool TDepends(check.World w, check.Ty ty, int def) {
+    if (let t = check.ViewType(w, ty)) {
+        if (t.Def == def) { return true; }
+        foreach (let arg in t.Args) { if (TDepends(w, arg, def)) { return true; } }
+    }
+    return false;
+}
+
+void TConstraints(check.World w, check.Decl decl, TypeArgs map, mut ListBuilder<string> evidence) {
+    foreach (let req in decl.Bounds) {
+        let actual = TArg(map, req.Param);
+        let required = TSub(w, req.Bound, map);
+        var clauses = ListBuilder<string>();
+        if (let ty = check.ViewType(w, actual)) {
+            if (ty.Def >= 0) {
+                let d = check.ViewDeclAt(w, ty.Def);
+                let file = check.ViewLocation(w, ty.Def).File;
+                let tree = check.ViewProject(w).Files[file].Tree;
+                let replacements = TArgs(w, ty.Def, ty.Args, ty.Args);
+                var i = 0;
+                foreach (let edge in d.Node.Children) {
+                    if (edge.Role != "implements" || i >= d.Implements.Count) { continue; }
+                    let text = TSub(w, d.Implements[i], replacements);
+                    i += 1;
+                    if (text != required) { continue; }
+                    let site = check.At(file, check.Child(tree, edge.Child));
+                    clauses.Add($"{{\"interface\":{json.Quote(text)},\"site\":{TPlace(w, site)}}}");
+                }
+            }
+        }
+        evidence.Add($"{{\"rule\":\"constraint\",\"site\":{TPlace(w, req.At)}," +
+                     TStr("parameter", check.ViewName(w, req.Param)) + "," + TStr("required", required) +
+                     "," + TField("type", TNull(check.ViewDisplay(w, actual))) + "," +
+                     TField("implements", NameArray(clauses)) + "}");
+    }
+}
+
+void TCallEvidence(check.World w, check.Invocation call, mut ListBuilder<string> evidence) {
+    let file = call.At.File;
+    let tree = check.ViewProject(w).Files[file].Tree;
+    let node = TNode(w, call.At);
+    let target = check.Part(tree, node, "target");
+    let base = check.Part(tree, target, "target");
+    if (base.Kind == "Name" || base.Kind == "Member") {
+        let site = check.At(file, base);
+        let name = check.ViewLocate(w, file, site.Start) ?? site;
+        TInitializer(w, check.ViewLookup(w, name), mut evidence);
+    }
+    if (call.Def < 0 && call.Builtin == "" && call.Contracts.Count == 0) { return; }
+    let map = TArgs(w, call.Def, call.OwnerArgs, call.Args);
+    let args = TArguments(w, call);
+    var index = 0;
+    foreach (let arg in call.OwnerArgs) {
+        var parameter = "T";
+        var location = "";
+        if (index < map.Owners.Count) {
+            let def = map.Owners[index];
+            parameter = check.ViewName(w, def);
+            location = "," + TField("declaration", TPlace(w, check.ViewLocation(w, def)));
+        } else if (call.OwnerArgs.Count == 2) {
+            parameter = "K";
+            if (index == 1) { parameter = "V"; }
+        }
+        evidence.Add($"{{\"rule\":\"receiver_substitution\",\"parameter\":{json.Quote(parameter)}," +
+                     TStr("type", check.ViewDisplay(w, arg)) + location + "}");
+        index += 1;
+    }
+    var inputs = List<check.ParamInfo>();
+    if (call.Def >= 0) {
+        let d = check.ViewDeclAt(w, call.Def);
+        inputs = d.Inputs;
+        var explicit = ListBuilder<check.Site>();
+        var leaf = target;
+        if (target.Kind == "Member" || target.Kind == "OptionalMember") { leaf = check.Part(tree, target, "name"); }
+        foreach (let edge in leaf.Children) {
+            if (edge.Role == "arg" || edge.Role == "type_arg") {
+                explicit.Add(check.At(file, check.Child(tree, edge.Child)));
+            }
+        }
+        var position = 0;
+        foreach (let param in map.Params) {
+            if (check.ViewKind(w, call.Def) == "type") { break; }
+            let name = check.ViewName(w, param);
+            let site = TPlace(w, check.ViewLocation(w, param));
+            let ty = check.ViewDisplay(w, TArg(map, param));
+            var source = "\"rule\":\"type_parameter\"";
+            if (position < explicit.Count) {
+                source = "\"rule\":\"explicit_type_argument\",\"site\":" + TPlace(w, explicit[position]);
+            } else if (ty == "") {
+                var j = 0;
+                while (j < check.ViewIssueCount(w)) {
+                    let issue = check.ViewIssueAt(w, j);
+                    if (issue.Code == "E1002" && issue.Related == check.ViewLocation(w, param) &&
+                        TContains(call.At, issue.At)) {
+                        source = $"\"rule\":\"missing_inference\",\"insert_at\":{target.Location.End}";
+                    }
+                    j += 1;
+                }
+            }
+            if (ty != "") { source = source + "," + TStr("type", ty); }
+            evidence.Add($"{{{source},\"parameter\":{json.Quote(name)},\"declaration\":{site}}}");
+            position += 1;
+            if (explicit.Count > 0) { continue; }
+            var i = 0;
+            while (i < args.Count && i < inputs.Count) {
+                let arg = args[i];
+                if (TDepends(w, inputs[i].Type, param)) {
+                    if (let expr = check.ViewExpr(w, arg.Value)) {
+                        let fields = $"\"rule\":\"argument_inference\",\"index\":{i}," +
+                                     TStr("parameter", name) + "," + TStr("type", check.ViewDisplay(w, expr.Type));
+                        evidence.Add(TExtend(TPlace(w, arg.Value), fields));
+                    }
+                }
+                i += 1;
+            }
+        }
+        TConstraints(w, d, map, mut evidence);
+    }
+    index = 0;
+    foreach (let arg in args) {
+        var fields = $"\"rule\":\"parameter_type\",\"index\":{index},\"site\":{TPlace(w, arg.Value)}";
+        var expected = "";
+        if (index < inputs.Count) {
+            let param = inputs[index];
+            if (param.Def >= 0) {
+                let decl = check.ViewDeclAt(w, param.Def);
+                let f = check.ViewLocation(w, param.Def).File;
+                let ty = check.Part(check.ViewProject(w).Files[f].Tree, decl.Node, "type");
+                if (ty.Kind != "Invalid") {
+                    fields = fields + "," + TField("declaration", TPlace(w, check.At(f, ty)));
+                }
+            }
+        }
+        if (let expr = check.ViewExpr(w, arg.Value)) {
+            let actual = check.ViewSourceType(w, expr.At);
+            if (actual != "") { fields = fields + "," + TStr("actual", actual); }
+            expected = check.ViewDisplay(w, expr.Expected);
+        }
+        fields = fields + "," + TStr("mode", arg.Mode);
+        if (expected != "") { evidence.Add("{" + fields + "," + TStr("type", expected) + "}"); }
+        index += 1;
+    }
+}
+
+bool TCallValid(check.World w, check.Invocation call) {
+    if (!call.Valid) { return false; }
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let issue = check.ViewIssueAt(w, i);
+        if (TContains(call.At, issue.At) && (TOwnCode(issue.Code) || issue.Code == "E0604")) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+string TCall(check.World w, check.Invocation call) {
+    let receiver = check.ViewDisplay(w, call.Receiver);
+    let result = check.ViewDisplay(w, call.Result);
+    let valid = TCallValid(w, call);
+    var name = TText(w, call.Target);
+    var status = "known";
+    if (!valid) { status = "error"; }
+    if (valid && result == "") { status = "blocked"; }
+    if (receiver != "") { name = receiver + "." + name; }
+    if (call.Builtin != "") { name = call.Builtin; }
+    var out = StringBuilder();
+    out.Append($"{{\"site\":{TPlace(w, call.At)},\"member\":{json.Quote(name)},\"valid\":{valid},\"status\":\"{status}\"");
+    if (result != "") { out.Append("," + TStr("result_type", result)); }
+    if (receiver != "") {
+        out.Append("," + TStr("receiver_type", receiver));
+        if (call.Builtin != "" || call.Def >= 0) { out.Append("," + TStr("receiver_mode", call.Mode)); }
+    }
+    let failure = check.ViewDisplay(w, call.Throws);
+    if (failure != "") {
+        out.Append("," + TStr("throws", failure) + "," + TStr("error_handling", THandling(w, call.At)));
+    }
+    if (call.Def >= 0 && call.Contracts.Count <= 1) {
+        out.Append("," + TField("declaration", TPlace(w, check.ViewLocation(w, call.Def))));
+        let kind = check.ViewKind(w, call.Def);
+        if (kind == "method" || kind == "function") {
+            out.Append(",\"signature\":{" + TSignature(w, check.ViewDeclAt(w, call.Def), false) + "}");
+        }
+    } else if (call.Builtin != "") {
+        out.Append(",\"declaration\":{" + TStr("builtin", call.Builtin) + "}");
+    }
+    if (call.Contracts.Count > 0) { out.Append(",\"contracts\":" + TContracts(w, call)); }
+    if (call.OwnerArgs.Count > 0 && call.Builtin == "") {
+        out.Append(",\"owner_type_arguments\":" + TList(w, call.OwnerArgs));
+    }
+    var complete = true;
+    foreach (let t in call.Args) { if (t == check.ViewUnknown()) { complete = false; } }
+    if (call.Args.Count > 0 && complete) {
+        var label = "function_type_arguments";
+        if (receiver != "") { label = "method_type_arguments"; }
+        out.Append("," + TField(label, TList(w, call.Args)));
+    }
+    if (let local = check.ViewLocal(w, check.ViewLookup(w, call.Target))) {
+        if (let ty = check.ViewType(w, local.Type)) {
+            if (ty.Name == "fn") {
+                out.Append(",\"indirect\":true," + TStr("function_type", check.ViewDisplay(w, local.Type)));
+            }
+        }
+    }
+    out.Append("}");
+    return string.From(move out);
+}

@@ -1,0 +1,254 @@
+import semantics.check;
+
+// The entry lattice has three elements per location: absent, initialized,
+// or mixed. A mixed owner can be conditionally dropped but never read.
+// Variant witnesses are intersected, and pending loans must match exactly.
+type VTag { MPlace Base; int Tag; }
+type VLoan { MLoanId Id; MPlace Base; string Phase; }
+type VInput { bool Seen; List<int> Live; List<VTag> Tags; List<VLoan> Loans; }
+unique mutable type VFrame {
+    mut ListBuilder<int> Live;
+    mut ListBuilder<VTag> Tags;
+    mut ListBuilder<VLoan> Loans;
+    mut ListBuilder<MPlace> Retains;
+    mut MPlace Partial;
+    mut int Last;
+    mut MPlace Overwrite;
+
+    mut void Invalidate(MPlace p) {
+        var i = 0;
+        while (i < this.Tags.Count) {
+            if (VOverlap(this.Tags[i].Base, p)) {
+                let last = this.Tags.RemoveLast();
+                if (i < this.Tags.Count) { this.Tags.Set(i, last); }
+            } else { i += 1; }
+        }
+    }
+
+    mut void Clear(MPlace p) {
+        this.Invalidate(p);
+        this.Live.Set(p.Root.Row, 0);
+    }
+
+    int Witness(MPlace p) {
+        foreach (let fact in this.Tags) {
+            if (VSame(p, fact.Base)) { return fact.Tag; }
+        }
+        return -1;
+    }
+
+    string Require(MPlace p) {
+        if (this.Live[p.Root.Row] != 1) { return $"uninitialized or moved local {p.Root.Row}"; }
+        var base = MPlace(p.Root, List<MStep>(), check.Unknown());
+        foreach (let step in p.Path) {
+            match (step.Kind) {
+                MProjection.Field(_) => {}
+                MProjection.Deref => {}
+                MProjection.Payload(tag) => {
+                    if (this.Witness(base) != tag) { return $"unproven payload {tag} on local {p.Root.Row}"; }
+                }
+            }
+            base = MProject(base, step.Kind, step.Type);
+        }
+        return "";
+    }
+
+    mut string LoanAccess(MPlace p, MMode mode, bool call) {
+        var i = 0;
+        while (i < this.Loans.Count) {
+            let loan = this.Loans[i];
+            if (VOverlap(p, loan.Base)) {
+                if (call && mode == MMode.Mut && loan.Phase == "active" && VSame(p, loan.Base)) {
+                    this.Loans.Set(i, loan with { Phase = "used" });
+                } else if (mode == MMode.Mut || mode == MMode.Move ||
+                           (loan.Phase != "read" && loan.Phase != "pending")) {
+                    return $"access conflicts with loan {loan.Id.Row}";
+                }
+            }
+            i += 1;
+        }
+        return "";
+    }
+
+    mut string Transition(MLoanId id, string phase) {
+        let last = this.Loans.Count - 1;
+        if (last < 0 || this.Loans[last].Id != id) { return $"unknown or unordered loan {id.Row}"; }
+        let loan = this.Loans[last];
+        if (phase == "activate" && loan.Phase == "pending") {
+            this.Loans.Set(last, loan with { Phase = "active" });
+        } else if ((phase == "cancel" && loan.Phase == "pending") ||
+                   (phase == "end" && (loan.Phase == "read" || loan.Phase == "used"))) {
+            this.Loans.RemoveLast();
+        } else { return $"invalid {phase} of {loan.Phase} loan {id.Row}"; }
+        return "";
+    }
+}
+
+bool VParameter(MLocal l) {
+    return match (l.Kind) {
+        MStorage.Input(_) => true, MStorage.Capture(_) => true, MStorage.Temp => false,
+        MStorage.Binding => false, MStorage.Value(_) => false
+    };
+}
+
+bool VDuty(check.CoreInput w, AbiPlan abi, check.Ty t) {
+    let item = abi.Get(t);
+    return item.Drop || (w.EffectAt(0).Gc && item.Trace);
+}
+
+VFrame VOpen(VInput input) {
+    var frame = VFrame(ListBuilder<int>(), ListBuilder<VTag>(), ListBuilder<VLoan>(),
+                       ListBuilder<MPlace>(), MNone(), -1, MNone());
+    foreach (let state in input.Live) { frame.Live.Add(state); }
+    foreach (let fact in input.Tags) { frame.Tags.Add(fact); }
+    foreach (let loan in input.Loans) { frame.Loans.Add(loan); }
+    return move frame;
+}
+
+bool VHas(List<VTag> facts, VTag tag) {
+    foreach (let fact in facts) {
+        if (fact.Tag == tag.Tag && VSame(fact.Base, tag.Base)) { return true; }
+    }
+    return false;
+}
+
+string VMerge(mut ListBuilder<VInput> entries, mut ListBuilder<int> work, VEdge edge, VInput next) {
+    let old = entries[edge.To];
+    if (!old.Seen) {
+        entries.Set(edge.To, next);
+        work.Add(edge.To);
+        return "";
+    }
+    if (old.Loans.Count != next.Loans.Count) { return "loan depth at merge"; }
+    var i = 0;
+    foreach (let loan in old.Loans) {
+        let other = next.Loans[i];
+        if (loan.Id != other.Id || loan.Phase != other.Phase || !VSame(loan.Base, other.Base)) {
+            return "incompatible loans at merge";
+        }
+        i += 1;
+    }
+    var states = ListBuilder<int>();
+    var facts = ListBuilder<VTag>();
+    var changed = false;
+    i = 0;
+    foreach (let state in old.Live) {
+        if (state == 2 || state == next.Live[i]) { states.Add(state); }
+        else { states.Add(2); changed = true; }
+        i += 1;
+    }
+    foreach (let fact in old.Tags) {
+        if (VHas(next.Tags, fact)) { facts.Add(fact); }
+        else { changed = true; }
+    }
+    if (changed) {
+        entries.Set(edge.To, VInput(true, List<int>.From(move states), List<VTag>.From(move facts), old.Loans));
+        work.Add(edge.To);
+    }
+    return "";
+}
+
+// Root slots are zeroed by the emitter. The contract registers all traced
+// owners exactly once, before any safe point, then pops in reverse order
+// immediately before each exit. No edge may re-enter the prologue.
+string VRoots(MirBody b, MBlock block, List<int> roots) {
+    var exits = false;
+    match (block.Term) {
+        MTerm.Return(_) => { exits = true; }
+        MTerm.Throw(_) => { exits = true; }
+        MTerm.Branch(_) => {}
+        MTerm.Switch(_) => {}
+        MTerm.TryCall(_) => {}
+        MTerm.Goto(_) => {}
+        MTerm.Unreachable => {}
+        MTerm.Open => {}
+    }
+    var i = block.First;
+    var end = block.End;
+    foreach (let root in roots) {
+        if (block.Id == b.Entry) {
+            if (i >= end || b.Code[i].Op != MOp.Root || b.Code[i].Args[0].Place.Root.Row != root) {
+                return $"missing root {root}";
+            }
+            i += 1;
+        }
+        if (exits) {
+            end -= 1;
+            if (i > end || b.Code[end].Op != MOp.Unroot || b.Code[end].Args[0].Place.Root.Row != root) {
+                return $"unbalanced root {root}";
+            }
+        }
+    }
+    while (i < end) {
+        if (b.Code[i].Op == MOp.Root || b.Code[i].Op == MOp.Unroot) { return $"unexpected root change at {i}"; }
+        i += 1;
+    }
+    return "";
+}
+
+string VPaths(check.CoreInput w, MirBody b, AbiPlan abi, VGraph g) {
+    var work = ListBuilder<int>();
+    var entries = ListBuilder<VInput>();
+    var initial = ListBuilder<int>();
+    var traced = ListBuilder<int>();
+    foreach (let local in b.Locals) {
+        if (VExpanded(b) && w.EffectAt(0).Gc && VOwn(local) && abi.Get(local.Type).Trace) {
+            traced.Add(initial.Count);
+        }
+        if (VParameter(local)) { initial.Add(1); }
+        else { initial.Add(0); }
+    }
+    let roots = List<int>.From(move traced);
+    if (roots.Count > 0 && g.Pred[b.Entry.Row].Count > 0) { return "root prologue on backedge"; }
+    foreach (let block in b.Blocks) {
+        let error = VRoots(b, block, roots);
+        if (error != "") { return VAt(block.Id.Row, block.First, block.At, error); }
+        entries.Add(VInput(false, List<int>(), List<VTag>(), List<VLoan>()));
+    }
+    entries.Set(b.Entry.Row, VInput(true, List<int>.From(move initial), List<VTag>(), List<VLoan>()));
+    work.Add(b.Entry.Row);
+    while (work.Count > 0) {
+        let row = work.RemoveLast();
+        let block = b.Blocks[g.Rows[row]];
+        var frame = VOpen(entries[row]);
+        let error = VRun(w, b, abi, block, mut frame, false);
+        if (error != "") { return error; }
+        foreach (let edge in g.Next[row]) {
+            let p = edge.Place;
+            var tags = frame.Tags.ToList();
+            var live = frame.Live.ToList();
+            if (edge.Role == "case") {
+                var facts = ListBuilder<VTag>();
+                foreach (let fact in tags) { if (!VSame(fact.Base, p)) { facts.Add(fact); } }
+                facts.Add(VTag(p, edge.Tag));
+                tags = List<VTag>.From(move facts);
+            } else if (MPresent(p)) {
+                // Both outputs were killed at the call. Only the selected
+                // edge makes its result available, even on a loop backedge.
+                frame.Live.Set(p.Root.Row, 1);
+                live = frame.Live.ToList();
+                frame.Live.Set(p.Root.Row, 0);
+            }
+            let next = VInput(true, live, tags, frame.Loans.ToList());
+            let issue = VMerge(mut entries, mut work, edge, next);
+            if (issue != "") { return VAt(row, block.End, block.At, $"{edge.Role} -> {edge.To} {issue}"); }
+        }
+    }
+    // A conditional release is justified only after all predecessors,
+    // including loop backedges, have contributed to the fixed point.
+    foreach (let block in b.Blocks) {
+        let input = entries[block.Id.Row];
+        if (!input.Seen) { continue; }
+        var i = block.First;
+        while (i < block.End) {
+            if (b.Code[i].Op == MOp.ReleaseIfLive) {
+                var frame = VOpen(input);
+                let error = VRun(w, b, abi, block, mut frame, true);
+                if (error != "") { return error; }
+                break;
+            }
+            i += 1;
+        }
+    }
+    return "";
+}

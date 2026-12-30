@@ -19,6 +19,8 @@ void CheckBodies(mut World w) {
             }
             let block = Part(tree, item.Node, "body");
             if (block.Kind == "Block") {
+                // Count executions, including a repeated pass over the same rows.
+                if (!w.Probing) { w.BodyChecks += 1; }
                 BodyStatements(mut w, index, block);
             }
         }
@@ -116,7 +118,13 @@ ValueInfo BodyEval(mut World w, int body, ast.Node expr, Ty expected, string rol
         if (role == "return") { reason = "return_type_mismatch"; }
         let source = w.Types.Get(value.Type);
         let target = w.Types.Get(expected);
-        if (source.Mode != "" && target.Mode != "") {
+        // A local annotation creates an ordinary conversion obligation. Its
+        // failure is E0104 with the annotation as evidence. Return checking
+        // retains the separate implicit-wrap error and repair advice.
+        if (role == "return" && target.Name == "Option" &&
+            target.Args.Count == 1 && target.Args[0] == value.Type) {
+            w.Error(at, "E1101", "implicit_option_wrap", Absent());
+        } else if (source.Mode != "" && target.Mode != "") {
             if (source.Mode != "plain" && target.Mode == "plain") {
                 let origin = w.Location(value.Def);
                 w.Error(at, "E1703", "borrowed_callback_escape", origin);

@@ -63,6 +63,14 @@ void ReportOperandSites(World w, int file, ast.Node node, bool infer, mut Report
     var joining = infer;
     if (node.Kind == "Binary" && w.Types.Valid(w.TypeOf(At(file, node)))) {
         ReportOperator(w, file, node, mut operands);
+    } else if (node.Kind == "Unary" && node.Data == "-") {
+        // BodyUnary checks the signed minimum as one constant. Its
+        // magnitude gets a synthetic type, with no operand check that
+        // could supply an independent expectation for the positive value.
+        let operand = Part(tree, node, "operand");
+        if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) {
+            operands.Inferred.Add(At(file, operand));
+        }
     } else if (node.Kind == "Assign" && node.Data != "=") {
         let target = At(file, Part(tree, node, "target"));
         if (w.Types.Get(w.TypeOf(target)).Name == "int") { operands.Exact.Add(target); }

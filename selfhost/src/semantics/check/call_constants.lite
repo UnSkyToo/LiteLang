@@ -44,7 +44,7 @@ string? CallKey(mut World w, int body, ast.Node key, int depth, mut CallKeyBudge
         remaining.Bytes -= expr.Data.ByteLength;
         return Some(expr.Kind + expr.Data);
     }
-    if (let n = BodyConstant(mut w, file, expr)) { return Some($"int{n}"); }
+    if (let n = BodyConstant(w, file, expr)) { return Some($"int{n}"); }
     let tree = w.Project.Files[file].Tree;
     let site = At(file, expr);
     if (expr.Kind == "Name" && expr.Data == "None" && w.Lookup(CallWord(w, file, expr)) < 0) {
@@ -146,7 +146,7 @@ int? CallOffset(mut World w, int file, ast.Node node, int length, bool single) {
     let tree = w.Project.Files[file].Tree;
     var expr = node;
     if (node.Kind == "FromEnd") { expr = Part(tree, node, "value"); }
-    if (let n = BodyConstant(mut w, file, expr)) {
+    if (let n = BodyConstant(w, file, expr)) {
         if (n < 0 || (length >= 0 && n > length) ||
             (single && ((node.Kind == "FromEnd" && n == 0) ||
                         (node.Kind != "FromEnd" && n == length)))) {
@@ -167,7 +167,8 @@ void CallIndexBounds(mut World w, int body, ast.Node expr, ast.Node base) {
     let end = Part(tree, expr, "end");
     if (single) {
         let index = Part(tree, expr, "index");
-        if (index.Kind == "Name" || index.Kind == "Member") { return; }
+        if (index.Kind == "Member" || (index.Kind == "Name" &&
+            ConstantLocal(w, file, index, false) == Option<int>.None)) { return; }
         let length = CallLength(w, body, base);
         CallOffset(mut w, file, index, length, true);
     } else if (start.Kind != "Invalid" || end.Kind != "Invalid") {
@@ -198,9 +199,9 @@ void CallMethodBounds(mut World w, CallContext ctx, ast.Node base, Ty receiver, 
     let reserve = CallBuilder(n) && method == "Reserve";
     if ((!element && !range && !reserve) || ctx.Values.Count == 0) { return; }
     let file = ctx.At.File;
-    let first = BodyConstant(mut w, file, ctx.Values[0].Value);
+    let first = BodyConstant(w, file, ctx.Values[0].Value);
     var last = Option<int>.None;
-    if (range && ctx.Values.Count >= 2) { last = BodyConstant(mut w, file, ctx.Values[1].Value); }
+    if (range && ctx.Values.Count >= 2) { last = BodyConstant(w, file, ctx.Values[1].Value); }
     if (first == Option<int>.None && last == Option<int>.None) { return; }
     var length = -1;
     var literal = "";

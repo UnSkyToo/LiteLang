@@ -1,9 +1,9 @@
-# Run from PowerShell 7 on Windows x64. Prerequisites: tools/setup-llvm.ps1 and tools/setup-runtime.ps1.
+# Windows x64 verification side only. The offline startup path is bootstrap/rebuild.ps1.
 [CmdletBinding()]
-param([switch]$Release, [string]$Evidence)
+param([switch]$Release, [string]$Evidence, [string]$Preview)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$work = Join-Path $root ("target/v06/delivery/checks-" + [guid]::NewGuid().ToString("N"))
+$work = Join-Path $root ("target/v07/G/checks/" + [guid]::NewGuid().ToString("N"))
 if ($Evidence) { $Evidence = (Resolve-Path -LiteralPath $Evidence).Path }
 $checks = Join-Path $work "checks.jsonl"
 $jobs = $env:CARGO_BUILD_JOBS
@@ -69,37 +69,49 @@ try {
     $buildArgs = @("build", "--locked", "--bins")
     if ($Release) { $buildArgs += "--release" }
     Invoke-LiteCheck cargo $buildArgs
-    $lite = "$root\target\$profileName\lite.exe"
-    Invoke-LiteCheck $python @("-I", "$root\tests\v04_provider\check.py", $lite, "--work", $work)
-    foreach ($name in "lexer","parser","resolver","checker","native") {
-        Invoke-LiteCheck $lite @("build", "--project", "selfhost/lite.toml", "--target", $name, "--no-gc")
+    $ref = "$root\target\$profileName"
+    Invoke-LiteCheck $python @("-I", "$root\tests\v04_provider\check.py", "$ref\lite.exe", "--work", $work)
+    if (!$Preview) { $Preview = "$root\dist\preview-0.7.0" }
+    $kit = (Get-Item -LiteralPath $Preview).FullName
+    $lite = Join-Path $kit 'lite.exe'
+    $checker = Join-Path $kit 'checker.exe'
+    foreach ($name in "lite","native") {
+        $version = Invoke-LiteCheck (Join-Path $kit "$name.exe") @("--version")
+        if ($version -cne "$name 0.7.0") { throw "Wrong preview $version" }
+        Write-Host $version
     }
-    $checker = "$root\selfhost\.lite\checker\checker.exe"
-    Invoke-LiteCheck "$root\selfhost\.lite\native\native.exe" @("--version")
-    foreach ($name in "lexer","parser","resolver","checker","native") {
+    Invoke-LiteCheck $python @("-I", "-B", "$root\tools\v07\g\smoke.py", "--bin", $kit, "--source", $root)
+    foreach ($name in "lexer","parser","resolver","checker","native","lite") {
         Invoke-LiteCheck $checker @("--project", "selfhost/lite.toml", "--target", $name, "--no-gc", "--count-only")
     }
     Invoke-LiteCheck $checker @("--project", "selfhost/lite.toml", "--all-targets", "--no-gc", "--count-only")
+    Invoke-LiteCheck $lite @("check", "--project", "selfhost/lite.toml", "--all-targets", "--no-gc")
+    Invoke-LiteCheck $lite @("verify", "--mir", "--json")
+    Invoke-LiteCheck $python @("-I", "$root\tools\parser_conformance.py",
+        "--parser", "$kit\parser.exe", "--reference", "$ref\parser-reference.exe",
+        "--protocol", "3", "--out", "$work\parser-conformance.json")
+    Invoke-LiteCheck $python @("-I", "$root\tools\conformance.py", "--lite", $lite,
+        "--lexer", "$kit\lexer.exe", "--reference", "$ref\lexer-reference.exe",
+        "--stress", "--out", "$work\conformance.json")
+    Invoke-LiteCheck $python @("-I", "$root\tools\resolver_conformance.py", "--project", "$root\selfhost\lite.toml",
+        "--resolver", "$kit\resolver.exe", "--reference", "$ref\resolver-reference.exe",
+        "--out", "$work\resolver-conformance.json")
+    Invoke-LiteCheck $python @("-I", "$root\tools\checker_conformance.py", "--project", "$root\selfhost\lite.toml",
+        "--checker", $checker, "--reference", "$ref\checker-reference.exe",
+        "--out", "$work\checker-conformance.json")
+    Invoke-LiteCheck $python @("-I", "$root\tools\v06_events.py", "--reports", $work,
+        "--out", "$work\events-current.json")
     if ($Release) {
-        $releaseArgs = @("-I", "$root\tools\release.py", "--checks", $checks, "--source-sha256", $sourceHash)
-        if ($Evidence) { $releaseArgs += @("--evidence", $Evidence) }
-        Invoke-LiteCheck $python $releaseArgs
-        Invoke-LiteCheck $python @("-I", "$root\tools\check_delivery.py", "--packages")
-    } else {
-        Invoke-LiteCheck $python @("-I", "$root\tools\parser_conformance.py",
-            "--parser", "$root\selfhost\.lite\parser\parser.exe", "--reference", "$root\target\debug\parser-reference.exe",
-            "--protocol", "3", "--out", "$work\parser-conformance.json")
-        Invoke-LiteCheck $python @("-I", "$root\tools\conformance.py", "--lite", $lite,
-            "--lexer", "$root\selfhost\.lite\lexer\lexer.exe", "--reference", "$root\target\debug\lexer-reference.exe",
-            "--stress", "--out", "$work\conformance.json")
-        Invoke-LiteCheck $python @("-I", "$root\tools\resolver_conformance.py", "--project", "$root\selfhost\lite.toml",
-            "--resolver", "$root\selfhost\.lite\resolver\resolver.exe", "--reference", "$root\target\debug\resolver-reference.exe",
-            "--out", "$work\resolver-conformance.json")
-        Invoke-LiteCheck $python @("-I", "$root\tools\checker_conformance.py", "--project", "$root\selfhost\lite.toml",
-            "--checker", $checker, "--reference", "$root\target\debug\checker-reference.exe",
-            "--out", "$work\checker-conformance.json")
-        Invoke-LiteCheck $python @("-I", "$root\tools\v06_events.py", "--reports", $work,
-            "--out", "$work\events-current.json")
+        $end = Invoke-LiteCheck $python @("-I", "$root\tools\check_delivery.py")
+        if (($end | ConvertFrom-Json).repository.sources_sha256 -cne $sourceHash) { throw 'Repository changed during verification' }
+        if ($Evidence) {
+            Invoke-LiteCheck $python @("-I", "-B", "$root\tools\release07\seal.py",
+                "--checks", $checks, "--evidence", $Evidence, "--source-sha256", $sourceHash)
+        } elseif ($PSBoundParameters.ContainsKey('Preview')) {
+            Write-Host "Preview verified. Both ZIPs and the acceptance index require a separate check."
+        } else {
+            Invoke-LiteCheck $python @("-I", "$root\tools\check_delivery.py", "--packages")
+        }
     }
 } finally {
     $env:CARGO_BUILD_JOBS = $jobs

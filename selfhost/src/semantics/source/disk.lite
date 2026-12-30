@@ -15,12 +15,12 @@ SourceError? AccessError(string name, fs.FsError error) {
     }
 }
 
-SourceError Failure(string name, fs.FsError error) {
+pub SourceError Failure(string name, fs.FsError error) {
     if (let reason = AccessError(name, error)) { return reason; }
     return SourceError.Failure($"input disappeared {name}");
 }
 
-path.Path Absolute(path.Path base, string name) throws SourceError {
+pub path.Path Absolute(path.Path base, string name) throws SourceError {
     if (name == "") { return base; }
     match (path.Parse(name)) {
         Err(_) => { throw SourceError.Failure($"invalid path {name}"); }
@@ -48,6 +48,7 @@ bool Exists(path.Path value, string name) throws SourceError {
 
 type Disk : SourceProvider {
     path.Path Root;
+    Dictionary<string,string> Overrides;
 
     pub List<string>? ListFiles(string relativeDirectory) throws SourceError {
         let location = Absolute(this.Root, relativeDirectory)?;
@@ -77,6 +78,7 @@ type Disk : SourceProvider {
     pub string? ReadSource(string relativeFile) throws SourceError {
         let location = Absolute(this.Root, relativeFile)?;
         if (!Exists(location, relativeFile)?) { return None; }
+        if (let text = this.Overrides.TryGet(relativeFile)) { return Some(text); }
         match (fs.ReadUtf8(location, 67108864)) {
             Ok(text) => { return Some(text); }
             Err(error) => { throw Failure(relativeFile, error); }
@@ -105,20 +107,63 @@ path.Path Current() throws SourceError {
 }
 
 Project LoadDisk(Command command) throws SourceError {
+    let loaded = ObserveDisk(command)?;
+    return loaded.Inputs.Project;
+}
+
+pub type DiskInputs {
+    pub path.Path Root;
+    pub string Entry;
+    pub Inputs Inputs;
+    pub Dictionary<string, string> Identities;
+}
+
+pub DiskInputs Observe(List<string> args) throws SourceError {
+    return ObserveDisk(Arguments(args)?)?;
+}
+
+// Restrict discovery before traversal. Missing inputs belonging only to an
+// unselected target cannot invalidate a read-only subset of the project.
+pub DiskInputs ObserveGroup(List<string> args, List<string> names) throws SourceError {
+    let command = Arguments(args)?;
+    if (!command.Manifest || names.Count == 0) { throw SourceError.Failure("expected a target group"); }
+    return ObserveDisk(command with { All = true, Target = "", Group = names })?;
+}
+
+DiskInputs ObserveDisk(Command command) throws SourceError {
+    return ObserveEdits(command, Dictionary<string,string>())?;
+}
+
+// Used by read-only patch analysis after validating exact editable paths.
+// Discover newly reachable imports with the same case, link and alias checks.
+pub DiskInputs ObserveOverlay(List<string> args, Dictionary<string,string> replacements) throws SourceError {
+    return ObserveEdits(Arguments(args)?, replacements)?;
+}
+
+DiskInputs ObserveEdits(Command command, Dictionary<string,string> replacements) throws SourceError {
     let entry = Absolute(Current()?, command.Entry)?;
     if (let root = path.Parent(entry)) {
-        let disk = Disk(root);
+        let disk = Disk(root, replacements);
         let name = path.FileName(entry);
-        let project = SnapshotOf(disk, command with { Entry = name })?;
+        let inputs = SnapshotOf(disk, command with { Entry = name })?;
         // Check only reachable physical inputs. Builtins have no disk path.
         var identities = SetBuilder<string>();
-        if (command.Manifest) { identities.Add(disk.Identity(name)?); }
-        foreach (let file in project.Files) {
-            if (LiteFile(file.Path) && !identities.Add(disk.Identity(file.Path)?)) {
-                throw SourceError.Failure($"duplicate physical source {file.Path}");
+        var paths = DictionaryBuilder<string, string>();
+        if (command.Manifest) {
+            let id = disk.Identity(name)?;
+            identities.Add(id);
+            paths.Add(name, id);
+        }
+        foreach (let file in inputs.Project.Files) {
+            if (LiteFile(file.Path)) {
+                let id = disk.Identity(file.Path)?;
+                if (!identities.Add(id)) {
+                    throw SourceError.Failure($"duplicate physical source {file.Path}");
+                }
+                paths.Add(file.Path, id);
             }
         }
-        return project;
+        return DiskInputs(root, name, inputs, Dictionary<string, string>.From(move paths));
     }
     throw SourceError.Failure("entry path has no parent");
 }

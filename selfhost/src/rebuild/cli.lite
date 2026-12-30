@@ -1,0 +1,169 @@
+import std.io;
+import std.path;
+import std.env;
+import std.fs;
+import std.process;
+import semantics.source;
+import json;
+
+enum Failure {
+    Invalid(string),
+    Diverged(string),
+    Rejected(string),
+    Source(source.SourceError),
+    Env(env.EnvError),
+    Path(path.PathError),
+    Read(fs.FsError),
+    Write(fs.WriteError),
+    Temp(fs.TempError),
+    Child(process.ProcessError),
+    Json(json.Error)
+}
+
+string Describe(Failure error) {
+    return match (error) {
+        Failure.Invalid(s) => s,
+        Failure.Diverged(s) => s,
+        Failure.Rejected(s) => s,
+        Failure.Source(e) => match (e) {
+            source.SourceError.Failure(s) => s,
+            source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 at {at.Start}"
+        },
+        Failure.Env(_) => "cannot read environment",
+        Failure.Path(_) => "invalid path",
+        Failure.Read(_) => "missing, invalid or oversized input",
+        Failure.Write(_) => "cannot create fresh verification evidence",
+        Failure.Temp(_) => "cannot reserve verification directory",
+        Failure.Child(e) => match (e) {
+            process.ProcessError.Failed(f) => $"process failure at {f.Stage}, system {f.Code}"
+        },
+        Failure.Json(e) => match (e) { json.Error.Invalid(i) => $"invalid build JSON at byte {i}" }
+    };
+}
+
+type Request {
+    string Stage;
+    string Project;
+    string NativeTarget;
+}
+
+Request Parse(List<string> args) throws Failure {
+    var seen = SetBuilder<string>();
+    var stage = "";
+    var file = "";
+    var native = "";
+    var i = 1;
+    while (i < args.Count) {
+        let key = args[i];
+        i += 1;
+        if (!seen.Add(key)) { throw Failure.Invalid($"duplicate {key}"); }
+        if (key == "--locked" || key == "--all-targets" || key == "--json" ||
+            key == "--repro" || key == "--bootstrap") { continue; }
+        if (i == args.Count || args[i] == "" || args[i].ByteAt(0) == b'-') {
+            throw Failure.Invalid($"invalid or missing value for {key}");
+        }
+        let value = args[i];
+        i += 1;
+        if (key == "--stage") { stage = value; }
+        else if (key == "--project") { file = value; }
+        else if (key == "--native-target") { native = value; }
+        else if (key == "--json-version") {
+            if (value != "2") { throw Failure.Invalid("verify requires JSON version 2"); }
+        } else { throw Failure.Invalid($"unknown argument {key}"); }
+    }
+    if (args.Count == 0 || args[0] != "verify" || !seen.Contains("--locked") ||
+        file == "" || seen.Contains("--bootstrap") == seen.Contains("--repro")) {
+        throw Failure.Invalid("verify --bootstrap|--repro requires --project <manifest> --locked");
+    }
+    if (seen.Contains("--bootstrap")) {
+        if ((stage != "lexer" && stage != "full") || native != "" || seen.Contains("--all-targets")) {
+            throw Failure.Invalid("verify --bootstrap requires explicit --stage lexer or --stage full");
+        }
+    } else {
+        if (!seen.Contains("--all-targets") || stage != "") {
+            throw Failure.Invalid("verify --repro requires --all-targets without --stage");
+        }
+        stage = "repro";
+    }
+    return Request(stage, file, native);
+}
+
+unique mutable type Report {
+    mut string Stage;
+    mut string Step;
+    mut string Evidence;
+    mut string File;
+    mut List<string> Verified;
+    mut string Difference;
+    mut string Pairs;
+    mut string Focus;
+
+    string Json(string status, string reason) {
+        let ok = status == "passed";
+        let full = ok && this.Stage == "full";
+        var operation = "bootstrap";
+        if (this.Stage == "repro") { operation = "repro"; }
+        let head = $"{{\"version\":2,\"command\":\"verify\",\"operation\":\"{operation}\",\"stage\":\"{this.Stage}\"";
+        let result = $"\"ok\":{ok},\"status\":\"{status}\",\"complete\":{ok},\"full_bootstrap\":{full}";
+        let detail = $"\"step\":{json.Quote(this.Step)},\"reason\":{json.Quote(reason)},\"error\":{json.Quote(reason)}";
+        let files = $"\"evidence\":{json.Quote(this.Evidence)},\"report\":{json.Quote(this.File)}";
+        let targets = $"\"verified_targets\":{json.Strings(this.Verified)},\"native_target\":{json.Quote(this.Focus)}";
+        let pairs = $"\"comparisons\":[{this.Pairs}],\"first_difference\":{this.Difference}";
+        let scope = "\"backend\":\"selfhost\",\"independent_audit\":false,\"pdb\":\"debug none\",\"archive\":\"executables only, ustar\"";
+        let note = "Current LiteLang build chain only. No Rust reference, external process audit or release package verification. --native-target adds a single-target comparison using the same LiteLang builder.";
+        return $"{head},{result},{detail},{files},{targets},{pairs},{scope},\"scope\":{json.Quote(note)}}}";
+    }
+}
+
+int Print(string text, int code) {
+    return match (io.WriteLine(text)) {
+        Err(_) => 2,
+        Ok => match (io.FlushStdout()) { Ok => code, Err(_) => 2 }
+    };
+}
+
+pub int Run(List<string> args) {
+    var machine = false;
+    foreach (let arg in args) {
+        if (arg == "--json" || arg == "--json-version") { machine = true; }
+    }
+    var report = Report("", "arguments", "", "", List<string>(), "null", "", "");
+    var code = 0;
+    var status = "passed";
+    var reason = "";
+    match (Verify(mut report, args)) {
+        Ok => {}
+        Err(e) => {
+            code = 2;
+            status = "failed";
+            reason = Describe(e);
+            match (e) {
+                Failure.Diverged(_) => { code = 1; status = "diverged"; }
+                Failure.Rejected(_) => { code = 1; status = "source_error"; }
+                Failure.Invalid(_) => {}
+                Failure.Source(_) => {}
+                Failure.Env(_) => {}
+                Failure.Path(_) => {}
+                Failure.Read(_) => {}
+                Failure.Write(_) => {}
+                Failure.Temp(_) => {}
+                Failure.Child(_) => {}
+                Failure.Json(_) => {}
+            }
+        }
+    }
+    if (report.File != "") {
+        let summary = report.Json(status, reason);
+        match (Save(report.File, summary)) {
+            Ok => {}
+            Err(e) => {
+                code = 2;
+                status = "failed";
+                reason = $"{reason} {Describe(e)}";
+                report.File = "";
+            }
+        }
+    }
+    if (machine) { return Print(report.Json(status, reason), code); }
+    return Print($"verify {report.Stage} {status} {report.Step} {reason} {report.Evidence} (current LiteLang chain only, independent audit excluded)", code);
+}

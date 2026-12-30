@@ -1,0 +1,196 @@
+import semantics.check;
+
+// Emission consumes one verified concrete graph per reachable definition.
+// No resolution, instance selection or ownership inference happens here.
+void LlInstruction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst) {
+    LlLocation(mut e, w, inst.At);
+    // Keep only direct, unmodified literal temporaries in this block.
+    // Never infer a static lifetime from a source span or an operand's type.
+    if (e.StaticText.Count > 0) {
+        if (MPresent(inst.Out)) { e.StaticText.Remove(inst.Out.Root.Row); }
+        foreach (let arg in inst.Args) {
+            if (arg.Mode == MMode.Mut || arg.Mode == MMode.Move) {
+                e.StaticText.Remove(arg.Place.Root.Row);
+            }
+        }
+    }
+    match (inst.Op) {
+        MOp.Integer(n) => {
+            if (abi.Get(inst.Out.Type).Ll == "ptr") { e.Put(abi, inst.Out, "null"); }
+            else { e.Put(abi, inst.Out, $"{n}"); }
+        }
+        MOp.Text(value) => {
+            LlText(mut e, w, abi, inst.Out, value);
+            let row = inst.Out.Root.Row;
+            if (inst.Out.Path.Count == 0 && e.Locals[row].Kind == MStorage.Temp) {
+                e.StaticText.Add(row);
+            }
+        }
+        MOp.Unary(op) => { LlUnary(mut e, w, abi, inst, op); }
+        MOp.Binary(op) => { LlBinary(mut e, w, abi, inst, op); }
+        MOp.Convert => { LlConversion(mut e, w, abi, inst.Out, inst.Args[0].Place); }
+        MOp.Assign => { LlCopy(mut e, abi, inst.Out, inst.Args[0].Place); }
+        MOp.Replace => { LlCopy(mut e, abi, inst.Out, inst.Args[0].Place); }
+        MOp.Record => { LlRecord(mut e, abi, inst); }
+        MOp.Variant(tag) => { LlVariant(mut e, abi, inst, tag); }
+        MOp.Address(id) => { LlAddress(mut e, abi, inst, id); }
+        MOp.Invoke(target) => { LlCall(mut e, w, abi, MCall(target, inst.Args, inst.Out), MNone()); }
+        MOp.Tag => {
+            let value = LlTag(mut e, abi, inst.Args[0].Place);
+            e.Put(abi, inst.Out, value);
+        }
+        MOp.Reserve(_) => {}
+        MOp.Activate(_) => {}
+        MOp.Cancel(_) => {}
+        MOp.EndLoan(_) => {}
+        MOp.End => { e.Fail("unexpanded scope exit"); }
+        MOp.Allocate => { LlMemory(mut e, w, abi, inst); }
+        MOp.Retain => { LlMemory(mut e, w, abi, inst); }
+        MOp.Release => { LlMemory(mut e, w, abi, inst); }
+        MOp.ReleaseIfLive => { LlMemory(mut e, w, abi, inst); }
+        MOp.Root => { LlMemory(mut e, w, abi, inst); }
+        MOp.Unroot => { LlMemory(mut e, w, abi, inst); }
+    }
+    LlConsumed(mut e, abi, inst.Args);
+}
+
+void LlSwitch(mut LlWriter e, AbiPlan abi, MSwitch test) {
+    let tag = LlTag(mut e, abi, test.Place);
+    let invalid = e.Label();
+    var text = StringBuilder();
+    text.Append($"switch i32 {tag}, label %{invalid} [");
+    foreach (let arm in test.Arms) {
+        text.Append($" i32 {arm.Tag}, label %b{arm.Target.Row}");
+    }
+    text.Append(" ]");
+    e.Line(string.From(move text));
+    e.Raw(invalid + ":\n");
+    e.Line("unreachable");
+}
+
+void LlTerminal(mut LlWriter e, check.CoreInput w, AbiPlan abi, FnAbi plan, MBlock block) {
+    LlLocation(mut e, w, block.At);
+    match (block.Term) {
+        MTerm.Open => { e.Fail("unterminated MIR block"); }
+        MTerm.Goto(id) => { e.Line($"br label %b{id.Row}"); }
+        MTerm.Branch(branch) => {
+            let flag = e.Value(abi, branch.Test);
+            e.Line($"br i1 {flag}, label %b{branch.Yes.Row}, label %b{branch.No.Row}");
+        }
+        MTerm.Switch(test) => { LlSwitch(mut e, abi, test); }
+        MTerm.TryCall(attempt) => {
+            LlCall(mut e, w, abi, attempt.Call, attempt.Error);
+            LlConsumed(mut e, abi, attempt.Call.Args);
+            let ok = e.Let($"icmp eq i32 {e.Status}, 1");
+            e.Line($"br i1 {ok}, label %b{attempt.Ok.Row}, label %b{attempt.Err.Row}");
+        }
+        MTerm.Return(place) => { LlReturn(mut e, abi, plan, place, false); }
+        MTerm.Throw(place) => { LlReturn(mut e, abi, plan, place, true); }
+        MTerm.Unreachable => { e.Line("unreachable"); }
+    }
+}
+
+void LlFunction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MirBody body) {
+    e.Instance = body.Instance;
+    let plan = abi.Functions[body.Instance];
+    let at = w.BodyAt(body.Body.Row).At;
+    let debug = LlDebugFunction(mut e, w, at, plan.Symbol, true);
+    LlLocals(mut e, abi, plan, body);
+    e.Line($"br label %b{body.Entry.Row}");
+    foreach (let block in body.Blocks) {
+        if (e.StaticText.Count > 0) { e.StaticText.Clear(); }
+        e.Raw($"b{block.Id.Row}:\n");
+        var probe = -1;
+        if (e.Probe && e.Gc) { probe = LlGcProbeIndex(abi, body, block); }
+        var i = block.First;
+        while (i < block.End) {
+            if (i == probe) { LlGcProbe(mut e); }
+            LlInstruction(mut e, w, abi, body.Code[i]);
+            if (e.Failure != "") { return; }
+            i += 1;
+        }
+        LlTerminal(mut e, w, abi, plan, block);
+        if (e.Failure != "") { return; }
+    }
+    e.EndFunction("define internal " + LlSignature(plan) + debug);
+}
+
+bool LlNeedsIo(check.CoreInput w) {
+    var row = 0;
+    while (row < w.EffectCount()) {
+        let effect = w.EffectAt(row);
+        row += 1;
+        foreach (let op in effect.Operations) {
+            if (op == "stdout" || op == "stderr" || op == "stdin") { return true; }
+        }
+    }
+    return false;
+}
+
+void LlEntry(mut LlWriter e, check.CoreInput w, FnAbi plan) {
+    e.Instance = 0;
+    let at = w.BodyAt(w.InstanceAt(0).Body).At;
+    var wide = false;
+    var args = "";
+    foreach (let p in plan.Params) {
+        if (args != "") { args = args + ", "; }
+        if (p.Role == "env") { args = args + "ptr null"; }
+        else { wide = true; args = args + "ptr %slot"; }
+    }
+    var name = "main";
+    var inputs = "()";
+    if (wide) { name = "wmain"; inputs = "(i32 %argc, ptr %argv)"; }
+    let debug = LlDebugFunction(mut e, w, at, name, false);
+    if (e.Gc) { LlGcStart(mut e); }
+    if (wide) {
+        e.Declare("declare ptr @lite_args(i32, ptr)");
+        e.Declare("declare void @lite_list_release(ptr)");
+        e.Line("%slot = alloca ptr, align 8");
+        e.Line("%args = call ptr @lite_args(i32 %argc, ptr %argv)");
+        e.Line("store ptr %args, ptr %slot");
+    }
+    var status = e.Let($"call i32 @{plan.Symbol}({args})");
+    if (wide) { e.Line("call void @lite_list_release(ptr %args)"); }
+    if (e.Gc) { LlGcStop(mut e); }
+    if (LlNeedsIo(w)) {
+        e.Declare("declare i32 @lite_io_end(i32)");
+        status = e.Let($"call i32 @lite_io_end(i32 {status})");
+    }
+    if (e.Probe) {
+        e.Declare("declare void @lite_report()");
+        e.Line("call void @lite_report()");
+    }
+    e.Line($"ret i32 {status}");
+    e.EndFunction($"define i32 @{name}{inputs}{debug}");
+}
+
+string MEmit(VerifiedMir verified, bool legacy) {
+    let abi = verified.Plan;
+    let bodies = verified.Bodies;
+    let options = verified.Target.Options;
+    let gc = verified.Target.Input.EffectAt(0).Gc;
+    if (abi.Failure != "") { return "error: " + abi.Failure; }
+    if (abi.Functions.Count == 0 || abi.Functions.Count != verified.Target.Input.InstanceCount()) {
+        return "error: incomplete ABI plan";
+    }
+    var e = LlNew(options, gc, legacy);
+    foreach (let plan in abi.Functions) {
+        if (plan.External) { e.Declare("declare " + LlSignature(plan)); }
+    }
+    var defined = SetBuilder<int>();
+    foreach (let body in bodies) {
+        if (body.Stage != MStage.Concrete || !abi.Functions.IsValidIndex(body.Instance) ||
+            abi.Functions[body.Instance].External || !defined.Add(body.Instance)) {
+            return "error: expected unique concrete definition";
+        }
+        LlFunction(mut e, verified.Target.Input, abi, body);
+        if (e.Failure != "") { return e.Finish(); }
+    }
+    var i = 0;
+    foreach (let plan in abi.Functions) {
+        if (!plan.External && !defined.Contains(i)) { return $"error: missing definition {i}"; }
+        i += 1;
+    }
+    LlEntry(mut e, verified.Target.Input, abi.Functions[0]);
+    return e.Finish();
+}

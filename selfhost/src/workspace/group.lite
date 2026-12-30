@@ -1,0 +1,10 @@
+import semantics.source;
+
+// Select the read group before traversing dependencies. No write plan is
+// accepted here. A partial group never receives an executor guard.
+pub Snapshot OpenGroup(List<string> args, List<string> names, string options) throws source.SourceError {
+    let disk = source.ObserveGroup(args, names)?;
+    let snap = FreezeDisk(disk, options, false)?;
+    if (!snap.Complete) { return snap with { Guard = "" }; }
+    return snap;
+}

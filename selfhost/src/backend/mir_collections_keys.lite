@@ -1,0 +1,132 @@
+import semantics.check;
+
+// The table runtime borrows slot addresses. Emit separate operations on
+// demand so structural equality alone has no dependency on the hash runtime.
+string LlEqual(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace left, MPlace right) {
+    if (w.Info(left.Type).Name == "string") {
+        let a = e.Value(abi, left);
+        let b = e.Value(abi, right);
+        e.Declare("declare i32 @lite_equal(ptr, ptr)");
+        let result = e.Let($"call i32 @lite_equal(ptr {a}, ptr {b})");
+        return e.Let($"icmp ne i32 {result}, 0");
+    }
+    let compare = LlKeyOp(mut e, w, abi, left.Type, false);
+    let a = e.Ptr(abi, left);
+    let b = e.Ptr(abi, right);
+    let result = e.Let($"call i32 {compare}(ptr {a}, ptr {b})");
+    return e.Let($"icmp ne i32 {result}, 0");
+}
+
+// Internal, wrapping i64 arithmetic. Fold high bits back down before
+// indexing the runtime's power-of-two buckets.
+void LlMixKey(mut StringBuilder code, string id, string seed, string value) {
+    code.Append($"  %sum{id} = add i64 {seed}, {value}\n");
+    code.Append($"  %prod{id} = mul i64 %sum{id}, 11400714819323198485\n");
+    code.Append($"  %hi{id} = lshr i64 %prod{id}, 32\n");
+    code.Append($"  %h{id} = xor i64 %prod{id}, %hi{id}\n");
+}
+
+void LlKeyField(mut LlWriter e, check.CoreInput w, AbiPlan abi, mut StringBuilder code, check.Ty t,
+                int offset, int index, bool hash, string seed) {
+    let op = LlKeyOp(mut e, w, abi, t, hash);
+    code.Append($"  %a{index} = getelementptr i8, ptr %a, i64 {offset}\n");
+    if (hash) {
+        code.Append($"  %v{index} = call i64 {op}(ptr %a{index})\n");
+        LlMixKey(mut code, $"{index}", seed, $"%v{index}");
+    } else {
+        code.Append($"  %b{index} = getelementptr i8, ptr %b, i64 {offset}\n");
+        code.Append($"  %eq{index} = call i32 {op}(ptr %a{index}, ptr %b{index})\n");
+    }
+}
+
+void LlKeyRecord(mut LlWriter e, check.CoreInput w, AbiPlan abi, mut StringBuilder code,
+                 TypeLayout layout, bool hash) {
+    var seed = "14695981039346656037";
+    var i = 0;
+    foreach (let field in layout.Fields) {
+        LlKeyField(mut e, w, abi, mut code, field.Type, field.Offset, i, hash, seed);
+        if (hash) { seed = $"%h{i}"; }
+        else {
+            code.Append($"  %same{i} = icmp ne i32 %eq{i}, 0\n");
+            code.Append($"  br i1 %same{i}, label %next{i}, label %no\nnext{i}:\n");
+        }
+        i += 1;
+    }
+    if (hash) { code.Append($"  ret i64 {seed}\n"); }
+    else { code.Append("  ret i32 1\nno:\n  ret i32 0\n"); }
+}
+
+void LlKeyEnum(mut LlWriter e, check.CoreInput w, AbiPlan abi, mut StringBuilder code,
+               TypeLayout layout, bool hash) {
+    code.Append("  %tag = load i32, ptr %a\n");
+    if (hash) {
+        code.Append("  %id = zext i32 %tag to i64\n");
+        LlMixKey(mut code, "tag", "14695981039346656037", "%id");
+    } else {
+        code.Append("  %other = load i32, ptr %b\n  %same = icmp eq i32 %tag, %other\n");
+        code.Append("  br i1 %same, label %dispatch, label %no\nno:\n  ret i32 0\ndispatch:\n");
+    }
+    // A different tag returns before touching either variant's payload.
+    // No-payload variants never inspect inactive bytes or padding.
+    code.Append("  switch i32 %tag, label %done [\n");
+    var cases = StringBuilder();
+    var tag = 0;
+    foreach (let t in layout.Variants) {
+        if (check.Known(t)) {
+            code.Append($"    i32 {tag}, label %case{tag}\n");
+            cases.Append($"case{tag}:\n");
+            LlKeyField(mut e, w, abi, mut cases, t, layout.Payload, tag, hash, "%htag");
+            if (hash) { cases.Append($"  ret i64 %h{tag}\n"); }
+            else { cases.Append($"  ret i32 %eq{tag}\n"); }
+        }
+        tag += 1;
+    }
+    code.Append("  ]\n");
+    code.Append(string.From(move cases));
+    code.Append("done:\n");
+    if (hash) { code.Append("  ret i64 %htag\n"); }
+    else { code.Append("  ret i32 1\n"); }
+}
+
+string LlKeyOp(mut LlWriter e, check.CoreInput w, AbiPlan abi, check.Ty t, bool hash) {
+    var symbol = $"@key.equal.{t.Row}";
+    if (hash) { symbol = $"@key.hash.{t.Row}"; }
+    if (!e.Once(symbol)) { return symbol; }
+    let layout = abi.Get(t);
+    let ll = layout.Ll;
+    var code = StringBuilder();
+    if (hash) { code.Append($"define internal i64 {symbol}(ptr %a) "); }
+    else { code.Append($"define internal i32 {symbol}(ptr %a, ptr %b) "); }
+    code.Append("{\nentry:\n");
+    if (layout.Kind == "record") {
+        LlKeyRecord(mut e, w, abi, mut code, layout, hash);
+    } else if (layout.Kind == "enum") {
+        LlKeyEnum(mut e, w, abi, mut code, layout, hash);
+    } else if (w.Info(t).Name == "string") {
+        code.Append("  %x = load ptr, ptr %a\n");
+        if (hash) {
+            // StringView lookup uses this exact runtime hash on its bytes.
+            e.Declare("declare i64 @lite_hash_string(ptr)");
+            code.Append("  %h = call i64 @lite_hash_string(ptr %x)\n  ret i64 %h\n");
+        } else {
+            e.Declare("declare i32 @lite_equal(ptr, ptr)");
+            code.Append("  %y = load ptr, ptr %b\n");
+            code.Append("  %eq = call i32 @lite_equal(ptr %x, ptr %y)\n  ret i32 %eq\n");
+        }
+    } else if (layout.Kind == "scalar" || (!hash && ll == "ptr" && layout.Trace)) {
+        code.Append($"  %x = load {ll}, ptr %a\n");
+        if (hash) {
+            code.Append($"  %v = zext {ll} %x to i64\n");
+            LlMixKey(mut code, "", "14695981039346656037", "%v");
+            code.Append("  ret i64 %h\n");
+        } else {
+            code.Append($"  %y = load {ll}, ptr %b\n  %same = icmp eq {ll} %x, %y\n");
+            code.Append("  %eq = zext i1 %same to i32\n  ret i32 %eq\n");
+        }
+    } else {
+        e.Fail("unsupported structural operation for " + w.Info(t).Name);
+    }
+    code.Append("}");
+    e.Helper(string.From(move code));
+    return symbol;
+}

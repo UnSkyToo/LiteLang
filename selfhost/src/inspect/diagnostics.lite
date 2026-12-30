@@ -1,0 +1,228 @@
+import json;
+import semantics.check;
+import std.fs;
+import workspace;
+
+pub string Options(bool noGc) {
+    if (noGc) { return "no-gc"; }
+    return "";
+}
+
+string Hash(string text) {
+    return match (fs.TextDigest(text)) {
+        Ok(digest) => $"sha256:{digest}",
+        Err(_) => ""
+    };
+}
+
+string Join(List<string> rows) {
+    var out = StringBuilder();
+    out.Append("[");
+    var first = true;
+    foreach (let row in rows) {
+        if (!first) { out.Append(","); }
+        first = false;
+        out.Append(row);
+    }
+    out.Append("]");
+    return string.From(move out);
+}
+
+string Q(string text) { return json.Quote(text); }
+
+string Nullable(string text) {
+    if (text == "") { return "null"; }
+    return Q(text);
+}
+
+List<string> Selected(workspace.Snapshot snap) {
+    if (snap.Project.Manifest) { return snap.Project.Targets; }
+    return [snap.Entry];
+}
+
+List<string> Owners(workspace.Snapshot snap, check.Site at) {
+    if (!snap.Project.Manifest || !snap.Project.Files.IsValidIndex(at.File)) { return Selected(snap); }
+    return snap.Project.Files[at.File].Targets;
+}
+
+List<string> Affected(workspace.Snapshot snap, check.Issue issue) {
+    let targets = Owners(snap, issue.At);
+    if (!snap.Project.Manifest || !snap.Project.Files.IsValidIndex(issue.At.File)) { return targets; }
+    if (issue.Code == "E0102") {
+        let module = snap.Project.Files[issue.At.File].Module;
+        var names = ListBuilder<string>();
+        var i = 0;
+        foreach (let target in snap.Project.Targets) {
+            let entry = snap.Project.Entries[i] == module;
+            i += 1;
+            foreach (let name in targets) {
+                if (name == target && entry != (issue.Reason == "dependency_entry")) { names.Add(name); }
+            }
+        }
+        return List<string>.From(move names);
+    }
+    if (issue.Code == "E0501" && issue.Related.File >= 0) { return Owners(snap, issue.Related); }
+    return targets;
+}
+
+string Place(workspace.Snapshot snap, check.Site at, string extra) {
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return "null"; }
+    let file = snap.Project.Files[at.File].Path;
+    return $"{{\"file\":{Q(file)},\"start\":{at.Start},\"end\":{at.End}{extra}}}";
+}
+
+pub string Location(workspace.Snapshot snap, check.Site at) {
+    return Place(snap, at, "");
+}
+
+pub string Code(check.Issue issue) {
+    if (issue.Code == "E1301" && issue.Reason == "duplicate_key") { return "E1602"; }
+    if (issue.Code == "E0104" && issue.Reason == "mutable_field_type") { return "E0106"; }
+    if (issue.Code == "E0201" && (issue.Reason == "replace_borrowed_binding" ||
+        issue.Reason == "fixed_binding")) { return "E0202"; }
+    return check.ConstantCode(issue);
+}
+
+pub string Reason(check.Issue issue) {
+    let code = Code(issue);
+    let reason = issue.Reason;
+    if (code == "E0301") { return "integer_overflow"; }
+    if (code == "E0302") { return "division_by_zero"; }
+    if (code == "E1002") {
+        if (reason == "conflicting_type_arguments") { return "inference_conflict"; }
+        return "missing_inference";
+    }
+    if (code == "E0205" && reason == "moved_on_backedge") { return "use_after_move_on_back_edge"; }
+    if (code == "E1502" && reason == "method_contract") { return "interface_method_mismatch"; }
+    if (code == "E1502" && reason == "duplicate_interface") { return "duplicate_constraint"; }
+    if (reason == "capture_not_writable") { return "invalid_capture_mode"; }
+    if (code == "E1702" && reason != "source") { return reason; }
+    if (code == "E1703" && reason == "capturing_lambda_escape") { return reason; }
+    if (code == "E0104" && reason != "source") { return reason; }
+    return RuleName(code);
+}
+
+string DetailReason(workspace.Snapshot snap, check.Issue issue) {
+    if (issue.Code == "E0005" && snap.Project.Files.IsValidIndex(issue.At.File)) {
+        foreach (let d in snap.Project.Files[issue.At.File].Tree.Diagnostics) {
+            if (d.Location.Start == issue.At.Start && d.Code == issue.Code) {
+                if (d.Recovery == "insert_missing_token") { return "missing_token"; }
+                if (d.Expected != "") { return "unexpected_token"; }
+            }
+        }
+    }
+    return Reason(issue);
+}
+
+string Phase(workspace.Snapshot snap, check.Issue issue, string code, bool v2) {
+    if (code == "E0005" || code == "E0006" || (v2 && code == "E0007")) { return "parser"; }
+    if (code == "E0000" || code == "E0001" || code == "E0002" || code == "E0003" ||
+        code == "E0004" || code == "E0009" || (v2 && code == "E0010")) { return "lexer"; }
+    if (issue.Reason == "source" && snap.Project.Files.IsValidIndex(issue.At.File)) {
+        foreach (let d in snap.Project.Files[issue.At.File].Tree.Diagnostics) {
+            if (d.Code == code && d.Location.Start == issue.At.Start && d.Location.End == issue.At.End &&
+                d.Recovery != "") { return "parser"; }
+        }
+    }
+    if (code == "E0101" || code == "E0103" || code == "E0601" || code == "E0602" ||
+        code == "E0603" || code == "E0604" || code == "E1201" || code == "E1401") { return "name"; }
+    if ((code.ByteLength >= 3 && code.ViewBytes(0, 3).Equals("E02")) || code == "E0404" ||
+        code == "E0405" || code == "E0901" || code == "E0902" || code == "E1202" ||
+        code == "E1503" || code == "E1702" || code == "E1703") { return "ownership"; }
+    if (code == "E0501") { return "codegen"; }
+    return "type";
+}
+
+// Bind the raw witness as well as the public projection. Different legacy
+// causes can have the same public code and primary location.
+pub string Reference(workspace.Snapshot snap, check.Issue issue, bool noGc) {
+    let parts = [Q("lite.diagnostic.v2"), Q(snap.Fingerprint), Q(snap.Tool), Q(snap.Options),
+                 $"{noGc}", json.Strings(Selected(snap)), json.Strings(Affected(snap, issue)),
+                 Q(issue.Code), Q(issue.Reason), Location(snap, issue.At), Location(snap, issue.Related),
+                 Q(Code(issue)), Q(DetailReason(snap, issue)), Location(snap, check.ConstantPrimary(issue))];
+    let digest = Hash(Join(parts));
+    if (digest == "") { return ""; }
+    return $"d2:{digest}";
+}
+
+string SyntaxFields(workspace.Snapshot snap, check.Issue issue) {
+    if (issue.Code == "E0000") { return ",\"recovery\":\"stop\""; }
+    let at = issue.At;
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return ""; }
+    foreach (let d in snap.Project.Files[at.File].Tree.Diagnostics) {
+        if (d.Code != issue.Code || d.Location.Start != at.Start || d.Location.End != at.End) { continue; }
+        var out = StringBuilder();
+        if (d.Expected != "") { out.Append($",\"expected\":[{Q(d.Expected)}]"); }
+        if (d.Found != "") { out.Append($",\"found\":{Q(d.Found)}"); }
+        if (d.Recovery != "") { out.Append($",\"recovery\":{Q(d.Recovery)}"); }
+        let detail = check.Site(at.File, d.Detail.Start, d.Detail.End);
+        if (d.Recovery == "insert_missing_token") {
+            let tail = $",\"text\":{Q(d.Expected)}";
+            out.Append($",\"inserted\":{Place(snap, detail, tail)}");
+        } else if (d.Detail.End > d.Detail.Start) {
+            out.Append($",\"skipped\":{Location(snap, detail)}");
+        }
+        return string.From(move out);
+    }
+    return "";
+}
+
+string Related(workspace.Snapshot snap, Witness witness) {
+    let issue = witness.Issue;
+    var rows = ListBuilder<string>();
+    var seen = SetBuilder<check.Site>();
+    foreach (let link in witness.Links) {
+        if (link.File < 0 || !seen.Add(link)) { continue; }
+        let label = LinkName(witness, rows.Count);
+        rows.Add(Place(snap, link, $",\"reason\":{Q(label)}"));
+    }
+    let at = issue.At;
+    if (snap.Project.Files.IsValidIndex(at.File)) {
+        foreach (let link in snap.Project.Files[at.File].Tree.Links) {
+            if (link.Primary.Start == at.Start && link.Primary.End == at.End) {
+                let site = check.Site(at.File, link.Related.Start, link.Related.End);
+                if (!seen.Add(site)) { continue; }
+                rows.Add(Place(snap, site, $",\"reason\":{Q(link.Reason)}"));
+            }
+        }
+    }
+    return Join(List<string>.From(move rows));
+}
+
+string RenderIssue(workspace.Snapshot snap, Witness witness, bool noGc, int id, bool v2) {
+    let issue = witness.Issue;
+    let code = witness.Code;
+    let at = witness.At;
+    var reason = DetailReason(snap, issue);
+    if (code != Code(issue)) { reason = RuleName(code); }
+    if (code == "E0104" && witness.LinkRole == "local_annotation") { reason = "initializer_type_mismatch"; }
+    let message = witness.Message;
+    var out = StringBuilder();
+    out.Append($"{{\"id\":{id},\"code\":{Q(code)},\"phase\":{Q(Phase(snap, issue, code, v2))},\"severity\":\"error\"");
+    out.Append($",\"message\":{Q(message)},\"primary\":{Location(snap, at)},\"related\":{Related(snap, witness)}");
+    var advice = Suggestions(witness);
+    if (code == "E0201" && issue.Reason == "readonly_access") { advice = PermissionSuggestions(snap, witness); }
+    out.Append($",\"suggestions\":{advice},\"fixes\":{Fixes(snap, witness)}");
+    out.Append(SyntaxFields(snap, issue));
+    out.Append(witness.Fields);
+    if (v2) {
+        let reference = Reference(snap, issue, noGc);
+        out.Append($",\"reason\":{Q(reason)},\"diagnostic_ref\":{Nullable(reference)}");
+        out.Append($",\"targets\":{json.Strings(witness.Targets)}");
+        if (issue.Code != code) { out.Append($",\"source_code\":{Q(issue.Code)},\"source_reason\":{Q(issue.Reason)}"); }
+    }
+    out.Append("}");
+    return string.From(move out);
+}
+
+pub string Diagnostic(workspace.Snapshot snap, check.Issue issue, bool noGc, int id) {
+    return RenderIssue(snap, Basic(snap, issue), noGc, id, true);
+}
+
+pub string Diagnostics(workspace.Snapshot snap, check.World w, bool noGc) {
+    var rows = ListBuilder<string>();
+    foreach (let witness in Ordered(snap, w, true)) {
+        rows.Add(RenderIssue(snap, witness, noGc, rows.Count + 1, true));
+    }
+    return Join(List<string>.From(move rows));
+}

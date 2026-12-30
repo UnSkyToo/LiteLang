@@ -117,7 +117,23 @@ bool BodyBlock(mut World w, mut BodyScope scope, ast.Node block, bool reachable)
     return falls;
 }
 
+// Keep the original permission witness through copies and field reads.
+Site BodyHandleOrigin(World w, int file, ast.Node expr, int def) {
+    let tree = w.Project.Files[file].Tree;
+    var root = expr;
+    while (root.Kind == "Member") { root = Part(tree, root, "target"); }
+    if (root.Kind == "Name") {
+        let id = w.Lookup(BodyIdentifier(tree, file, root));
+        if (let limit = w.HandleLimits.TryGet(id)) { return limit.Origin; }
+        if (let local = w.Locals.TryGet(id)) {
+            if (!local.Writable) { return w.Location(id); }
+        }
+    }
+    return w.Location(def);
+}
+
 void BodyBind(mut World w, int body, ast.Node stmt) {
+    let before = w.Errors.Count;
     let file = w.Bodies[body].At.File;
     let tree = w.Project.Files[file].Tree;
     let name = Part(tree, stmt, "name");
@@ -143,8 +159,20 @@ void BodyBind(mut World w, int body, ast.Node stmt) {
     var writable = stmt.Data == "var";
     if (info.Name == "Shared" || info.Name == "Shared?") {
         writable = writable && (value.Writable || expr.Kind == "Null");
+        if (!writable && !w.Probing && def >= 0 && w.Location(def) == At(file, name)) {
+            var origin = w.Location(def);
+            if (!value.Writable && expr.Kind != "Null") {
+                let inherited = BodyHandleOrigin(w, file, expr, value.Def);
+                if (inherited.File >= 0) { origin = inherited; }
+            }
+            w.HandleLimits.Insert(def, HandleLimit(stmt.Data == "var", origin));
+        }
     }
     BodyLocal(mut w, def, target, writable, true);
+    if (!w.Probing && stmt.Data == "let" && def >= 0 && before == w.Errors.Count &&
+        !w.Truncated && w.Location(def) == At(file, name)) {
+        ConstantBind(mut w, file, def, info.Name, expr);
+    }
 }
 
 void BodyAssign(mut World w, int body, ast.Node stmt) {
@@ -164,8 +192,8 @@ void BodyAssign(mut World w, int body, ast.Node stmt) {
     }
     if ((info.Name == "Shared" || info.Name == "Shared?") && dst.Writable &&
         Known(value.Type) && !value.Writable && expr.Kind != "Null") {
-        let source = w.Location(value.Def);
-        w.Error(At(file, expr), "E0201", "shared_permission", source);
+        let source = BodyHandleOrigin(w, file, expr, value.Def);
+        w.Error(At(file, expr), "E0404", "readonly_handle", source);
     }
     if (info.Name == "fn" && info.Mode != "plain") {
         w.Error(At(file, expr), "E1703", "borrowed_callback_assignment", site);
@@ -234,8 +262,9 @@ bool BodyStatement(mut World w, mut BodyScope scope, ast.Node stmt, bool reachab
     if (kind == "If") {
         BodyCondition(mut w, body, stmt);
         let condition = Part(tree, stmt, "condition");
-        let always = condition.Kind == "Boolean" && condition.Data == "true";
-        let never = condition.Kind == "Boolean" && condition.Data == "false";
+        let truth = ConstantTruth(w, file, condition);
+        let always = truth == Some(true);
+        let never = truth == Some(false);
         let yes = BodyBlock(mut w, mut scope, Part(tree, stmt, "then"), reachable && !never);
         let alternate = Part(tree, stmt, "else");
         if (alternate.Kind == "Invalid") { return !always || yes; }
@@ -252,7 +281,7 @@ bool BodyStatement(mut World w, mut BodyScope scope, ast.Node stmt, bool reachab
         } else { BodyCondition(mut w, body, stmt); }
         scope.Loops += 1;
         let condition = Part(tree, stmt, "condition");
-        let never = condition.Kind == "Boolean" && condition.Data == "false";
+        let never = ConstantTruth(w, file, condition) == Some(false);
         BodyBlock(mut w, mut scope, Part(tree, stmt, "body"), reachable && !never);
         scope.Loops -= 1;
         return true;

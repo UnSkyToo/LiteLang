@@ -1,0 +1,178 @@
+import semantics.check;
+import json;
+
+// Type parameter names may be shadowed. Substitute by declaration identity
+// using separate owner and function argument lists, without interning.
+type TypeArgs {
+    List<int> Owners;
+    List<check.Ty> OwnerArgs;
+    List<int> Params;
+    List<check.Ty> Args;
+}
+
+TypeArgs TArgs(check.World w, int def, List<check.Ty> owners, List<check.Ty> args) {
+    var params = List<int>();
+    var outer = List<int>();
+    if (def >= 0) {
+        let d = check.ViewDeclAt(w, def);
+        params = d.Params;
+        if (d.Owner >= 0) { outer = check.ViewDeclAt(w, d.Owner).Params; }
+        else if (check.ViewKind(w, def) == "type") { outer = params; }
+    }
+    return TypeArgs(outer, owners, params, args);
+}
+
+check.Ty TArg(TypeArgs map, int def) {
+    var i = 0;
+    foreach (let id in map.Owners) {
+        if (id == def && i < map.OwnerArgs.Count) { return map.OwnerArgs[i]; }
+        i += 1;
+    }
+    i = 0;
+    foreach (let id in map.Params) {
+        if (id == def && i < map.Args.Count) { return map.Args[i]; }
+        i += 1;
+    }
+    return check.ViewUnknown();
+}
+
+string TSub(check.World w, check.Ty t, TypeArgs map) {
+    if (let info = check.ViewType(w, t)) {
+        if (info.Def >= 0 && check.ViewKind(w, info.Def) == "type_parameter") {
+            let actual = check.ViewDisplay(w, TArg(map, info.Def));
+            if (actual != "") { return actual; }
+        }
+        let original = check.ViewDisplay(w, t);
+        if (info.Args.Count == 0) { return original; }
+        var text = StringBuilder();
+        if (info.Mode != "") {
+            if (info.Mode == "borrow") { text.Append("borrow "); }
+            if (info.Mode == "borrow_mut") { text.Append("borrow mut "); }
+            text.Append("fn(");
+            var i = 0;
+            foreach (let mode in info.Modes) {
+                if (i > 0) { text.Append(", "); }
+                if (mode != "read") { text.Append(mode + " "); }
+                text.Append(TSub(w, info.Args[i], map));
+                i += 1;
+            }
+            text.Append(") -> " + TSub(w, info.Args[i], map));
+            let failure = TSub(w, info.Args[i + 1], map);
+            if (failure != "") { text.Append(" throws " + failure); }
+        } else {
+            var end = 0;
+            while (end < original.ByteLength && original.ByteAt(end) != b'<') { end += 1; }
+            if (end == original.ByteLength) { return original; }
+            text.Append(original.SliceBytes(0, end + 1));
+            var comma = "";
+            foreach (let child in info.Args) {
+                text.Append(comma + TSub(w, child, map));
+                comma = ", ";
+            }
+            text.Append(">");
+            if (info.Name == "Shared?") { text.Append("?"); }
+        }
+        return string.From(move text);
+    }
+    return "";
+}
+
+string TList(check.World w, List<check.Ty> types) {
+    var rows = ListBuilder<string>();
+    foreach (let t in types) { rows.Add(TNull(check.ViewDisplay(w, t))); }
+    return NameArray(rows);
+}
+
+string TInstance(check.World w, check.Instance item) {
+    let body = check.ViewBodyAt(w, item.Body);
+    var name = "lambda";
+    var at = body.At;
+    if (body.Def >= 0) {
+        at = check.ViewLocation(w, body.Def);
+        name = check.ViewName(w, body.Def);
+        let owner = check.ViewDeclAt(w, body.Def).Owner;
+        if (owner >= 0) { name = check.ViewName(w, owner) + "." + name; }
+        name = NameModulePrefix(check.ViewProject(w), at.File, item.Target, ".") + name;
+    }
+    return $"{{\"declaration\":{json.Quote(name)},\"definition\":{TPlace(w, at)}," +
+           $"\"function_type_arguments\":{TList(w, item.Args)},\"owner_type_arguments\":{TList(w, item.OwnerArgs)}}}";
+}
+
+string TEffects(check.Effect effect, string conditional) {
+    if (effect.Unknown) { return "\"effects\":null,\"requires_gc\":null"; }
+    var io = ListBuilder<string>();
+    foreach (let op in effect.Operations) {
+        if (op == "stdin" || op == "stdout" || op == "stderr") { io.Add(op); }
+    }
+    let streams = json.Strings(List<string>.From(move io));
+    return $"\"conditional_effects\":{conditional},\"effects\":{json.Strings(effect.Operations)}," +
+           $"\"io\":{streams},\"requires_gc\":{effect.Gc}";
+}
+
+bool TCallbackSummary(check.World w, string target) {
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        if ((edge.Kind == "indirect" || edge.Kind == "address") &&
+            (!check.ViewProject(w).Manifest || check.ViewInstanceAt(w, edge.Caller).Target == target)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+string TEdges(check.World w, check.Invocation call, string target, bool why) {
+    let summaries = TCallbackSummary(w, target);
+    var rows = ListBuilder<string>();
+    var callers = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        i += 1;
+        if (edge.At != call.At || edge.Callee < 0 || edge.Kind == "address") { continue; }
+        let item = check.ViewInstanceAt(w, edge.Callee);
+        if (check.ViewProject(w).Manifest && item.Target != target) { continue; }
+        let caller = TInstance(w, check.ViewInstanceAt(w, edge.Caller));
+        callers.Add(edge.Callee);
+        var extra = TField("caller", caller);
+        if (summaries) { extra = extra + "," + TEffects(check.ViewEffectAt(w, edge.Callee), "[]"); }
+        rows.Add(TExtend(TInstance(w, item), extra));
+    }
+    if (rows.Count == 0) { return ""; }
+    var fields = ",\"instances\":" + NameArray(rows);
+    if (!why) { return fields; }
+    var dispatches = ListBuilder<string>();
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        i += 1;
+        if (edge.Kind != "dispatch" || edge.Callee < 0 || !callers.Contains(edge.Caller)) { continue; }
+        let item = check.ViewInstanceAt(w, edge.Callee);
+        let method = check.ViewName(w, check.ViewBodyAt(w, item.Body).Def);
+        let caller = TInstance(w, check.ViewInstanceAt(w, edge.Caller));
+        dispatches.Add($"{{\"caller\":{caller},\"implementation\":{TInstance(w, item)}," +
+                       $"\"method\":{json.Quote(method)},\"site\":{TPlace(w, edge.At)}}}");
+    }
+    if (dispatches.Count > 0) { fields = fields + ",\"dispatches\":" + NameArray(dispatches); }
+    return fields;
+}
+
+string TSpecializations(check.World w, check.ExprInfo expr, string target) {
+    let body = check.ViewBodyAt(w, expr.Body);
+    var rows = ListBuilder<string>();
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let item = check.ViewInstanceAt(w, i);
+        i += 1;
+        if ((check.ViewProject(w).Manifest && item.Target != target) || item.Body != expr.Body ||
+            (item.OwnerArgs.Count == 0 && item.Args.Count == 0)) { continue; }
+        let map = TArgs(w, body.Def, item.OwnerArgs, item.Args);
+        var fields = TStr("actual", TSub(w, expr.Type, map));
+        let expected = TSub(w, expr.Expected, map);
+        if (expected != "") { fields = fields + "," + TStr("expected", expected); }
+        rows.Add(TExtend(TInstance(w, item), fields));
+    }
+    if (rows.Count == 0) { return ""; }
+    return ",\"specializations\":" + NameArray(rows);
+}

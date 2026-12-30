@@ -1,0 +1,206 @@
+import json;
+import semantics.check;
+import semantics.merge;
+import semantics.source;
+
+// The loader groups files by module and sorts paths within each group.
+// Sort only row numbers, never the tables owned by the analysis.
+type NameOrder { int File; int Start; int End; string Label; string Name; int Row; }
+
+bool NameBefore(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+bool NameEarlier(NameOrder a, NameOrder b) {
+    if (a.File != b.File) { return a.File < b.File; }
+    if (a.Start != b.Start) { return a.Start < b.Start; }
+    if (a.End != b.End) { return a.End < b.End; }
+    if (a.Label != b.Label) { return NameBefore(a.Label, b.Label); }
+    return NameBefore(a.Name, b.Name);
+}
+
+List<int> NameOrdered(move ListBuilder<NameOrder> items) {
+    var rows = move items;
+    var scratch = ListBuilder<NameOrder>();
+    let count = rows.Count;
+    merge.Sort(mut rows, mut scratch, 0, count, NameEarlier);
+    var result = ListBuilder<int>();
+    foreach (let item in rows) { result.Add(item.Row); }
+    return List<int>.From(move result);
+}
+
+string NameEntry(source.Project p) {
+    foreach (let file in p.Files) {
+        if (file.Module == p.Entries[0]) { return file.Path; }
+    }
+    return "";
+}
+
+string NameTargets(source.Project p, int file) {
+    if (!p.Manifest) { return json.Strings([NameEntry(p)]); }
+    return json.Strings(p.Files[file].Targets);
+}
+
+string NameCoords(source.Project p, int file, int start, int end) {
+    let path = json.Quote(p.Files[file].Path);
+    return $"\"file\":{path},\"start\":{start},\"end\":{end}";
+}
+
+string NamePlace(source.Project p, int file, int start, int end) {
+    return "{" + NameCoords(p, file, start, end) + "}";
+}
+
+int NameOwner(check.World w, int def) {
+    let scope = check.ViewSymbolScope(w, def);
+    return check.ViewScopeAt(w, scope).Owner;
+}
+
+string NameQualified(check.World w, int def) {
+    if (def < 0 || def >= check.ViewSymbolCount(w)) { return ""; }
+    let item = check.ViewSymbolAt(w, def);
+    var name = item.Name;
+    var owner = NameOwner(w, def);
+    while (owner >= 0) {
+        name = check.ViewName(w, owner) + "." + name;
+        owner = NameOwner(w, owner);
+    }
+    return check.ViewProject(w).Files[item.File].Module + "." + name;
+}
+
+string NameSymbolFields(check.World w, int def) {
+    let p = check.ViewProject(w);
+    let item = check.ViewSymbolAt(w, def);
+    let unit = json.Quote(p.Files[item.File].Module);
+    let name = json.Quote(item.Name);
+    let full = json.Quote(NameQualified(w, def));
+    let at = NamePlace(p, item.File, item.Start, item.End);
+    let targets = NameTargets(p, item.File);
+    return $"\"module\":{unit},\"name\":{name},\"kind\":\"{item.Kind}\",\"qualified\":{full}," +
+           $"\"public\":{item.Public},\"definition\":{at},\"targets\":{targets}";
+}
+
+string NameSymbol(check.World w, int def) {
+    if (def < 0 || def >= check.ViewSymbolCount(w)) { return "null"; }
+    return "{" + NameSymbolFields(w, def) + "}";
+}
+
+// Keep the resolver's inaccessible candidate separate from a successful
+// completion. An unresolved receiver never becomes a guessed reference.
+type NameBinding {
+    string State;
+    string Reason;
+    string Source;
+    int Def;
+    List<int> Contracts;
+    string Builtin;
+}
+
+NameBinding NameBound(check.World w, int row) {
+    let u = check.ViewUseAt(w, row);
+    if (u.State == "deferred") {
+        let b = check.ViewUseBinding(w, row);
+        if (b.Reason == "" && (b.Def >= 0 || b.Builtin != "" || b.Contracts.Count > 0)) {
+            return NameBinding("resolved", "", "types", b.Def, b.Contracts, b.Builtin);
+        }
+    }
+    return NameBinding(u.State, u.Reason, "names", u.Definition, List<int>(), u.Builtin);
+}
+
+string NameSite(check.World w, int row) {
+    let u = check.ViewUseAt(w, row);
+    let b = NameBound(w, row);
+    let p = check.ViewProject(w);
+    let at = NameCoords(p, u.File, u.Start, u.End);
+    let targets = NameTargets(p, u.File);
+    var extra = "";
+    if (b.State != "resolved") {
+        extra = $",\"state\":\"{b.State}\",\"reason\":\"{b.Reason}\"";
+    }
+    return $"{{{at},\"role\":\"{u.Role}\",\"targets\":{targets},\"source\":\"{b.Source}\"{extra}}}";
+}
+
+int NameHit(check.World w, int file, int offset) {
+    if (offset < 0) { return -1; }
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let u = check.ViewUseAt(w, i);
+        if (u.File == file && u.Start <= offset && offset < u.End) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+NameOrder NameDeclOrder(check.World w, int def) {
+    let s = check.ViewSymbolAt(w, def);
+    return NameOrder(s.File, s.Start, s.End, s.Kind, s.Name, def);
+}
+
+List<int> NameDeclarations(check.World w, string name, int file, int offset) {
+    var rows = ListBuilder<NameOrder>();
+    var i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        let s = check.ViewSymbolAt(w, i);
+        if ((file < 0 || s.File == file) && (offset < 0 || (s.Start <= offset && offset < s.End)) &&
+            (name == "" || name == s.Name || name == NameQualified(w, i))) {
+            rows.Add(NameDeclOrder(w, i));
+        }
+        i += 1;
+    }
+    return NameOrdered(move rows);
+}
+
+List<int> NameSelect(check.World w, string symbol, int file, int offset) {
+    if (symbol != "") { return NameDeclarations(w, symbol, -1, -1); }
+    if (offset < 0 || !check.ViewProject(w).Files.IsValidIndex(file)) { return List<int>(); }
+    let decls = NameDeclarations(w, symbol, file, offset);
+    // A shorthand pattern introduces a local at the field selector's bytes.
+    if (decls.Count > 0 || offset < 0) { return decls; }
+    var rows = ListBuilder<NameOrder>();
+    var seen = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let row = i;
+        i += 1;
+        let u = check.ViewUseAt(w, row);
+        if (u.File != file || offset < u.Start || offset >= u.End) { continue; }
+        let b = NameBound(w, row);
+        if (b.State != "resolved") { continue; }
+        if (b.Contracts.Count > 0) {
+            foreach (let def in b.Contracts) {
+                if (seen.Add(def)) { rows.Add(NameDeclOrder(w, def)); }
+            }
+        } else if (b.Def >= 0 && seen.Add(b.Def)) { rows.Add(NameDeclOrder(w, b.Def)); }
+    }
+    return NameOrdered(move rows);
+}
+
+bool NameMatches(NameBinding b, int def, string builtin) {
+    if (b.State != "resolved") { return false; }
+    if (def < 0) { return builtin != "" && b.Builtin == builtin; }
+    if (b.Contracts.Count == 0) { return b.Def == def; }
+    foreach (let contract in b.Contracts) { if (contract == def) { return true; } }
+    return false;
+}
+
+key type NameRef { int File; int Start; int End; string Role; }
+
+List<int> NameReferences(check.World w, int def, string builtin) {
+    var rows = ListBuilder<NameOrder>();
+    var seen = SetBuilder<NameRef>();
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (NameMatches(NameBound(w, i), def, builtin)) {
+            let u = check.ViewUseAt(w, i);
+            if (seen.Add(NameRef(u.File, u.Start, u.End, u.Role))) {
+                rows.Add(NameOrder(u.File, u.Start, u.End, u.Role, "", i));
+            }
+        }
+        i += 1;
+    }
+    return NameOrdered(move rows);
+}

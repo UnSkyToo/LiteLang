@@ -1,0 +1,67 @@
+// Read once for a batch that needs whole-analysis or body coverage. Keep
+// per-target failures separate from failures of the shared source body.
+// Neither this result nor any projected row is a generation credential.
+pub type ViewCoverage {
+    int Owner;
+    List<string> Bodies;
+    Set<ViewTargetBody> Rejected;
+    pub bool Failed;
+    pub int Blocked;
+    pub int Conversions;
+}
+
+key type ViewTargetBody { int Body; string Target; }
+
+pub ViewCoverage ViewCoverageOf(World w) {
+    let diagnostics = ReportAnalyzeIssues(w);
+    let issues = ReportIssues(w, diagnostics.Details);
+    var common = ListBuilder<ReportKey>();
+    var rejected = SetBuilder<ViewTargetBody>();
+    let count = InstBodyCount(w);
+    foreach (let issue in issues) {
+        if (issue.Code == "E0501") { continue; }
+        if (let target = diagnostics.Targets.TryGet(issue.Row)) {
+            let at = diagnostics.Details[issue.Row].At;
+            var i = 0;
+            while (i < count) {
+                if (ViewContains(w.Bodies[i].At, at.File, at.Start)) {
+                    rejected.Add(ViewTargetBody(i, target));
+                }
+                i += 1;
+            }
+        } else { common.Add(issue); }
+    }
+    var states = ListBuilder<string>();
+    let analysis = ReportAnalyze(w, List<ReportKey>.From(move common), mut states);
+    var blocked = 0;
+    var i = 0;
+    while (i < ViewUseCount(w)) {
+        let use = ViewUseAt(w, i);
+        if (use.State == "deferred" || use.State == "error") {
+            let reason = ViewCompletion(w, use).Reason;
+            if (reason != "" && (use.State == "deferred" || reason == "receiver_type")) { blocked += 1; }
+        }
+        i += 1;
+    }
+    return ViewCoverage(w.Owner, List<string>.From(move states),
+                        Set<ViewTargetBody>.From(move rejected),
+                        analysis.Failed || blocked > 0, blocked, analysis.Conversions);
+}
+
+pub string ViewBodyStatus(World w, ViewCoverage coverage, ViewBodyKey id, string target) {
+    if (w.Owner != coverage.Owner || id.Owner != w.Owner ||
+        !coverage.Bodies.IsValidIndex(id.Row)) { return ""; }
+    let body = w.Bodies[id.Row];
+    if (body.Node.Kind == "External") { return "unchecked"; }
+    let status = coverage.Bodies[id.Row];
+    if (target == "") { return status; }
+    if (!w.Project.Manifest && w.Project.Entries.Count == 1 &&
+        w.Project.Entries[0] == target) { return status; }
+    foreach (let name in w.Project.Files[body.At.File].Targets) {
+        if (name == target) {
+            if (coverage.Rejected.Contains(ViewTargetBody(id.Row, target))) { return "error"; }
+            return status;
+        }
+    }
+    return "";
+}

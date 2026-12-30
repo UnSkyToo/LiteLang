@@ -371,12 +371,39 @@ ReportDiagnostic ReportFunctionFailure(World w, ReportEvidence evidence, Issue i
     return ReportDiagnostic(issue.At, issue.Code, ReportReason(issue.Code, issue.Reason), links);
 }
 
+// Use raw issues for the CLI. ReportSource projects a parser E0007 onto
+// the same legacy reason as a signed-int range error, losing that distinction.
+pub string ConstantCode(Issue issue) {
+    if (issue.Code == "E0007") {
+        if (issue.Reason == "integer_range" || issue.Reason == "integer_overflow") { return "E0301"; }
+        if (issue.Reason == "division_by_zero") { return "E0302"; }
+    }
+    return issue.Code;
+}
+
+pub Site ConstantPrimary(Issue issue) {
+    if (ConstantCode(issue) == "E0302" && issue.Related.File >= 0) { return issue.Related; }
+    return issue.At;
+}
+
 ReportDiagnostic ReportDetail(World w, ReportEvidence evidence, Issue issue) {
     if (issue.Reason == "source") { return ReportSource(w, issue); }
+    // The original type event describes a failed conversion. The public
+    // CLI singles out implicit optional wrapping for repair advice.
+    if (issue.Code == "E1101" && issue.Reason == "implicit_option_wrap") {
+        if (let value = w.Expressions.TryGet(issue.At)) {
+            var cause = "type_mismatch";
+            if (value.Role == "return") { cause = "return_type_mismatch"; }
+            return ReportDetail(w,evidence,Issue(issue.At,"E0104",cause,issue.Related));
+        }
+    }
     let at = issue.At;
     let code = issue.Code;
     let reason = ReportReason(code, issue.Reason);
     var related = ReportLink(issue.Related);
+    // The historical checker identifies the entire failed operation.
+    // The raw divisor is the CLI primary, not an extra v1 diagnostic link.
+    if (code == "E0007" && reason == "division_by_zero") { related = List<Site>(); }
     // Enclosing syntax and the ordinary declaration of a selected target
     // already have Body, Access and Call rows. A diagnostic link identifies
     // an independent witness, such as a conflicting use or required type.

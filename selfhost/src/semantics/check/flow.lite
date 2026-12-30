@@ -45,6 +45,9 @@ unique mutable type FlowGraph {
     mut DictionaryBuilder<int, FlowView> Sources;
     mut DictionaryBuilder<int, int> Lengths;
     mut DictionaryBuilder<int, string> CaptureModes;
+    // Exact counts are distinct from the 0/1/many loop classification.
+    mut DictionaryBuilder<int, int> Counts;
+    mut DictionaryBuilder<Site, int> Snapshots;
 
     mut int NewBlock() {
         let block = this.Blocks.Count;
@@ -61,6 +64,8 @@ unique mutable type FlowGraph {
 
     mut void Begin(int next) {
         this.CloseBlock();
+        // A mutable slot may have different counts on other incoming paths.
+        if (this.Counts.Count > 0) { this.Counts.Clear(); }
         this.Blocks.Set(next, FlowBlock(this.Ops.Count, -1, -1));
         this.Current = next;
         this.Order.Add(next);
@@ -121,7 +126,7 @@ void FlowRejectCalls(mut World w) {
             let code = issue.Code;
             if (code != "E0201" && code != "E0202" && code != "E0203" && code != "E0204" &&
                 code != "E0205" && code != "E0206" && code != "E0901" && code != "E0902" &&
-                code != "E1702" && code != "E0107") { continue; }
+                code != "E1702" && code != "E0107" && code != "E1302" && code != "E0404") { continue; }
             let bad = issue.At;
             if (bad.File == at.File && at.Start <= bad.Start && bad.End <= at.End) {
                 invalid.Add(at);
@@ -143,7 +148,8 @@ void FlowBody(mut World w, int i, Body item, ast.Tree tree, ast.Node body) {
     var g = FlowGraph(i, file, item.Def, tree, ListBuilder<FlowBlock>(), ListBuilder<int>(),
         ListBuilder<FlowEdge>(), ListBuilder<FlowOp>(), -1, ListBuilder<FlowLoop>(),
         ListBuilder<FlowYield>(), ListBuilder<FlowDuty>(), DictionaryBuilder<int, FlowView>(),
-        DictionaryBuilder<int, int>(), DictionaryBuilder<int, string>());
+        DictionaryBuilder<int, int>(), DictionaryBuilder<int, string>(),
+        DictionaryBuilder<int, int>(), DictionaryBuilder<Site, int>());
     g.Detached();
     foreach (let edge in item.Node.Children) {
         if (edge.Role == "capture") {

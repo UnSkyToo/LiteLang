@@ -1,0 +1,119 @@
+import semantics.check;
+import json;
+
+type ContextLink { int To; check.Site At; int Next; }
+
+// Build adjacency once. A shortest path uses at most one predecessor per
+// declaration, including when the input contains mutually recursive calls.
+string ContextPaths(check.World w, int root, List<int> calls, bool reverse) {
+    var heads = DictionaryBuilder<int, int>();
+    var edges = ListBuilder<ContextLink>();
+    var i = calls.Count;
+    while (i > 0) {
+        i -= 1;
+        let index = calls[i];
+        let u = check.ViewUseAt(w, index);
+        let caller = check.ViewScopeAt(w, check.ViewUseScope(w, index)).Owner;
+        let binding = NameBound(w, index);
+        if (caller < 0 || binding.Def < 0 || binding.State != "resolved" || binding.Contracts.Count > 1) { continue; }
+        var src = caller;
+        var dst = binding.Def;
+        if (reverse) { src = binding.Def; dst = caller; }
+        let head = heads.TryGet(src) ?? -1;
+        heads.Upsert(src, edges.Count);
+        edges.Add(ContextLink(dst, check.Site(u.File, u.Start, u.End), head));
+    }
+    var queue = ListBuilder<int>();
+    var parents = DictionaryBuilder<int, ContextLink>();
+    var order = ListBuilder<NameOrder>();
+    queue.Add(root);
+    i = 0;
+    while (i < queue.Count) {
+        let src = queue[i];
+        i += 1;
+        var pos = heads.TryGet(src) ?? -1;
+        while (pos >= 0) {
+            let edge = edges[pos];
+            pos = edge.Next;
+            if (edge.To != root && parents.TryAdd(edge.To, ContextLink(src, edge.At, -1))) {
+                queue.Add(edge.To);
+                order.Add(NameDeclOrder(w, edge.To));
+            }
+        }
+    }
+    var rows = ListBuilder<string>();
+    foreach (let id in NameOrdered(move order)) {
+        var path = ListBuilder<string>();
+        var cur = id;
+        while (cur != root) {
+            let step = parents[cur];
+            path.Add(TPlace(w, step.At));
+            cur = step.To;
+        }
+        if (!reverse) {
+            var lo = 0;
+            var hi = path.Count - 1;
+            while (lo < hi) {
+                let item = path[lo];
+                let other = path[hi];
+                path.Set(lo, other);
+                path.Set(hi, item);
+                lo += 1;
+                hi -= 1;
+            }
+        }
+        rows.Add($"{{\"symbol\":{ContextDescription(w, id)},\"path\":{NameArray(path)}}}");
+    }
+    return NameArray(rows);
+}
+
+string ContextGraph(check.World w, int def) {
+    var order = ListBuilder<NameOrder>();
+    var calls = ListBuilder<NameOrder>();
+    var seen = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let u = check.ViewUseAt(w, i);
+        if (u.Role == "call") { calls.Add(NameOrder(u.File, u.Start, u.End, "", "", i)); }
+        if (u.Role == "type" && check.ViewScopeAt(w, check.ViewUseScope(w, i)).Owner == def) {
+            let b = NameBound(w, i);
+            if (b.State == "resolved" && b.Def >= 0 && b.Def != def && seen.Add(b.Def)) {
+                order.Add(NameDeclOrder(w, b.Def));
+            }
+        }
+        i += 1;
+    }
+    var rows = ListBuilder<string>();
+    foreach (let id in NameOrdered(move order)) { rows.Add(ContextDescription(w, id)); }
+    let sites = NameOrdered(move calls);
+    return ",\"related_types\":" + NameArray(rows) + ",\"callers\":" + ContextPaths(w, def, sites, true) +
+           ",\"callees\":" + ContextPaths(w, def, sites, false);
+}
+
+string ContextMatches(check.World w, int def) {
+    var matches = DictionaryBuilder<check.Site, string>();
+    var order = ListBuilder<check.Site>();
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let index = i;
+        i += 1;
+        let u = check.ViewUseAt(w, index);
+        if (u.Role != "variant" || u.Definition < 0 || NameOwner(w, u.Definition) != def) { continue; }
+        var at = check.Absent();
+        foreach (let node in TPath(w, check.Site(u.File, u.Start, u.End))) {
+            if (node.Kind == "MatchExpr" || node.Kind == "MatchStmt") { at = check.At(u.File, node); }
+            if (node.Kind == "Pattern" && at.File >= 0) {
+                let item = TExtend(NameSite(w, index), TStr("variant", check.ViewUseName(w, index)));
+                if (let prior = matches.TryGet(at)) { matches.Upsert(at, prior + "," + item); }
+                else { matches.Add(at, item); order.Add(at); }
+                break;
+            }
+        }
+    }
+    var rows = ListBuilder<string>();
+    foreach (let at in order) {
+        let fields = $"\"patterns\":[{matches[at]}],\"targets\":{NameTargets(check.ViewProject(w), at.File)}";
+        rows.Add(TExtend(TPlace(w, at), fields));
+    }
+    return NameArray(rows);
+}

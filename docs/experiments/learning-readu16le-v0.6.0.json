@@ -1,0 +1,109 @@
+{
+  "schema": "lite.learn.example/1-draft",
+  "status": "experiment",
+  "subject": "std.binary.ReadU16LE",
+  "target": {
+    "version": "0.6.0",
+    "platform": "windows-x64",
+    "kit_sha256": "f0fc2e008a704a830c91d7ff44cb5e1b344743d8218255e95b2f6fb86a33287c",
+    "mode": "standalone",
+    "gc": "forbid"
+  },
+  "declaration": {
+    "source": "lite api std.binary --json --json-version 2",
+    "span_unit": "utf8-byte-half-open",
+    "module": "std.binary",
+    "identifier": "ReadU16LE",
+    "start": 46,
+    "end": 55,
+    "params": [
+      {
+        "mode": "read",
+        "name": "data",
+        "type": "ListView<byte>"
+      },
+      {
+        "mode": "read",
+        "name": "offset",
+        "type": "int"
+      }
+    ],
+    "result": "int",
+    "throws": "binary.BinaryError",
+    "requires_gc": false
+  },
+  "guide": {
+    "language": "zh-CN",
+    "origin": "authored",
+    "task": "按小端顺序读取两个字节，处理输入不足的情况。",
+    "import": "import std.binary;",
+    "rules": [
+      "offset 是相对于传入视图的字节偏移，从 0 开始。",
+      "偏移为负或剩余字节不足时，函数以 BinaryError.OutOfBounds 失败。",
+      "只有本例的 Read 包装函数把越界映射为 -1。成功值范围为 0 到 65535。"
+    ],
+    "source": "std/binary.lite"
+  },
+  "examples": [
+    {
+      "id": "read-and-handle",
+      "kind": "run",
+      "file": "main.lite",
+      "source": "import std.binary;\n\nint Read(ListView<byte> data, int offset) {\n    return match (binary.ReadU16LE(data, offset)) {\n        Ok(value) => value,\n        Err(error) => match (error) {\n            binary.BinaryError.OutOfBounds => -1\n        }\n    };\n}\n\nint Main() {\n    let bytes = [b'\\x34', b'\\x12', b'\\xFF'];\n    print($\"{Read(bytes[..], 0)} {Read(bytes[..], 1)}\");\n    print($\"{Read(bytes[..], 2)} {Read(bytes[..], -1)}\");\n    return 0;\n}\n",
+      "expect": {
+        "exit": 0,
+        "stdout": "4660 65298\n-1 -1\n",
+        "stderr": ""
+      },
+      "binding": {
+        "start": 82,
+        "end": 112,
+        "handling": "match"
+      },
+      "verified": {
+        "entrances": [
+          "lite.exe",
+          "native.exe"
+        ],
+        "profiles": [
+          "dev",
+          "release"
+        ],
+        "executions": 4
+      }
+    },
+    {
+      "id": "unhandled-read",
+      "kind": "compile_fail",
+      "file": "main.lite",
+      "source": "import std.binary;\nint Main() {\n    let bytes = [b'A', b'B'];\n    return binary.ReadU16LE(bytes[..], 0);\n}\n",
+      "expect": {
+        "phase": "type",
+        "code": "E0801",
+        "reason": "unhandled_error",
+        "start": 73,
+        "end": 103
+      },
+      "verified": {
+        "entrances": [
+          "lite.exe",
+          "native.exe"
+        ],
+        "profiles": [
+          "dev"
+        ],
+        "rejections": 2
+      }
+    }
+  ],
+  "limits": {
+    "scope": "one-symbol",
+    "known_omissions": [
+      "other-platforms",
+      "other-versions",
+      "whole-project-coverage"
+    ],
+    "model_benchmark": false
+  },
+  "evidence": "docs/experiments/documentation-v0.6.0.md"
+}

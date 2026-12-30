@@ -1,0 +1,144 @@
+import semantics.check;
+
+// A payload witness is a must fact. A view or closure can refer to any
+// of its incoming sources, even if another arm chose a different source.
+type MFRelation { int Holder; MPlace Base; string Kind; int Index; check.Site At; }
+type MFRelations { List<MFRelation> Items; bool Changed; }
+
+bool MFContains(List<MFRelation> items, MFRelation needle) {
+    foreach (let item in items) {
+        if (item.Holder == needle.Holder && item.Kind == needle.Kind &&
+            item.Index == needle.Index && MFSame(item.Base, needle.Base)) { return true; }
+    }
+    return false;
+}
+
+MFRelations MFJoinRelations(List<MFRelation> old, List<MFRelation> next) {
+    if (old.Count == 0 && next.Count == 0) { return MFRelations(old, false); }
+    var result = ListBuilder<MFRelation>();
+    var changed = false;
+    foreach (let item in old) {
+        if (item.Kind == "tag" && !MFContains(next, item)) { changed = true; }
+        else { result.Add(item); }
+    }
+    foreach (let item in next) {
+        if (item.Kind != "tag" && !MFContains(old, item)) {
+            result.Add(item);
+            changed = true;
+        }
+    }
+    return MFRelations(List<MFRelation>.From(move result), changed);
+}
+
+void MFInvalidate(mut MFPass s, MPlace p) {
+    var i = 0;
+    while (i < s.Relations.Count) {
+        let item = s.Relations[i];
+        if ((item.Kind == "tag" && MFOverlap(item.Base, p)) ||
+            (p.Path.Count == 0 && item.Holder == p.Root.Row)) {
+            let last = s.Relations.RemoveLast();
+            if (i < s.Relations.Count) { s.Relations.Set(i, last); }
+        } else { i += 1; }
+    }
+}
+
+void MFProtect(mut MFPass s, MPlace p, MMode mode) {
+    var i = 0;
+    while (i < s.Relations.Count) {
+        let item = s.Relations[i];
+        if (item.Kind != "tag" && (item.Kind == "mut" || !MFReading(mode)) &&
+            MFOverlap(p, item.Base)) {
+            s.Fail($"local {p.Root.Row} still borrowed by local {item.Holder}", item.At);
+            return;
+        }
+        i += 1;
+    }
+}
+
+// The read slot is rebound at the next EntryAt. It must not be usable
+// after the collection loan ends, even if the collection itself survives.
+void MFEndIteration(mut MFPass s, MLoanId id) {
+    var i = 0;
+    while (i < s.Relations.Count) {
+        let item = s.Relations[i];
+        if (item.Kind == "element" && item.Index == id.Row) {
+            s.Slots.Set(item.Holder, MFDead(s.At));
+            let last = s.Relations.RemoveLast();
+            if (i < s.Relations.Count) { s.Relations.Set(i, last); }
+        } else { i += 1; }
+    }
+}
+
+List<MFRelation> MFOrigins(mut MFPass s, check.CoreInput w, MInst inst, bool address) {
+    let dest = inst.Out;
+    if (!MPresent(dest) || inst.Args.Count == 0 || !s.Valid(dest)) { return []; }
+    let row = dest.Root.Row;
+    let p = inst.Args[0].Place;
+    if (!s.Valid(p)) { return []; }
+    var result = ListBuilder<MFRelation>();
+    if (address) {
+        foreach (let arg in inst.Args) {
+            var kind = "read";
+            if (arg.Mode == MMode.Mut) { kind = "mut"; }
+            result.Add(MFRelation(row, arg.Place, kind, -1, inst.At));
+        }
+    } else if (inst.Op == MOp.Invoke(MCallee.Builtin("EntryAt"))) {
+        var i = s.Loans.Count;
+        while (i > 0) {
+            i -= 1;
+            let loan = s.Loans[i];
+            if (loan.Phase == "read" && MFSame(loan.Place, p)) {
+                return [MFRelation(row, p, "element", loan.Id.Row, inst.At)];
+            }
+        }
+        s.Fail("iteration element without collection loan", inst.At);
+    } else if (w.IsView(dest.Type) || w.Info(dest.Type).Name == "fn") {
+        if (w.IsView(p.Type) || w.Info(p.Type).Name == "fn") {
+            foreach (let item in s.Relations) {
+                if (item.Holder == p.Root.Row && item.Kind != "tag") {
+                    result.Add(item with { Holder = row });
+                }
+            }
+        } else if (w.IsView(dest.Type) && !s.Slots[p.Root.Row].Literal) {
+            result.Add(MFRelation(row, p, "view", -1, inst.At));
+        }
+    }
+    return List<MFRelation>.From(move result);
+}
+
+// Refining a nested discriminant must preserve the outer witness that
+// made its address accessible.
+void MFRefine(mut MFPass s, MPlace p) {
+    var i = 0;
+    while (i < s.Relations.Count) {
+        let item = s.Relations[i];
+        if (item.Kind == "tag" && MFPrefix(p, item.Base)) {
+            let last = s.Relations.RemoveLast();
+            if (i < s.Relations.Count) { s.Relations.Set(i, last); }
+        } else { i += 1; }
+    }
+}
+
+void MFCheckPayloads(mut MFPass s, MPlace p) {
+    var base = MPlace(p.Root, List<MStep>(), s.Body.Locals[p.Root.Row].Type);
+    foreach (let step in p.Path) {
+        match (step.Kind) {
+            MProjection.Payload(tag) => {
+                var found = false;
+                if (base.Path.Count == 0) { found = s.Slots[p.Root.Row].Tag == tag; }
+                else {
+                    foreach (let item in s.Relations) {
+                        if (item.Kind == "tag" && item.Index == tag && MFSame(base, item.Base)) { found = true; }
+                    }
+                }
+                if (!found) {
+                    s.Fail($"unproven payload {tag} of local {p.Root.Row}", s.Body.Locals[p.Root.Row].At);
+                    return;
+                }
+            }
+            MProjection.Field(_) => {}
+            MProjection.Deref => {}
+        }
+        base = MProject(base, step.Kind, step.Type);
+    }
+}

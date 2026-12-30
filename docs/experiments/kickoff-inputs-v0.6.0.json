@@ -1,0 +1,178 @@
+{
+  "kind": "v0.6.0-lock-rehearsal",
+  "status": "observation-only",
+  "scope": "v0.6.0 input rehearsal, no v0.7 compiler or audited isolation",
+  "kitSha": "f0fc2e008a704a830c91d7ff44cb5e1b344743d8218255e95b2f6fb86a33287c",
+  "inputs": "c7e6324733f1d3fce08f803e77860f646288881df29f5884a462c32739c207cd",
+  "initial": {
+    "format": "1",
+    "abi": "lite-win64-6",
+    "cpu": "x86-64",
+    "platform": "windows-x64",
+    "profiles": "legacy:none:2,fast-build:none:0,speed:O2:2,size:Oz:2",
+    "linker": "lld",
+    "native": "65b4d4d68762fb3b725f04997d3386511bf11d1cb1889204aa9a2e83011f92d1",
+    "seed": "2a85c2eefca999b603461b9df8492716f749917ef64220c7af4f0b24adfd24e1",
+    "std": "401f6a97f7e9c155754ae94c8c07becee0b036a073609d6b10286463e16eefcc",
+    "opt": "19227bbaf391513217a6b547290427aac5c08f6eb00246935dc877c69a8f8ecb",
+    "llc": "4137cec5a253d31c503118e84e49bb146b9828310f9fb1e8fe298960ca4544a6",
+    "link": "6590ac0122cd5e11fcd05cc9cd5b7ad01cb89961487b9b81c4330fb59abcb5d9",
+    "rt": "8e0e0c156455380fc8058aff32ea5ed094fbea63bc78a227517978941f8de7ae",
+    "gc": "6a521ea8d31a55b1072924fc0a1169420fb58c907b055ea75bde10f81f37ff2e",
+    "rt_test": "d33cd5c32fb9850e4c1bd5ac2a5399d223582f6d0a53cfb0ab6bbc6fb3938c23",
+    "gc_test": "1d17cff2ea076ce3fe07ef8c34ce5f8e5e2a584be7501b4506d759c9e4b52d46",
+    "lib.libcmt.lib": "3e31fc7708c00abdc5f3af055e09b56c846f703754ca85666a4d3493ed2434e8",
+    "lib.libvcruntime.lib": "4af4da72047bd579ef45a3c75fda7c16ee6e2f441c72e32770b3c113c2595a1f",
+    "lib.libucrt.lib": "c3a20426b5142bfd0848468a3b95c47440759f0391ef2764e5020672811803cb",
+    "lib.oldnames.lib": "12d4d6b34cf13c22371ce765877fb746b545c01fff4747ea085f772cdc0ba048",
+    "lib.kernel32.lib": "842f5ce7ad8cf5aab7491b791e7968d2be510ae93f4019d3311797289399d221",
+    "lib.bcrypt.lib": "9fe31df255d17b0339391ff80a71bf2c5d442cc301bd2fe6eeea00b626f10785",
+    "lib.ntdll.lib": "a373f724ef6d8ea11a8b03de653ac1b4f111522f59a1f4b787ec9d93f31fe7c1",
+    "lib.uuid.lib": "bbe8429a3c8c3a950d471bea1a3252cef5b4fe137f73196c5c983e7d8d268996"
+  },
+  "controlLock": "c69b223c68569e80f45b28b8099dae7837dc8ba8841055f8a8828333e3b7eeab",
+  "nextLock": "e87494bc5a44af72382302d9a3f264d26195c361553f233f45967815a131de30",
+  "builds": [
+    {
+      "builder": "A",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--target",
+        "native",
+        "--profile",
+        "dev",
+        "--debug",
+        "none",
+        "--linker",
+        "lld",
+        "--no-cache",
+        "--no-gc",
+        "--reproducible",
+        "--locked",
+        "--json",
+        "--json-version",
+        "2"
+      ],
+      "outputs": {
+        "exe": "50873faf294b75f54011fa4c99b1b40790a804faf5ea91304e78b5eac3c2f71f",
+        "ir": "8078d8e3a58b8b362e261d01731276d0f5e61b8fa64f953b1ca712b29bce5271",
+        "object": "cbffc307f5d84d24399b306d5ca6430720a3acae792fe7cbf99af95cd7f5a963",
+        "map": "ada43e29950c80a7ed65d4165f32b06f376d576a9e82b2af7e0efb3c7c1767bf",
+        "instances": "4e3def23326c05382df80c06004011773ec003c496f45f542dad3bd512a981a1"
+      }
+    },
+    {
+      "builder": "B",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--target",
+        "native",
+        "--profile",
+        "dev",
+        "--debug",
+        "none",
+        "--linker",
+        "lld",
+        "--no-cache",
+        "--no-gc",
+        "--reproducible",
+        "--locked",
+        "--json",
+        "--json-version",
+        "2"
+      ],
+      "outputs": {
+        "exe": "50873faf294b75f54011fa4c99b1b40790a804faf5ea91304e78b5eac3c2f71f",
+        "ir": "8078d8e3a58b8b362e261d01731276d0f5e61b8fa64f953b1ca712b29bce5271",
+        "object": "cbffc307f5d84d24399b306d5ca6430720a3acae792fe7cbf99af95cd7f5a963",
+        "map": "ada43e29950c80a7ed65d4165f32b06f376d576a9e82b2af7e0efb3c7c1767bf",
+        "instances": "4e3def23326c05382df80c06004011773ec003c496f45f542dad3bd512a981a1"
+      }
+    }
+  ],
+  "negative": [
+    {
+      "test": "old-lock",
+      "source": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+      "lock": "c69b223c68569e80f45b28b8099dae7837dc8ba8841055f8a8828333e3b7eeab",
+      "build": 2,
+      "stage": "toolchain",
+      "publication": "not_published",
+      "message": "toolchain mismatch for native"
+    },
+    {
+      "test": "wrong-std",
+      "source": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+      "lock": "ccad9057f276cb40fc7882bfed105bf4f4c62f64711ce85f1a5ab91cca5c9ffa",
+      "build": 2,
+      "stage": "toolchain",
+      "publication": "not_published",
+      "message": "toolchain mismatch for std"
+    },
+    {
+      "test": "wrong-lib",
+      "source": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+      "lock": "58b5d2949a3e5ca3e95e83f2ca4d0c7e458d38c18bcf4067648891a1cfe4f9a5",
+      "build": 2,
+      "stage": "toolchain",
+      "publication": "not_published",
+      "message": "toolchain mismatch for lib.kernel32.lib"
+    }
+  ],
+  "sample_args": [
+    "build",
+    "main.lite",
+    "--profile",
+    "release",
+    "--debug",
+    "none",
+    "--linker",
+    "lld",
+    "--no-cache",
+    "--no-gc",
+    "--reproducible",
+    "--locked",
+    "--json",
+    "--json-version",
+    "2"
+  ],
+  "cases": [
+    {
+      "test": "original",
+      "source": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+      "lock": "e87494bc5a44af72382302d9a3f264d26195c361553f233f45967815a131de30",
+      "build": 0,
+      "stage": "complete",
+      "publication": "published",
+      "message": "",
+      "exit": 42,
+      "exe": "0042b31556727f8f6b6be996a09ca20a04a77089429ed30579f455a243a2e09c"
+    },
+    {
+      "test": "changed",
+      "source": "b8cb6f9e40ca7c8798cf6bda72123d24bae5bfb982011e24d6904f178c35843e",
+      "lock": "e87494bc5a44af72382302d9a3f264d26195c361553f233f45967815a131de30",
+      "build": 0,
+      "stage": "complete",
+      "publication": "published",
+      "message": "",
+      "exit": 22,
+      "exe": "d1effcea7ff8aa55f6fb998fdc28a3786c01c3218050966fd63f266bd7f8b290"
+    },
+    {
+      "test": "restored",
+      "source": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+      "lock": "e87494bc5a44af72382302d9a3f264d26195c361553f233f45967815a131de30",
+      "build": 0,
+      "stage": "complete",
+      "publication": "published",
+      "message": "",
+      "exit": 42,
+      "exe": "0042b31556727f8f6b6be996a09ca20a04a77089429ed30579f455a243a2e09c"
+    }
+  ]
+}

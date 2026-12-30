@@ -1,0 +1,223 @@
+import semantics.check;
+
+bool VOwn(MLocal l) { return l.Mode == "own" || l.Mode == "move"; }
+
+bool VSame(MPlace a, MPlace b) {
+    if (a.Root != b.Root || a.Path.Count != b.Path.Count) { return false; }
+    var i = 0;
+    foreach (let step in a.Path) {
+        if (step != b.Path[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool VOverlap(MPlace a, MPlace b) {
+    if (a.Root != b.Root) { return false; }
+    var i = 0;
+    while (i < a.Path.Count && i < b.Path.Count) {
+        if (a.Path[i].Kind != b.Path[i].Kind) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool VWrite(check.CoreInput w, MirBody b, AbiPlan abi, MPlace p, bool replace, bool snapshot) {
+    let local = b.Locals[p.Root.Row];
+    if (!VOwn(local) && local.Mode != "mut") { return false; }
+    if (let binding = w.Local(local.Def)) {
+        if (local.Mode != "mut" && !binding.Writable &&
+            !(replace && p.Path.Count == 0 && local.Kind == MStorage.Binding && w.RebindHandle(local.Def))) {
+            return false;
+        }
+    }
+    match (local.Kind) {
+        MStorage.Input(_) => { if (replace && p.Path.Count == 0) { return false; } }
+        MStorage.Capture(_) => {}
+        MStorage.Binding => {}
+        MStorage.Value(_) => { return false; }
+        MStorage.Temp => {}
+    }
+    var t = local.Type;
+    foreach (let step in p.Path) {
+        match (step.Kind) {
+            MProjection.Payload(_) => { return false; }
+            MProjection.Deref => { if (!replace) { return false; } }
+            MProjection.Field(index) => {
+                let field = abi.Get(t).Fields[index];
+                if (field.Def >= 0 && !w.Get(field.Def).Mutable &&
+                    !(snapshot && local.Kind == MStorage.Temp)) { return false; }
+            }
+        }
+        t = step.Type;
+    }
+    return true;
+}
+
+string VArguments(check.CoreInput w, MirBody b, AbiPlan abi, VGraph g, int row, List<MArg> args) {
+    var i = 0;
+    foreach (let arg in args) {
+        let p = arg.Place;
+        if (!VPlace(w, b, abi, g, row, p, false)) { return $"invalid operand {i} or cross-block value"; }
+        let local = b.Locals[p.Root.Row];
+        match (arg.Mode) {
+            MMode.Read => {}
+            MMode.Mut => { if (!VWrite(w, b, abi, p, false, false)) { return "read-only argument"; } }
+            MMode.Copy => { if (w.IsUnique(p.Type)) { return "unique copy"; } }
+            MMode.Move => {
+                if (!VOwn(local)) { return "borrowed move"; }
+            }
+        }
+        var j = 0;
+        while (j < i) {
+            let prior = args[j];
+            if ((prior.Mode == MMode.Move || prior.Mode == MMode.Mut ||
+                 arg.Mode == MMode.Move || arg.Mode == MMode.Mut) && VOverlap(prior.Place, p)) {
+                return "conflicting operands";
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return "";
+}
+
+bool VTransfer(MArg a) { return a.Mode == MMode.Copy || a.Mode == MMode.Move; }
+
+bool VLiteral(string name, int n) {
+    if (name == "int") { return true; }
+    if (name == "bool") { return n == 0 || n == 1; }
+    if (name == "byte") { return n >= 0 && n <= 255; }
+    if (name == "char") { return n >= 0 && n <= 1114111 && (n < 55296 || n > 57343); }
+    return name == "Shared?" && n == 0;
+}
+
+bool VBinary(check.CoreInput w, string op, List<MArg> args, string result) {
+    if (args.Count != 2 || args[0].Mode != MMode.Read || args[1].Mode != MMode.Read) { return false; }
+    let x = args[0].Place.Type;
+    let y = args[1].Place.Type;
+    let left = w.Info(x).Name;
+    let right = w.Info(y).Name;
+    let numbers = (left == "int" || left == "byte") && (right == "int" || right == "byte");
+    if (op == "==" || op == "!=") { return result == "bool" && (numbers || x == y); }
+    if (op == "<" || op == ">" || op == "<=" || op == ">=") {
+        return result == "bool" && (numbers || (left == "char" && x == y));
+    }
+    if (op == "+" && left == "string" && x == y) { return result == "string"; }
+    return numbers && result == "int" && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%");
+}
+
+string VInstruction(check.CoreInput w, MirBody b, AbiPlan abi, mut VGraph g, int row, MInst inst) {
+    let a = inst.Args;
+    let n = a.Count;
+    let problem = VArguments(w, b, abi, g, row, a);
+    if (problem != "") { return problem; }
+    foreach (let arg in a) {
+        if (arg.Mode == MMode.Move && arg.Place.Path.Count > 0 &&
+            (inst.Op != MOp.Assign || inst.Role != "destructure" || arg.Place.Path.Count != 1 ||
+             b.Locals[arg.Place.Root.Row].Kind != MStorage.Temp ||
+             !w.IsUnique(b.Locals[arg.Place.Root.Row].Type))) { return "partial move"; }
+    }
+    let dest = inst.Out;
+    let out = MPresent(dest);
+    if (out) {
+        if (!VPlace(w, b, abi, g, row, dest, true)) { return "invalid destination or repeated value"; }
+        foreach (let arg in a) {
+            if (arg.Mode == MMode.Move && arg.Place.Root == dest.Root) { return "self move"; }
+        }
+        if (b.Locals[dest.Root.Row].Mode == "value") { g.Values[dest.Root.Row] = row; }
+        if (inst.Op != MOp.Replace && dest.Path.Count > 0) { return "projected initialization"; }
+    } else if (!VNone(dest)) { return "malformed absent destination"; }
+    let info = w.Info(dest.Type);
+    let name = info.Name;
+    let expanded = VExpanded(b);
+    var resource = false;
+    var loan = MLoanId(-1, -1);
+    var transition = false;
+    match (inst.Op) {
+        MOp.Integer(value) => {
+            if (n != 0 || !VLiteral(name, value)) { return "integer literal"; }
+        }
+        MOp.Text(_) => { if (n != 0 || name != "string") { return "string literal"; } }
+        MOp.Unary(op) => {
+            if (n != 1 || a[0].Mode != MMode.Read ||
+                !((op == "!" && name == "bool") || (op == "-" && name == "int")) ||
+                a[0].Place.Type != dest.Type) { return "unary types"; }
+        }
+        MOp.Binary(op) => { if (!VBinary(w, op, a, name)) { return "binary types"; } }
+        MOp.Convert => {
+            if (!out || n != 1 || (name != "string" && !w.Assignable(a[0].Place.Type, dest.Type))) {
+                return "conversion types";
+            }
+        }
+        MOp.Assign => {
+            if (!out || n != 1 || a[0].Place.Type != dest.Type ||
+                a[0].Mode == MMode.Mut || (a[0].Mode == MMode.Read) != (b.Locals[dest.Root.Row].Mode == "read")) {
+                return "assignment types or transfer";
+            }
+        }
+        MOp.Replace => {
+            if (!out || n != 1 || !VWrite(w, b, abi, dest, true, inst.Role == "field_update") ||
+                a[0].Place.Type != dest.Type || !VTransfer(a[0]) ||
+                (a[0].Mode == MMode.Move && VOverlap(a[0].Place, dest))) { return "replacement"; }
+        }
+        MOp.Record => {
+            if (!out || abi.Get(dest.Type).Kind != "record") { return "record type"; }
+            let fields = abi.Get(dest.Type).Fields;
+            if (n != fields.Count) { return "record arity"; }
+            var i = 0;
+            foreach (let field in fields) {
+                if (field.Type != a[i].Place.Type || !VTransfer(a[i])) { return $"record field {i}"; }
+                i += 1;
+            }
+        }
+        MOp.Variant(tag) => {
+            if (!out || tag < 0 || tag >= VTags(w, abi, dest.Type)) { return "variant tag"; }
+            if (name == "Shared?") {
+                if (n != tag || (n == 1 && (w.Info(a[0].Place.Type).Name != "Shared" ||
+                    w.Info(a[0].Place.Type).Args[0] != info.Args[0]))) { return "nullable handle"; }
+            } else {
+                let payload = abi.Get(dest.Type).Variants[tag];
+                if (check.Known(payload)) {
+                    if (n != 1 || a[0].Place.Type != payload || !VTransfer(a[0])) { return "variant payload"; }
+                } else if (n != 0) { return "unexpected payload"; }
+            }
+        }
+        MOp.Allocate => {
+            if (name != "Shared" || n != 1 || a[0].Place.Type != info.Args[0] ||
+                a[0].Mode != MMode.Move) { return "allocation"; }
+        }
+        MOp.Address(index) => { return VAddress(w, b, abi, inst, index); }
+        MOp.Invoke(target) => { return VCall(w, b, abi, MCall(target, a, dest), MNone(), inst.At); }
+        MOp.Tag => {
+            if (name != "int" || n != 1 || VTags(w, abi, a[0].Place.Type) == 0) { return "tag"; }
+        }
+        MOp.Reserve(id) => {
+            if (out || n != 1 || id.Owner != b.Owner || id.Row < 0 || !g.Loans.Add(id) ||
+                (inst.Role == "borrow_read" && a[0].Mode != MMode.Read) ||
+                (inst.Role != "borrow_read" && a[0].Mode != MMode.Mut)) { return "reservation"; }
+        }
+        MOp.Activate(id) => { loan = id; transition = true; }
+        MOp.Cancel(id) => { loan = id; transition = true; }
+        MOp.EndLoan(id) => { loan = id; transition = true; }
+        MOp.End => { resource = true; }
+        MOp.Retain => { resource = true; }
+        MOp.Release => { resource = true; }
+        MOp.ReleaseIfLive => { resource = true; }
+        MOp.Root => { resource = true; }
+        MOp.Unroot => { resource = true; }
+    }
+    if (transition && (out || n != 0 || loan.Owner != b.Owner || loan.Row < 0)) { return "loan identity"; }
+    if (resource) {
+        if (out || n != 1 || a[0].Mode != MMode.Read || expanded == (inst.Op == MOp.End)) {
+            return "cleanup stage or operand";
+        }
+        let p = a[0].Place;
+        if (inst.Op == MOp.Retain) {
+            if (!abi.Get(p.Type).Drop || w.IsUnique(p.Type)) { return "invalid retain"; }
+        } else if (inst.Op == MOp.End || inst.Op == MOp.Root || inst.Op == MOp.Unroot) {
+            if (!VOwn(b.Locals[p.Root.Row]) || p.Path.Count != 0) { return "non-owner cleanup"; }
+        }
+    }
+    return "";
+}

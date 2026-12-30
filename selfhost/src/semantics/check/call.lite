@@ -134,7 +134,8 @@ CallSignature CallSelect(mut World w, CallContext ctx, ast.Node target, ast.Node
             return CallStaticMethod(mut w, ctx, prefix, leaf);
         }
         if (owner != "alias") {
-            let receiver = Eval(mut w, ctx.Body, base, Unknown(), "receiver");
+            let receiver = BodyEval(mut w, ctx.Body, base, Unknown(), "receiver", ctx.Optional);
+            if (ctx.Optional && CallLegacyAccess(mut w,ctx.At,base)) { return CallEmpty(-1); }
             let sig = CallMethod(mut w, ctx, receiver, leaf);
             if (!w.Probing && sig.Builtin != "") {
                 CallMethodBounds(mut w, ctx, base, sig.Receiver, leaf.Data);
@@ -163,6 +164,55 @@ CallSignature CallSelect(mut World w, CallContext ctx, ast.Node target, ast.Node
         w.Error(ctx.Target, "E0108", "not_callable", link);
     }
     return CallEmpty(def);
+}
+
+// A throwing receiver of ?. cannot be consumed as a successful value.
+// Report the whole legacy expression once. Optional results still need
+// an explicit choice for both the failure and the missing-value paths.
+bool CallLegacyAccess(mut World w, Site at, ast.Node base) {
+    if (w.Probing || base.Kind != "Call") { return false; }
+    let site = At(at.File,base);
+    if (let call = w.Calls.TryGet(site)) {
+        if (!Known(call.Throws)) { return false; }
+        let origin = w.Location(call.Def);
+        if (w.Types.Get(call.Result).Name == "Option") {
+            w.Error(site, "E0801", "unhandled_error", origin);
+        } else {
+            w.Error(at,"E1102","propagation_member_access",origin);
+        }
+        return true;
+    }
+    return false;
+}
+
+// Both diagnostic advice and fix planning need the exact receiver.
+// A caller still has to validate the complete candidate before publication.
+pub Site? LegacyReceiver(World w, Issue issue) {
+    if (issue.Code != "E1102" || issue.Reason != "propagation_member_access") { return None; }
+    let span = issue.At;
+    let file = w.Project.Files[span.File];
+    let text = file.Text;
+    foreach (let row in w.Calls) {
+        let at = row.Key;
+        let call = row.Value;
+        if (at.File != span.File || at.Start != span.Start || at.End <= at.Start ||
+            at.End + 2 >= span.End || at.End + 2 >= text.ByteLength || text.ByteAt(at.End-1) != b')' ||
+            text.ByteAt(at.End) != b'?' || text.ByteAt(at.End+1) != b'.') { continue; }
+        if (w.Location(call.Def) != issue.Related || !call.Valid || call.Def < 0 ||
+            !Known(call.Throws) || call.Throws != w.Bodies[call.Body].Throws ||
+            !Storable(w,call.Result) || w.Types.Get(call.Result).Name == "Option") { continue; }
+        let kind = w.Kind(call.Def);
+        if (kind != "function" && kind != "method") { continue; }
+        let first = text.ByteAt(at.End+2);
+        if (!CallLetter(first)) { return None; }
+        foreach (let expression in w.Expressions) {
+            let site = expression.Key;
+            if (site.File == span.File && site.Start < span.Start && site.End >= span.End &&
+                text.ByteAt(site.Start) == b'$') { return None; }
+        }
+        return Some(at);
+    }
+    return None;
 }
 
 CallSignature CallIndirect(mut World w, CallContext ctx, ast.Node target) {
@@ -231,11 +281,24 @@ ValueInfo CallApply(mut World w, CallContext ctx, CallSignature sig) {
                 valid = false;
             }
             if (param.Mode == "mut" && !value.Writable) { valid = false; }
+            if (param.Mode == "mut" && FlowIsView(w, param.Type)) {
+                // A borrowed parameter may specialize to a view, but the
+                // resulting view still cannot be lent for writing.
+                var link = related;
+                if (related.File >= 0) {
+                    let tree = w.Project.Files[related.File].Tree;
+                    let ty = Part(tree, w.Get(param.Def).Node, "type");
+                    if (ty.Kind != "Invalid") { link = At(related.File, ty); }
+                }
+                w.Error(arg.At, "E1503", "borrow_parameter", link);
+                valid = false;
+            }
             if (w.Kind(param.Def) == "field" && w.Get(param.Def).Mutable &&
                 !value.Writable && arg.Value.Kind != "Null" && Known(value.Type)) {
                 let field = w.Types.Get(param.Type);
                 if (field.Name == "Shared" || field.Name == "Shared?") {
-                    w.Error(at, "E0201", "shared_permission", related);
+                    let origin = BodyHandleOrigin(w, at.File, arg.Value, value.Def);
+                    w.Error(at, "E0404", "readonly_handle", origin);
                 }
             }
             if (param.Mode == "read" && !CanAssign(w, value.Type, param.Type)) { valid = false; }

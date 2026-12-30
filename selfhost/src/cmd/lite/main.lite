@@ -1,0 +1,108 @@
+import std.io;
+import driver;
+import inspect;
+import changes;
+import query;
+import rebuild;
+import launcher;
+import json;
+
+int Print(string text, int status) {
+    return match (io.WriteLine(text)) {
+        Ok => match (io.FlushStdout()) { Ok => status, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+int Help(int status) {
+    var b = StringBuilder();
+    b.Append("LiteLang 0.7.0  Windows x64\n");
+    b.Append("lite check FILE.lite [--no-gc] [--json] [--json-version 1|2]\n");
+    b.Append("lite api FILE.lite|std.MODULE [--json-version 1|2]\n");
+    b.Append("lite build FILE.lite [--backend selfhost] [--test-runtime] [--no-gc]\n");
+    b.Append("lite build --project lite.toml (--target NAME | --all-targets) [--jobs N] [--plan] [--why] [--timings]\n");
+    b.Append("     [--profile dev|release] [--optimize fast-build|speed|size] [--platform windows-x64]\n");
+    b.Append("     [--debug none|lines] [--emit mir|llvm-ir|obj] [--linker lld|msvc] [--locked] [--reproducible] [--no-cache]\n");
+    b.Append("lite toolchain show|lock [--project lite.toml] [--linker lld|msvc] [--json]\n");
+    b.Append("lite mir FILE.lite --offset BYTE --why --json [--max-bytes N] [--cursor TOKEN]\n");
+    b.Append("lite verify --mir | --repro --all-targets | --bootstrap --stage lexer|full\n");
+    b.Append("     --repro and --bootstrap require --project lite.toml --locked\n");
+    b.Append("lite definition|references|symbols|deps|implementations|resolve|context FILE.lite [--symbol NAME | --offset BYTE]\n");
+    b.Append("lite type|ownership FILE.lite (--offset BYTE | --span START..END) [--json]\n");
+    b.Append("lite explain CODE | explain FILE.lite --diagnostic REF\n");
+    b.Append("lite query --batch FILE.json --json --json-version 2 [--max-bytes N] [--cursor TOKEN]\n");
+    b.Append("lite impact FILE.lite [--patch FILE.json]\n");
+    b.Append("lite rename FILE.lite --offset BYTE --to NAME [--apply --plan-id ID [--allow-public]]\n");
+    b.Append("lite fix FILE.lite [--apply] [--json]\n");
+    b.Append("For project locations, select targets and pass --file PATH. All positions are UTF-8 bytes.");
+    let text = string.From(move b);
+    if (status == 0) { return Print(text, 0); }
+    return match (io.WriteErrorLine(text)) { Ok => status, Err(_) => 2 };
+}
+
+int Failure(List<string> args, string message) {
+    foreach (let arg in args) {
+        if (arg == "--json" || arg == "--json-version" || arg == "--max-bytes") {
+            let cmd = json.Quote(args[0]);
+            let row = $"{{\"code\":\"E9001\",\"severity\":\"error\",\"message\":{json.Quote(message)},\"primary\":null,\"related\":[]}}";
+            return Print($"{{\"version\":2,\"command\":{cmd},\"ok\":false,\"status\":\"tool_error\",\"diagnostics\":[{row}]}}", 2);
+        }
+    }
+    return match (io.WriteErrorLine($"lite: {message}")) { Ok => 2, Err(_) => 2 };
+}
+
+int Verify(List<string> args) {
+    var mode = "";
+    foreach (let arg in args) {
+        if (arg == "--mir" || arg == "--bootstrap" || arg == "--repro" || arg == "--diff" ||
+            arg == "--random" || arg == "--reduce" || arg == "--replay") {
+            if (mode != "") { return Failure(args, "choose one verification mode"); }
+            mode = arg;
+        }
+    }
+    if (mode == "--mir") { return driver.Run(args); }
+    if (mode == "--bootstrap" || mode == "--repro") { return rebuild.Run(args); }
+    if (mode == "") { return Failure(args, "expected verify --mir, --bootstrap or --repro"); }
+    return Failure(args, $"{mode} is an external reference test. Run the isolated v0.6.0 verification kit with Python and the Rust reference. No verification was run.");
+}
+
+int Build(List<string> args) {
+    var explicit = false;
+    var forwarded = ListBuilder<string>();
+    var i = 0;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "--backend") {
+            if (explicit || i == args.Count) { return Failure(args, "expected --backend selfhost once"); }
+            if (args[i] == "seed") {
+                return Failure(args, "--backend seed retired. Use the isolated v0.6.0 kit to replay the Rust compiler.");
+            }
+            if (args[i] != "selfhost") { return Failure(args, "expected --backend selfhost"); }
+            explicit = true;
+            i += 1;
+        } else { forwarded.Add(arg); }
+    }
+    if (!explicit) { return driver.BuildProject(args); }
+    match (launcher.Native(List<string>.From(move forwarded))) {
+        Ok(status) => { return status; }
+        Err(error) => { return Failure(args, launcher.Describe(error)); }
+    }
+}
+
+int Main(List<string> args) {
+    if (args.Count == 0) { return Help(2); }
+    let cmd = args[0];
+    if ((cmd == "--version" || cmd == "-V") && args.Count == 1) { return Print("lite 0.7.0", 0); }
+    if ((cmd == "--help" || cmd == "-h") && args.Count == 1) { return Help(0); }
+    if (cmd == "check" || cmd == "api") { return inspect.Run(args); }
+    if (cmd == "build") { return Build(args); }
+    if (cmd == "toolchain") { return driver.Toolchain(args); }
+    if (cmd == "mir") { return driver.Run(args); }
+    if (cmd == "verify") { return Verify(args); }
+    if (cmd == "impact" || cmd == "rename" || cmd == "fix") { return changes.Run(args); }
+    if (cmd == "definition" || cmd == "references" || cmd == "symbols" || cmd == "deps" ||
+        cmd == "implementations" || cmd == "resolve" || cmd == "context" || cmd == "explain" ||
+        cmd == "type" || cmd == "ownership" || cmd == "query") { return query.Run(args); }
+    return Failure(args, $"unknown command {cmd}");
+}

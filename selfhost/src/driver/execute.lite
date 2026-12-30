@@ -1,7 +1,7 @@
 import std.path;
 import std.fs;
 import std.process;
-import semantics.check;
+import backend;
 
 string ToolsJson(Tools tools, Build build, bool gc) {
     var json = StringBuilder();
@@ -99,10 +99,49 @@ void IsolatedLink(mut Report report, path.Path dir, Tools tools, path.Path bin, 
     }
     let tool = tools.Files["link"];
     let copy = Join(bin, path.FileName(tool.File))?;
-    Launch(mut report, dir, tools, "link", Tool(copy, tool.Digest), args)?;
+    // Keep temporary linker files private too. Inherited TEMP may be
+    // independently longer than the linker's own path limit.
+    let scratch = Join(bin, "tmp")?;
+    fs.EnsureDirectory(scratch)?(Fault.Write);
+    var vars = ListBuilder<process.Variable>();
+    foreach (let item in tools.Environment) {
+        if (item.Name != "TEMP" && item.Name != "TMP") { vars.Add(item); }
+    }
+    vars.Add(process.Variable("TEMP", path.ToString(scratch)));
+    vars.Add(process.Variable("TMP", path.ToString(scratch)));
+    let isolated = tools with { Environment = List<process.Variable>.From(move vars) };
+    Launch(mut report, dir, isolated, "link", Tool(copy, tool.Digest), args)?;
 }
 
-void Invoke(mut Report report, path.Path dir, Tools tools, string name, List<string> args) throws Fault {
+// CloseTempDir consumes its handle. After ERROR_DIR_NOT_EMPTY, the last
+// deleted image may become invisible only after that handle is closed.
+// The helper can finish an empty directory, never remove new contents.
+bool FinishLinkDirectory(path.Path folder, string identity, fs.TempError error) throws Fault {
+    match (error) {
+        fs.TempError.Failed(f) => {
+            if (f.Stage != 7 || f.Code != 145 || f.State != 0) { return false; }
+        }
+    }
+    let base = Parent(folder)?;
+    let helper = Join(Join(ToolsRoot()?, "bin")?, "lite-legacy.exe")?;
+    if (!Exists(helper)? || Digest(helper)? != FileHelperDigest()) { return false; }
+    let spec = process.RunSpec(helper, ["--finish-msvc", path.FileName(folder), identity], base,
+        process.Environment.Inherit, List<process.Variable>(), List<byte>(), 64, 64, 10000);
+    match (process.Run(spec)) {
+        Err(_) => { return false; }
+        Ok(out) => {
+            match (out.Termination) {
+                process.Termination.TimedOut => { return false; }
+                process.Termination.Exited(code) => {
+                    if (code != 0 || out.Stderr.Total != 0 || out.Stdout.Total != 0) { return false; }
+                }
+            }
+        }
+    }
+    return !Exists(folder)?;
+}
+
+void Invoke(mut Report report, Build build, path.Path dir, Tools tools, string name, List<string> args) throws Fault {
     let tool = tools.Files[name];
     if (name != "link" || !tools.Files.ContainsKey("dep.link.msvcp140.dll") ||
         !Exists(Join(Parent(tool.File)?, "vctip.exe")?)?) {
@@ -110,7 +149,12 @@ void Invoke(mut Report report, path.Path dir, Tools tools, string name, List<str
         return;
     }
     report.Stage = "link";
-    let bin = fs.CreateTempDirIn(dir, "msvc-")?(Fault.Temp);
+    // A second random directory below <channel>/<generation>/tN pushes
+    // link.exe or its DLLs past MAX_PATH in ordinary Cargo client trees.
+    // Sibling staging preserves the private handle, job and hash checks.
+    let bin = fs.CreateTempDirIn(Join(build.Root, ".lite")?, "msvc-")?(Fault.Temp);
+    let folder = bin.Path();
+    let identity = fs.FileIdentity(folder)?(Fault.Read);
     var failed: Fault? = None;
     match (IsolatedLink(mut report, dir, tools, bin.Path(), args)) {
         Ok => {}
@@ -119,12 +163,27 @@ void Invoke(mut Report report, path.Path dir, Tools tools, string name, List<str
     if (report.Keep) {
         fs.KeepTempDir(move bin)?(Fault.Temp);
     } else {
-        fs.CloseTempDir(move bin)?(Fault.Temp);
+        match (fs.CloseTempDir(move bin)) {
+            Ok => {}
+            Err(e) => {
+                report.Stage = "link_cleanup";
+                report.Cleanup = Describe(Fault.Temp(e));
+                if (!FinishLinkDirectory(folder, identity, e)?) { throw Fault.Temp(e); }
+                let key = FileHelperDigest();
+                report.Detail = report.Detail + $",\"link_cleanup\":{{\"retry\":145,\"helper\":\"{key}\",\"closed\":true}}";
+                report.Cleanup = "none";
+                report.Stage = "link";
+            }
+        }
     }
     if (let problem = failed) { throw problem; }
 }
 
 List<string> LinkArgs(Request r, Tools tools, bool gc) {
+    return LinkMembers(r, tools, gc, List<string>());
+}
+
+List<string> LinkMembers(Request r, Tools tools, bool gc, List<string> members) {
     var args = ListBuilder<string>();
     let common = ["/NOLOGO", "/WX", "/MACHINE:X64", "/SUBSYSTEM:CONSOLE", "/STACK:67108864",
         "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/OUT:program.exe", "/MAP:program.map"];
@@ -136,6 +195,7 @@ List<string> LinkArgs(Request r, Tools tools, bool gc) {
         args.Add("/PDBALTPATH:program.pdb");
     }
     args.Add("program.obj");
+    foreach (let member in members) { args.Add(member); }
     let suffix = Suffix(r);
     args.Add(path.ToString(tools.Files[$"rt{suffix}"].File));
     if (gc) { args.Add(path.ToString(tools.Files[$"gc{suffix}"].File)); }
@@ -172,7 +232,18 @@ List<string> ObjectArgs(Build build) {
         "-mcpu=x86-64", level, "verified.ll", "-o", "program.obj"];
 }
 
-void Compile(mut Report report, Build build, path.Path dir, Tools tools, check.NativeResult result) throws Fault {
+void Compile(mut Report report, Build build, path.Path dir, Tools tools, backend.NativeResult result) throws Fault {
+    EmitFile(mut report, build, dir, result)?;
+    if (build.Args.Emit() == "mir") { return; }
+    MakeObject(mut report, build, dir, tools, result)?;
+    if (build.Args.Emit() == "exe") {
+        MakeExecutable(mut report, build, dir, tools, result, List<string>())?;
+        report.Stage = "instances";
+        WriteNew(dir, "instances.json", result.Instances)?;
+    }
+}
+
+void EmitFile(mut Report report, Build build, path.Path dir, backend.NativeResult result) throws Fault {
     let r = build.Args;
     report.Stage = "emit";
     if (r.Emit() == "mir") {
@@ -180,8 +251,12 @@ void Compile(mut Report report, Build build, path.Path dir, Tools tools, check.N
         return;
     }
     WriteNew(dir, "program.ll", result.Ir)?;
+}
+
+void MakeObject(mut Report report, Build build, path.Path dir, Tools tools, backend.NativeResult result) throws Fault {
+    let r = build.Args;
     Fresh(dir, "verified.ll")?;
-    Invoke(mut report, dir, tools, "opt", OptArgs(build))?;
+    Invoke(mut report, build, dir, tools, "opt", OptArgs(build))?;
     let verified = Join(dir, "verified.ll")?;
     if (Digest(Join(dir, "program.ll")?)? != Hash(result.Ir)? ||
         !ContainsBytes(fs.ReadPrefix(verified, 4096)?(Fault.Read), "target triple = \"x86_64-pc-windows-msvc\"")) {
@@ -190,19 +265,23 @@ void Compile(mut Report report, Build build, path.Path dir, Tools tools, check.N
     if (r.Emit() == "llvm-ir") { return; }
     let lines = r.Value("--debug", "") == "lines";
     Fresh(dir, "program.obj")?;
-    Invoke(mut report, dir, tools, "llc", ObjectArgs(build))?;
+    Invoke(mut report, build, dir, tools, "llc", ObjectArgs(build))?;
     let object = Join(dir, "program.obj")?;
     ValidateObject(object, result.Gc, lines)?;
-    if (r.Emit() == "obj") { return; }
+}
+
+void MakeExecutable(mut Report report, Build build, path.Path dir, Tools tools, backend.NativeResult result,
+                    List<string> members) throws Fault {
+    let r = build.Args;
+    let lines = r.Value("--debug", "") == "lines";
+    let object = Join(dir, "program.obj")?;
     let before = Digest(object)?;
     Fresh(dir, "program.exe")?;
     Fresh(dir, "program.map")?;
     Fresh(dir, "program.pdb")?;
-    Invoke(mut report, dir, tools, "link", LinkArgs(r, tools, result.Gc))?;
+    Invoke(mut report, build, dir, tools, "link", LinkMembers(r, tools, result.Gc, members))?;
     ValidateLink(dir, result.Gc, lines)?;
     if (before != Digest(object)? || Digest(Join(dir, "program.ll")?)? != Hash(result.Ir)?) {
         throw Fault.Invalid("link inputs changed");
     }
-    report.Stage = "instances";
-    WriteNew(dir, "instances.json", result.Instances)?;
 }

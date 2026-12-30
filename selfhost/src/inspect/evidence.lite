@@ -1,0 +1,195 @@
+import semantics.check;
+import semantics.merge;
+import workspace;
+
+type Witness {
+    check.Issue Issue;
+    string Code;
+    check.Site At;
+    string File;
+    List<string> Targets;
+    List<check.Site> Links;
+    string Fields;
+    string Message;
+    check.Site? Legacy;
+    string LinkRole;
+    bool SuggestSome;
+}
+
+bool Earlier(Witness left, Witness right) {
+    if (left.File != right.File) { return Before(left.File, right.File); }
+    let a = left.At;
+    let b = right.At;
+    if (a.Start != b.Start) { return a.Start < b.Start; }
+    if (left.Code != right.Code) { return Before(left.Code, right.Code); }
+    return a.End < b.End;
+}
+
+string LinkName(Witness witness, int index) {
+    if (index == 0 && witness.LinkRole != "") { return witness.LinkRole; }
+    let issue = witness.Issue;
+    let code = witness.Code;
+    if (code == "E0005") { return "insertion"; }
+    if (code == "E0101") { return "previous_declaration"; }
+    if (code == "E0201") { return "readonly_binding"; }
+    if (code == "E0404" && issue.Reason == "readonly_handle") { return "readonly_binding"; }
+    if (code == "E1503" && issue.Reason == "borrow_parameter") { return "borrow_parameter"; }
+    if (code == "E0202" && issue.Code == "E0201") { return "fixed_binding"; }
+    if (code == "E0204" && index == 0) { return "previous_borrow"; }
+    if (code == "E1102" || code == "E0801") { return "callee_declaration"; }
+    if (code == "E1602") { return "first_key"; }
+    if (code == "E0205" && index > 0) { return "loop_back_edge"; }
+    if (code == "E1702") {
+        if (index > 0) { return "lambda"; }
+        if (issue.Reason == "duplicate_capture") { return "previous_capture"; }
+        return "binding_declaration";
+    }
+    if (code == "E1002" && Reason(issue) == "inference_conflict") { return "first_inference"; }
+    if (code == "E1002" && Reason(issue) == "missing_inference") { return "type_parameter"; }
+    if (code == "E0104") { return "expected_type"; }
+    return issue.Reason;
+}
+
+Witness Basic(workspace.Snapshot snap, check.Issue issue) {
+    let code = PublicCode(snap, issue);
+    let at = PublicSite(snap, issue);
+    var file = "";
+    var links = List<check.Site>();
+    if (issue.Related.File >= 0 && code != "E0302") { links = [issue.Related]; }
+    var message = Message(code, DetailReason(snap, issue));
+    if (snap.Project.Files.IsValidIndex(at.File)) {
+        let input = snap.Project.Files[at.File];
+        file = input.Path;
+        if (at.Start >= 0 && at.End <= input.Text.ByteLength && at.Start < at.End) {
+            let name = input.Text.SliceBytes(at.Start, at.End);
+            if (code == "E0101") { message = $"重复声明 {name}"; }
+            if (code == "E0103") { message = MissingName(input.Tree, at, name); }
+            if (code == "E0601") { message = $"无法加载模块 {name}，请核对导入路径和文件名大小写"; }
+            if (code == "E0202" && issue.Code == "E0201") { message = $"不能替换绑定 {name}"; }
+            if (code == "E0201" && issue.Reason == "readonly_access") { message = $"不能将只读绑定 {name} 作为 mut 实参"; }
+            if (code == "E0008") {
+                message = "字符串使用 UTF-8，请用 ByteLength 获取字节数，用 RuneCount() 获取 Unicode 标量数。";
+            }
+            if (code == "E1102") { message = "?. 表示可选访问，传播调用错误后访问成员需要给传播表达式加括号"; }
+            if (code == "E1003" && issue.Related.File >= 0) {
+                message = $"{message} {SiteText(snap, issue.Related)}";
+            }
+            if (code == "E1702" && issue.Reason == "missing_capture") { message = $"Lambda 未显式捕获 {name}"; }
+        }
+        if (code == "E0005") {
+            foreach (let d in input.Tree.Diagnostics) {
+                if (d.Code != code || d.Location.Start != at.Start || d.Location.End != at.End) { continue; }
+                if (d.Recovery == "insert_missing_token") { links = [check.Site(at.File, d.Detail.Start, d.Detail.End)]; }
+                if (d.Expected != "") { message = $"此处需要 {d.Expected}，实际为 {d.Found}"; }
+            }
+        }
+    }
+    return Witness(issue, code, at, file, Affected(snap, issue), links, "", message, None, "", false);
+}
+
+string Inference(workspace.Snapshot snap, check.World w, check.Issue issue, bool v2) {
+    if (v2 && issue.Reason == "missing_type_argument" && issue.Related.File >= 0) {
+        return $",\"type_parameter\":{Location(snap, issue.Related)}";
+    }
+    if (Reason(issue) != "inference_conflict" || issue.Related.File < 0) { return ""; }
+    if (let first = check.ViewExpr(w, issue.Related)) {
+        if (let second = check.ViewExpr(w, issue.At)) {
+            let left = check.ViewDisplay(w, first.Type);
+            let right = check.ViewDisplay(w, second.Type);
+            if (left == "" || right == "") { return ""; }
+            if (!v2) { return $",\"expected_type\":{Q(left)},\"actual_type\":{Q(right)}"; }
+            let a = $"{{\"site\":{Location(snap, issue.Related)},\"type\":{Q(left)}}}";
+            let b = $"{{\"site\":{Location(snap, issue.At)},\"type\":{Q(right)}}}";
+            let extra = ConflictParameter(snap, w, issue);
+            return $",\"inference\":[{a},{b}]{extra}";
+        }
+    }
+    return "";
+}
+
+Witness Explain(workspace.Snapshot snap, check.World w, check.Issue issue, List<check.ViewDiagnostic> details, bool v2) {
+    var row = Basic(snap, issue);
+    if (row.Code == "E1102") { row = row with { Legacy = check.LegacyReceiver(w, issue) }; }
+    var targets = List<string>();
+    var found = false;
+    foreach (let detail in details) {
+        if (detail.At != issue.At || detail.Code != issue.Code) { continue; }
+        if (detail.Target != "") { targets = Union(targets, [detail.Target]); }
+        if (!found && detail.Related.Count > 0 && Code(issue) != "E0302") {
+            row = row with { Links = detail.Related };
+            found = true;
+        }
+    }
+    if (targets.Count > 0) { row = row with { Targets = targets }; }
+    if (issue.Code == "E0107" && issue.Reason == "missing_return") { row = row with { Links = List<check.Site>() }; }
+    if (issue.Reason == "source" && row.Links.Count == 0) {
+        var i = 0;
+        while (i < check.ViewProblemCount(w)) {
+            let problem = check.ViewProblemAt(w, i);
+            if (problem.Code == issue.Code && problem.File == issue.At.File &&
+                problem.Start == issue.At.Start && problem.End == issue.At.End) {
+                row = row with { Links = check.ViewProblemRelated(w, i) };
+                break;
+            }
+            i += 1;
+        }
+    }
+    row = Supplement(snap, w, row);
+    if (issue.Code == "E1002") { return row with { Fields = Inference(snap, w, issue, v2) }; }
+    if (issue.Code == "E0104") {
+        if (let expr = check.ViewExpr(w, issue.At)) {
+            // The annotation constrains this initializer. Keep the original
+            // issue for reference identity, but label its projected witness.
+            if (expr.Role == "initializer" && issue.Reason == "type_mismatch") {
+                row = row with { LinkRole = "local_annotation" };
+                if (let expected = check.ViewType(w, expr.Expected)) {
+                    if (expected.Name == "Option" && expected.Args.Count == 1 && expected.Args[0] == expr.Type) {
+                        row = row with { SuggestSome = true };
+                    }
+                }
+            }
+            let expected = check.ViewDisplay(w, expr.Expected);
+            let actual = check.ViewDisplay(w, expr.Type);
+            if (actual != "" && expected != "") {
+                let fields = $",\"expected_type\":{Q(expected)},\"actual_type\":{Q(actual)}";
+                return row with { Fields = fields, Message = $"需要 {expected}，实际为 {actual}" };
+            }
+        }
+    }
+    if (issue.Code == "E0501") {
+        var i = 0;
+        while (i < check.ViewInstanceCount(w)) {
+            let instance = check.ViewInstanceAt(w, i);
+            let effect = check.ViewEffectAt(w, i);
+            i += 1;
+            let def = check.ViewBodyAt(w, instance.Body).Def;
+            if (effect.Path.Count == 0 || effect.Path[effect.Path.Count - 1] != issue.At ||
+                (snap.Project.Manifest && !Has(row.Targets, instance.Target)) ||
+                (snap.Options != "api-no-gc" && check.ViewName(w, def) != "Main")) { continue; }
+            let summary = Summary(effect.Operations, List<string>(), effect.Path, true);
+            var path = check.ViewName(w, def);
+            foreach (let step in effect.Path) { path = $"{path} → {StepName(w, step)}"; }
+            let fields = $",\"gc_path\":{GcPath(snap, w, summary)}";
+            return row with { Fields = fields, Message = $"--no-gc 禁止这条路径依赖追踪式 GC。{path}" };
+        }
+    }
+    return row;
+}
+
+List<Witness> Ordered(workspace.Snapshot snap, check.World w, bool v2) {
+    var rows = ListBuilder<Witness>();
+    let details = check.ViewDiagnostics(w);
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        rows.Add(Explain(snap, w, check.ViewIssueAt(w, i), details, v2));
+        i += 1;
+    }
+    var temp = ListBuilder<Witness>();
+    merge.Sort(mut rows, mut temp, 0, i, Earlier);
+    while (rows.Count > 100) { rows.RemoveLast(); }
+    return List<Witness>.From(move rows);
+}
+
+pub bool Truncated(check.World w) {
+    return check.ViewTruncated(w) || check.ViewIssueCount(w) > 100;
+}

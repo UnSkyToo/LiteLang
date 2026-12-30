@@ -1,0 +1,170 @@
+import semantics.check;
+import workspace;
+import json;
+
+// Keep sections as rows until the final UTF-8 budget is known. A page
+// traverses diagnostics, result arrays, blocked locations and input files.
+type Section { string Name; List<string> Rows; }
+type Payload { string Fields; List<Section> Parts; }
+type Block { string Reason; List<string> Targets; string Row; }
+type Result {
+    int Status;
+    string Scope;
+    List<string> Errors;
+    Payload Body;
+    List<Block> Blocked;
+    List<string> Inputs;
+    List<string> Details;
+}
+
+// v2 presents a file-mode entry before imports. Preserve snapshot rows:
+// changing their order in Project would invalidate every semantic site.
+pub List<int> InputOrder(workspace.Snapshot snap) {
+    var order = ListBuilder<int>();
+    var root = -1;
+    var i = 0;
+    if (!snap.Project.Manifest) {
+        foreach (let file in snap.Project.Files) {
+            if (file.Path == snap.Entry) { root = i; order.Add(i); break; }
+            i += 1;
+        }
+    }
+    i = 0;
+    while (i < snap.Project.Files.Count) {
+        if (i != root) { order.Add(i); }
+        i += 1;
+    }
+    return List<int>.From(move order);
+}
+
+string Inventory(workspace.Snapshot snap, int i) {
+    let file = snap.Project.Files[i];
+    var bytes = file.Text.ByteLength;
+    if (let bad = file.Invalid) { bytes = bad.InputLength; }
+    let embedded = file.Module == file.Path;
+    let digest = workspace.InputDigest(snap, i);
+    let owners = json.Strings(Owners(snap, check.Site(i, 0, 0)));
+    return $"{{\"file\":{Q(file.Path)},\"bytes\":{bytes},\"embedded\":{embedded},\"fingerprint\":\"sha256:{digest}\",\"targets\":{owners}}}";
+}
+
+Block Obstacle(string reason, List<string> targets, string extra) {
+    return Block(reason, targets, $"{{\"reason\":{Q(reason)},\"targets\":{json.Strings(targets)}{extra}}}");
+}
+
+void Gaps(workspace.Snapshot snap, check.World w, mut ListBuilder<Block> blocks) {
+    if (Truncated(w)) { blocks.Add(Block("diagnostics_truncated", List<string>(), "{\"reason\":\"diagnostics_truncated\"}")); }
+    var i = 0;
+    foreach (let file in snap.Project.Files) {
+        if (let bad = file.Invalid) {
+            blocks.Add(Obstacle("invalid_input", Owners(snap, check.Site(i, 0, 0)), $",\"file\":{Q(file.Path)}"));
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let id = i;
+        i += 1;
+        if (check.ViewUseStatus(w, id) == "known") { continue; }
+        let use = check.ViewUseAt(w, id);
+        let at = check.Site(use.File, use.Start, use.End);
+        var reason = check.ViewUseBinding(w, id).Reason;
+        if (reason == "") { reason = use.State; }
+        let file = snap.Project.Files[use.File].Path;
+        let extra = $",\"file\":{Q(file)},\"start\":{at.Start},\"end\":{at.End},\"role\":{Q(use.Role)},\"state\":{Q(use.State)},\"source\":\"names\"";
+        blocks.Add(Obstacle(reason, Owners(snap, at), extra));
+    }
+}
+
+string Legacy(Payload body) {
+    var out = StringBuilder();
+    out.Append(body.Fields);
+    foreach (let part in body.Parts) { out.Append($",{Q(part.Name)}:{Join(part.Rows)}"); }
+    return string.From(move out);
+}
+
+int Report(Request r, workspace.Snapshot snap, check.World w, bool library) {
+    let p = snap.Project;
+    let truncated = Truncated(w);
+    let ok = check.ViewIssueCount(w) == 0 && !truncated;
+    let targets = Selected(snap);
+    if (!r.Json) { return Human(r, snap, w, Root(w, p.Entries[0]).Gc); }
+    var failed = SetBuilder<string>();
+    var errors = ListBuilder<string>();
+    var blocks = ListBuilder<Block>();
+    var i = 0;
+    foreach (let witness in Ordered(snap, w, r.V2)) {
+        let issue = witness.Issue;
+        i += 1;
+        let owners = witness.Targets;
+        foreach (let target in owners) { failed.Add(target); }
+        errors.Add(RenderIssue(snap, witness, r.NoGc, i, r.V2));
+        if (r.V2) {
+            let place = Location(snap, witness.At);
+            blocks.Add(Obstacle(witness.Code, owners, $",\"location\":{place}"));
+        }
+    }
+    let diagnostics = List<string>.From(move errors);
+    var status = 0;
+    if (!ok) { status = 1; }
+    var fields = $"\"ok\":{ok},\"truncated\":{truncated}";
+    var parts = ListBuilder<Section>();
+    var facts = Dictionary<int, Summary>();
+    if (ok && r.Kind == "api") { facts = Summaries(w); }
+    var rows = ListBuilder<string>();
+    i = 0;
+    foreach (let target in targets) {
+        let module = p.Entries[i];
+        i += 1;
+        let header = $"\"target\":{Q(target)},\"module\":{Q(module)}";
+        if (failed.Contains(target) || truncated) {
+            rows.Add($"{{{header},\"ok\":false}}");
+            continue;
+        }
+        var name = target;
+        if (!p.Manifest) { name = module; }
+        var summary = Root(w, name);
+        if (library && ok) { summary = Exports(w, module, facts); }
+        let effects = Status(snap, w, summary);
+        rows.Add($"{{{header},\"ok\":true,\"version\":1,\"diagnostics\":[],{effects}}}");
+        if (ok && targets.Count == 1) { fields = $"{fields},{effects}"; }
+    }
+    parts.Add(Section("targets", List<string>.From(move rows)));
+    if (r.Kind == "api" && ok && p.Manifest) {
+        var modules = ListBuilder<string>();
+        var seen = SetBuilder<string>();
+        foreach (let file in p.Files) {
+            if (!seen.Add(file.Module)) { continue; }
+            let summary = Exports(w, file.Module, facts);
+            let api = Module(snap, w, file.Module, true, facts, summary);
+            modules.Add($"{{\"version\":1,\"diagnostics\":[],\"targets\":{json.Strings(file.Targets)},{Legacy(api)}}}");
+        }
+        parts.Add(Section("modules", List<string>.From(move modules)));
+    }
+    var body = Payload(fields, List<Section>.From(move parts));
+    if (r.Kind == "api" && ok && !p.Manifest) {
+        let module = p.Entries[0];
+        var summary = Root(w, module);
+        if (library) { summary = Exports(w, module, facts); }
+        body = Module(snap, w, module, library, facts, summary);
+    }
+    let fingerprint = $"sha256:{snap.Fingerprint}";
+    if (!r.V2) {
+        var extra = "";
+        if (p.Manifest) { extra = $",\"snapshot\":{Q(fingerprint)}"; }
+        else if (r.Kind == "check" || !ok) {
+            var compact = $"\"ok\":{ok}";
+            if (ok) { compact = $"{compact},{Status(snap, w, Root(w, p.Entries[0]))}"; }
+            else { compact = $"{compact},\"truncated\":{truncated}"; }
+            body = Payload(compact, List<Section>());
+        }
+        return Document($"{{\"version\":1,{Legacy(body)},\"diagnostics\":{Join(diagnostics)}{extra}}}", status);
+    }
+    var scope = "entry";
+    if (p.Manifest) { scope = "target"; }
+    if (r.All) { scope = "project"; }
+    Gaps(snap, w, mut blocks);
+    var inputs = ListBuilder<string>();
+    foreach (let index in InputOrder(snap)) { inputs.Add(Inventory(snap, index)); }
+    let result = Result(status, scope, diagnostics, body, List<Block>.From(move blocks), List<string>.From(move inputs), List<string>());
+    return Pages(r, snap, result);
+}

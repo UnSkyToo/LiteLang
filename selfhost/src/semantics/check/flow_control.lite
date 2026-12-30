@@ -136,9 +136,10 @@ void FlowCondition(mut World w, mut FlowGraph g, ast.Node expr, int yes, int no)
         return;
     }
     FlowExpr(mut w, mut g, expr);
-    if (expr.Kind == "Boolean" && expr.Data == "false") { g.Jump(no); return; }
+    let truth = ConstantTruth(w, g.File, expr);
+    if (truth == Some(false)) { g.Jump(no); return; }
     g.Jump(yes);
-    if (no != yes && (expr.Kind != "Boolean" || expr.Data != "true")) { g.Jump(no); }
+    if (no != yes && truth != Some(true)) { g.Jump(no); }
 }
 
 void FlowIf(mut World w, mut FlowGraph g, ast.Node node) {

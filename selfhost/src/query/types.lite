@@ -1,0 +1,310 @@
+import semantics.check;
+import inspect;
+import json;
+
+int TProblem(check.World w, TypeFocus focus, string target) {
+    var best = -1;
+    var rank = 99;
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let issue = check.ViewIssueAt(w, i);
+        let at = check.ConstantPrimary(issue);
+        let here = i;
+        i += 1;
+        if (at.File != focus.Site.File && issue.Related != focus.Site) { continue; }
+        if (check.ViewProject(w).Manifest && issue.Code == "E0501" && issue.Related.File >= 0) {
+            var relevant = false;
+            foreach (let name in check.ViewProject(w).Files[issue.Related.File].Targets) {
+                if (name == target) { relevant = true; }
+            }
+            if (!relevant) { continue; }
+        }
+        var score = 99;
+        if (at == focus.Value || at == focus.Site) { score = 0; }
+        else if (TContains(focus.Value, at)) { score = 1; }
+        else if (TContains(at, focus.Site) || issue.Related == focus.Site) { score = 2; }
+        else if (let call = focus.Call) {
+            if (TContains(call.At, at)) { score = 3; }
+        }
+        if (score < rank) { rank = score; best = here; }
+    }
+    return best;
+}
+
+// Resolve only references that the current complete diagnostic projection
+// actually exposes. Internal rows suppressed by the diagnostic limit cannot
+// be replayed as if they had been returned by check.
+type TypeReference { int Index; check.Site Primary; }
+
+TypeReference TReference(check.World w, Question q) {
+    let ref = q.Value("--diagnostic");
+    let stale = TypeReference(-1, check.Absent());
+    if (ref == "") { return stale; }
+    var primary = check.Absent();
+    match (json.Parse(inspect.Diagnostics(q.Snap, w, q.NoGc))) {
+        Ok(items) => {
+            var pos = 0;
+            while (pos < items.Count()) {
+                let item = items.At(pos);
+                pos += 1;
+                if (item.Get("diagnostic_ref").Text != ref) { continue; }
+                let p = item.Get("primary");
+                var file = 0;
+                foreach (let input in q.Snap.Project.Files) {
+                    if (input.Path == p.Get("file").Text) {
+                        primary = check.Site(file, p.Get("start").Integer() ?? -1, p.Get("end").Integer() ?? -1);
+                        break;
+                    }
+                    file += 1;
+                }
+                break;
+            }
+        }
+        Err(_) => { return stale; }
+    }
+    if (primary.File < 0 || primary.Start < 0 || primary.End < primary.Start) { return stale; }
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        if (inspect.Reference(q.Snap, check.ViewIssueAt(w, i), q.NoGc) == ref) { return TypeReference(i, primary); }
+        i += 1;
+    }
+    return stale;
+}
+
+string TDeclarationType(check.World w, int def) {
+    if (def < 0) { return ""; }
+    let kind = check.ViewKind(w, def);
+    if (kind == "function" || kind == "method") {
+        let d = check.ViewDeclAt(w, def);
+        var text = StringBuilder();
+        text.Append("fn(");
+        var comma = "";
+        foreach (let input in d.Inputs) {
+            text.Append(comma);
+            if (input.Mode != "read") { text.Append(input.Mode + " "); }
+            text.Append(check.ViewDisplay(w, input.Type));
+            comma = ", ";
+        }
+        text.Append(") -> " + check.ViewDisplay(w, d.Type));
+        let failure = check.ViewDisplay(w, d.Throws);
+        if (failure != "") { text.Append(" throws " + failure); }
+        return string.From(move text);
+    }
+    return check.ViewDisplay(w, TDeclared(w, def));
+}
+
+void TOrigin(check.World w, check.ExprInfo item, string actual, mut ListBuilder<string> evidence) {
+    let at = item.At;
+    let node = TNode(w, at);
+    let kind = node.Kind;
+    var rule = "";
+    if (kind == "Integer" || kind == "Char" || kind == "Byte" || kind == "Boolean" ||
+        kind == "String" || kind == "Null") { rule = "literal"; }
+    if (kind == "Binary" || kind == "Unary") { rule = "operator_result"; }
+    if (kind == "List" && node.Children.Count == 0) { rule = "contextual_list"; }
+    if (kind == "Name" && node.Data == "None") { rule = "contextual_none"; }
+    if (kind == "Lambda") { rule = "target_signature"; }
+    if (rule != "") {
+        evidence.Add($"{{\"rule\":\"{rule}\",\"site\":{TPlace(w, at)},\"type\":{json.Quote(actual)}}}");
+    }
+    let tree = check.ViewProject(w).Files[at.File].Tree;
+    foreach (let parent in TPath(w, at)) {
+        if (parent.Kind == "Binary") {
+            let left = check.At(at.File, check.Part(tree, parent, "left"));
+            let right = check.At(at.File, check.Part(tree, parent, "right"));
+            if (left != at && right != at) { continue; }
+            var other = left;
+            if (left == at) { other = right; }
+            if (let arg = check.ViewExpr(w, other)) {
+                let ty = check.ViewDisplay(w, arg.Type);
+                if (ty != "") { evidence.Add($"{{\"rule\":\"other_operand\",\"site\":{TPlace(w, other)},\"type\":{json.Quote(ty)}}}"); }
+            }
+        }
+        if (parent.Kind == "Bind" && check.At(at.File, check.Part(tree, parent, "value")) == at) {
+            let annotation = check.Part(tree, parent, "annotation");
+            if (annotation.Kind != "Invalid") {
+                evidence.Add($"{{\"rule\":\"local_annotation\",\"site\":{TPlace(w, check.At(at.File, annotation))}}}");
+            }
+        }
+    }
+    if (item.Role == "return") {
+        let body = check.ViewBodyAt(w, item.Body);
+        let ret = check.Part(tree, body.Node, "return");
+        if (ret.Kind != "Invalid") {
+            evidence.Add($"{{\"rule\":\"return_type\",\"site\":{TPlace(w, check.At(at.File, ret))}," +
+                         TStr("type", check.ViewDisplay(w, body.Result)) + "}");
+        }
+    }
+}
+
+type TypeResult { string Status; string Fields; }
+
+TypeResult TValues(check.World w, TypeFocus focus, string target, int problem, bool planned,
+                   check.ViewOperands operands, bool why, mut ListBuilder<string> evidence) {
+    var fields = StringBuilder();
+    var actual = "";
+    var expected = "";
+    var origin = "";
+    var state = "unchecked";
+    var conversion = "";
+    var infer = false;
+    var direct = false;
+    if (problem >= 0) {
+        let issue = check.ViewIssueAt(w, problem);
+        direct = issue.At == focus.Value || issue.At == focus.Site;
+        infer = issue.Code == "E1002" && (direct || issue.Related == focus.Value);
+    }
+    if (focus.Def >= 0) {
+        fields.Append(",\"definition\":" + TPlace(w, check.ViewLocation(w, focus.Def)));
+    } else if (focus.Name.File >= 0) {
+        let hit = NameHit(w, focus.Name.File, focus.Name.Start);
+        if (hit >= 0) {
+            let b = check.ViewUseBinding(w, hit);
+            if (b.Builtin != "") { fields.Append(",\"definition\":{" + TStr("builtin", b.Builtin) + "}"); }
+        }
+    }
+    if (let item = check.ViewOperand(w, operands, focus.Value)) {
+        actual = check.ViewSourceType(w, item.At);
+        expected = check.ViewDisplay(w, item.Expected);
+        conversion = check.ViewConversion(w, item.At);
+        state = item.Status;
+        fields.Append("," + TStr("status", state));
+        if (let ty = check.ViewType(w, item.Type)) {
+            if (ty.Def >= 0) { origin = ",\"definition\":" + TPlace(w, check.ViewLocation(w, ty.Def)); }
+        }
+        if (conversion == "contextual") { origin = origin + ",\"origin\":\"context\""; }
+        if (conversion == "nullable_shared" && item.Type == item.Expected) { actual = "null"; }
+        if (actual != "" && planned) { fields.Append(TSpecializations(w, item, target)); }
+        if (why && actual != "") {
+            if (let call = check.ViewCall(w, item.At)) { } else { TInitializer(w, focus.Def, mut evidence); }
+            TOrigin(w, item, actual, mut evidence);
+        }
+    } else {
+        actual = TDeclarationType(w, focus.Def);
+        if (actual != "") { state = "known"; }
+        if (why) { TInitializer(w, focus.Def, mut evidence); }
+    }
+    var status = "known";
+    if (actual != "") {
+        fields.Append($",\"actual\":{{\"status\":\"known\",\"type\":{json.Quote(actual)}{origin}}}");
+    }
+    if (infer) {
+        fields.Append(",\"expected\":{\"status\":\"blocked\",\"reason\":\"inference_failed\"}");
+        fields.Append(",\"conversion\":{\"status\":\"blocked\",\"reason\":\"inference_failed\"}");
+    } else if (expected != "") {
+        let known = $"{{\"status\":\"known\",\"type\":{json.Quote(expected)}}}";
+        fields.Append(",\"expected\":" + known);
+        var badCall = false;
+        if (let call = focus.Call) { badCall = call.At == focus.Value && !TCallValid(w, call); }
+        if (badCall && actual != "") {
+            fields.Append(",\"conversion\":{\"status\":\"blocked\",\"reason\":\"invalid_call\"}");
+        } else if (actual != "") {
+            if (conversion == "" && actual == expected) { conversion = "identity"; }
+            if (conversion == "") {
+                fields.Append(",\"conversion\":{\"status\":\"error\",\"reason\":\"no_implicit_conversion\"}");
+            } else {
+                fields.Append($",\"conversion\":{{\"status\":\"known\",\"kind\":\"{conversion}\",\"to\":{json.Quote(expected)}");
+                if (conversion != "contextual") { fields.Append("," + TStr("from", actual)); }
+                fields.Append("}");
+                if (state == "known") { fields.Append(",\"converted\":" + known); }
+            }
+        }
+    }
+    if (actual == "") {
+        var reason = "no_type_fact";
+        status = "unchecked";
+        if (direct) { status = "error"; reason = "invalid_expression"; }
+        else if (state != "unchecked" || problem >= 0) { status = "blocked"; reason = "dependency_failed"; }
+        fields.Append($",\"actual\":{{\"status\":\"{status}\",\"reason\":\"{reason}\"}}");
+        if (!infer) { fields.Append(",\"conversion\":{\"status\":\"blocked\",\"reason\":\"unknown_operand\"}"); }
+    }
+    return TypeResult(status, string.From(move fields));
+}
+
+bool TPlanned(check.World w, Question q, string target) {
+    if (check.ViewTruncated(w)) { return false; }
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let at = check.ViewIssueAt(w, i).At;
+        if (!q.Snap.Project.Manifest || at.File < 0) { return false; }
+        foreach (let name in q.Snap.Project.Files[at.File].Targets) {
+            if (name == target && TTarget(w, q, i, target)) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+TypeResult TProject(check.World w, Question q, TypeFocus focus, string target,
+                    int problem, check.ViewOperands operands) {
+    let why = q.Has("--why") || q.Kind != "type";
+    var evidence = ListBuilder<string>();
+    var row = StringBuilder();
+    let planned = TPlanned(w, q, target);
+    row.Append(TStr("target", target));
+    var status = "known";
+    if (let call = focus.Call) {
+        row.Append(",\"call\":" + TCall(w, call));
+        if (planned) { row.Append(TEdges(w, call, target, why)); }
+        if (!TCallValid(w, call)) { status = "error"; }
+        if (why) { TCallEvidence(w, call, mut evidence); }
+    }
+    let value = TValues(w, focus, target, problem, planned, operands, why, mut evidence);
+    row.Append(value.Fields);
+    if (value.Status != "known") { status = value.Status; }
+    row.Append(TCaptures(w, focus));
+    if (q.Kind == "ownership" || (problem >= 0 && TOwnCode(check.ViewIssueAt(w, problem).Code))) {
+        let rights = TOwnership(w, q, focus, problem, mut evidence);
+        row.Append(rights.Fields);
+        if (q.Kind == "ownership" && rights.Status != "known") { status = rights.Status; }
+    }
+    if (problem >= 0) {
+        row.Append(TDiagnostic(w, q, focus, problem, target, mut evidence));
+    }
+    if (why) { row.Append(",\"evidence\":" + NameArray(evidence)); }
+    return TypeResult(status, string.From(move row));
+}
+
+Answer Typed(check.World w, Question q) {
+    let context = q.Kind == "context" && q.Value("--intent") != "fix";
+    if (context && (q.Version == 1 || q.Offset < 0 ||
+        (q.Value("--intent") != "" && q.Value("--intent") != "inspect"))) { return Context(w, q, ""); }
+    var at = check.Site(q.File, q.Offset, q.End);
+    var problem = -1;
+    if (q.Has("--diagnostic")) {
+        let ref = TReference(w, q);
+        problem = ref.Index;
+        if (problem < 0) { return Answer("stale_reference", "error", json.Quote("stale diagnostic_ref")); }
+        at = ref.Primary;
+    } else if (q.End < 0) { at = check.Site(q.File, q.Offset, q.Offset + 1); }
+    if (let focus = TSelect(w, at, q.End >= 0 || problem >= 0, problem >= 0)) {
+        let project = check.ViewProject(w);
+        var targets = project.Files[at.File].Targets;
+        if (!project.Manifest) { targets = [NameEntry(project)]; }
+        let operands = check.ViewPrepareOperands(w);
+        var rows = StringBuilder();
+        var status = "known";
+        var count = 0;
+        var only = "";
+        foreach (let target in targets) {
+            var issue = problem;
+            if (issue < 0) { issue = TProblem(w, focus, target); }
+            if (problem >= 0 && !TTarget(w, q, problem, target)) { continue; }
+            let result = TProject(w, q, focus, target, issue, operands);
+            if (result.Status != "known") { status = result.Status; }
+            only = result.Fields;
+            if (count > 0) { rows.Append(","); }
+            rows.Append(TField(target, "{" + only + "}"));
+            count += 1;
+        }
+        if (count == 0) { return Answer("stale_reference", "error", json.Quote("diagnostic outside target")); }
+        if (count > 1) { only = "\"by_target\":{" + string.From(move rows) + "}"; }
+        let fields = TField("selected", TSelected(w, focus)) + "," + only;
+        if (context) { return Context(w, q, fields); }
+        return Answer("resolved", status, "{\"resolution\":\"resolved\"," + fields + "}");
+    }
+    if (context) { return Context(w, q, ""); }
+    var reason = "no_token";
+    if (q.End >= 0) { reason = "no_exact_expression"; }
+    return Answer("missing", "unchecked", $"{{\"resolution\":\"missing\",\"selected\":null,\"reason\":\"{reason}\"}}");
+}

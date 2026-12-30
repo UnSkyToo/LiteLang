@@ -1,0 +1,169 @@
+import json;
+
+unique mutable type Summary {
+    mut int Code;
+    mut int Jobs;
+    mut string Status;
+    mut string Stage;
+    mut string Message;
+    mut string Diagnostics;
+    mut string Config;
+    mut string Pointer;
+    mut string Generation;
+    mut string Publication;
+    mut string Cleanup;
+    mut string Snapshot;
+    mut List<json.Value> Rows;
+    mut string Timing;
+    mut string Executor;
+    mut string Cache;
+    mut bool Keep;
+    mut bool Truncated;
+    mut string Inventory;
+    mut string ViewId;
+
+    mut void Fail(Fault e) {
+        this.Code = 2;
+        if (this.Publication != "superseded") { this.Status = "failed"; }
+        this.Message = Describe(e);
+        this.Diagnostics = ToolDiagnostic(this.Message);
+    }
+
+    string Outputs(string publication) {
+        var text = StringBuilder();
+        text.Append("[");
+        var first = true;
+        foreach (let row in this.Rows) {
+            if (!first) { text.Append(","); }
+            first = false;
+            text.Append($"{{\"publication\":\"{publication}\"");
+            foreach (let key in row.Keys()) {
+                if (key != "publication") {
+                    var value = row.Get(key).Raw();
+                    if (publication == "not_published" || publication == "superseded") {
+                        if (key == "output") { value = "\"\""; }
+                    }
+                    text.Append($",{Quote(key)}:{value}");
+                }
+            }
+            text.Append("}");
+        }
+        text.Append("]");
+        return string.From(move text);
+    }
+
+    string ReportJson(bool single) {
+        let ok = this.Code == 0;
+        let status = $"\"ok\":{ok},\"status\":\"{this.Status}\",\"stage\":{Quote(this.Stage)}";
+        let state = $"\"publication\":\"{this.Publication}\",\"cleanup\":{Quote(this.Cleanup)}";
+        let message = $"\"message\":{Quote(this.Message)},\"diagnostics\":{this.Diagnostics},\"truncated\":{this.Truncated}";
+        let options = $"\"configuration\":{this.Config},\"jobs\":{this.Jobs},\"cache\":{this.Cache}";
+        let identity = $"\"generation\":{Quote(this.Generation)},\"manifest\":{Quote(this.Pointer)},\"snapshot\":{Quote(this.Snapshot)}";
+        let timing = $"\"timings\":{this.Timing},\"executor\":{this.Executor}";
+        let outputs = this.Outputs(this.Publication);
+        var base = "";
+        var gc = "";
+        foreach (let row in this.Rows) {
+            let tool = row.Get("toolchain").Raw();
+            if (row.Get("config").Get("gc").Text == "true") { gc = tool; }
+            else { base = tool; }
+        }
+        if (base == "") { base = "null"; }
+        if (gc == "") { gc = "null"; }
+        let tools = $"\"tools\":{{\"base\":{base},\"gc\":{gc}}}";
+        var extra = "";
+        if (single && this.Rows.Count == 1) {
+            let row = this.Rows[0];
+            var details = StringBuilder();
+            let fields = ["target", "config", "toolchain", "phases", "commands", "artifacts", "sha256", "inputs", "instances"];
+            foreach (let key in fields) {
+                let v = row.Get(key);
+                if (v.Kind != "") { details.Append($",{Quote(key)}:{v.Raw()}"); }
+            }
+            var output = "";
+            if (this.Publication == "published") { output = row.Get("output").Text; }
+            details.Append($",\"output\":{Quote(output)}");
+            extra = string.From(move details);
+        }
+        let head = $"{{\"version\":2,\"command\":\"build\",\"backend\":\"selfhost\",{status},{state},{message},{options},{identity},{timing},{tools}";
+        return $"{head},\"outputs\":{outputs},\"targets\":{outputs}{extra}}}";
+    }
+}
+
+Summary NewSummary() {
+    return Summary(2, 1, "failed", "arguments", "", "[]", "{}", "", "", "not_published", "none",
+                   "", List<json.Value>(), "{}", "null", "{\"enabled\":false}", false, false, "[]", "");
+}
+
+string ToolDiagnostic(string message) {
+    return $"[{{\"code\":\"E9001\",\"message\":{Quote(message)},\"severity\":\"error\",\"primary\":null,\"related\":[],\"suggestions\":[],\"fixes\":[]}}]";
+}
+
+int PrintBuild(string text, int code) {
+    let result = json.Canonical(text);
+    if (result == "") { return Error("invalid build JSON", 2); }
+    return Print(result, code);
+}
+
+int Respond(Summary summary, Request r, bool structured) throws Fault {
+    if (!structured) {
+        if (summary.Code != 0) {
+            return Error($"{summary.Stage}: {summary.Message} {summary.Diagnostics} publication={summary.Publication} cleanup={summary.Cleanup}", summary.Code);
+        }
+        foreach (let row in summary.Rows) {
+            if (Print(row.Get("output").Text, 0) != 0) { return 2; }
+        }
+        return 0;
+    }
+    let report = summary.ReportJson(!r.Has("--all-targets"));
+    if (r.Has("--max-bytes")) { return PlanPage(r, report, summary.Code)?; }
+    if (r.Legacy()) { return LegacyResult(r, summary, report)?; }
+    return PrintBuild(report, summary.Code);
+}
+
+pub int BuildProject(List<string> args) {
+    if (args.Count > 1 && args[1] == "--internal-stage") {
+        match (Worker(args)) {
+            Ok(code) => { return code; }
+            Err(_) => { return 2; }
+        }
+    }
+    var structured = false;
+    var legacy = true;
+    var version = false;
+    foreach (let arg in args) {
+        if (arg == "--json" || arg == "--json-version" || arg == "--max-bytes" || arg == "--plan" ||
+            arg == "--why" || arg == "--timings") { structured = true; }
+        if (version && arg != "1") { legacy = false; }
+        version = arg == "--json-version";
+        if (arg == "--all-targets" || arg == "--emit" || arg == "--platform" ||
+            arg == "--jobs" || arg == "--profile" || arg == "--debug" || arg == "--optimize" ||
+            arg == "--linker" || arg == "--why" || arg == "--plan" || arg == "--timings" ||
+            arg == "--locked" || arg == "--no-cache" || arg == "--cache-bytes" || arg == "--reproducible") {
+            legacy = false;
+        }
+    }
+    var summary = NewSummary();
+    match (ParseCommand(args, true)) {
+        Err(e) => { summary.Fail(e); }
+        Ok(request) => {
+            summary.Stage = "configuration";
+            match (SelectBuilds(request)) {
+                Err(e) => { summary.Fail(e); }
+                Ok(batch) => {
+                    match (Coordinate(mut summary, batch, args)) {
+                        Ok => {}
+                        Err(e) => { summary.Fail(e); }
+                    }
+                }
+            }
+            match (Respond(summary, request, structured)) {
+                Ok(code) => { return code; }
+                Err(e) => { summary.Fail(e); }
+            }
+        }
+    }
+    if (structured && legacy && !version) { return Print($"{{\"version\":1,\"ok\":false,\"diagnostics\":{summary.Diagnostics}}}", 2); }
+    if (structured) { return PrintBuild(summary.ReportJson(false), 2); }
+    return Error(summary.Message, 2);
+}

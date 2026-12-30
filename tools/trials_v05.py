@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "target/v05/ai-design"
@@ -25,7 +26,8 @@ def prompt(suite, trial):
 
 def compiler(path):
     version = subprocess.check_output([path, "--version"], timeout=20).decode().strip()
-    require(version == "lite 0.6.0", version)
+    expected = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))["package"]["version"]
+    require(version == f"lite {expected}", version)
     return dict(version=version, path=str(path), sha256=digest(path.read_bytes()))
 
 

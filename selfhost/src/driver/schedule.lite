@@ -1,0 +1,146 @@
+import std.path;
+import std.fs;
+import std.process;
+import std.env;
+import json;
+import semantics.check;
+
+int ExitStatus(json.Value row) {
+    if (row.Get("ok").Text == "true") { return 0; }
+    if (row.Get("status").Text == "source_error") { return 1; }
+    return 2;
+}
+
+// A stage invocation cannot select an arbitrary output file. Its only
+// writable destinations are fresh children of a matching version directory.
+// The coordinator also requires the digest on the private process pipe.
+int Worker(List<string> args) throws Fault {
+    if (args.Count < 5) { throw Fault.Invalid("incomplete worker arguments"); }
+    let index = Number(args[2])?;
+    let generation = args[3];
+    if (generation.ByteLength != 34 || !Starts(generation, "v-")) { throw Fault.Invalid("invalid generation"); }
+    var original = ListBuilder<string>();
+    original.Add("build");
+    var i = 4;
+    while (i < args.Count) { original.Add(args[i]); i += 1; }
+    let batch = SelectBuilds(ParseCommand(List<string>.From(move original), true)?)?;
+    if (index >= batch.Builds.Count || !batch.External() || batch.Args.Has("--plan")) {
+        throw Fault.Invalid("invalid worker index or mode");
+    }
+    let dir = Join(batch.Directory, generation)?;
+    if (!Exists(dir)?) { throw Fault.Invalid("worker staging directory is missing"); }
+    let output = FreshTarget(batch, index, dir)?;
+    WriteNew(dir, $"task-{index}.json", output)?;
+    return Print(Hash(output)?, ExitStatus(Decode(output)?));
+}
+
+Tool Executor(Batch batch) throws Fault {
+    let file = Join(Join(ToolsRoot()?, "bin")?, "lite-jobs.exe")?;
+    let digest = Digest(file)?;
+    if (batch.Args.Has("--locked")) {
+        Require(ReadLock(batch.Builds[0])?, "jobs", digest)?;
+    } else if (digest != "8ca6a0b67658c0280190c44abd49c869fd183c3c1783645b1a2cfdd99f0ed522") {
+        // MSVC 14.52.37025 /MT /O2 /Brepro, SDK 10.0.26100.0.
+        // An alternate build requires explicit trust via the project lock.
+        throw Fault.Invalid("unrecognized lite-jobs.exe, verify the helper and use a matching lock");
+    }
+    CheckImage(file, false)?;
+    return Tool(file, digest);
+}
+
+json.Value Schedule(mut Summary summary, Batch batch, List<string> args) throws Fault {
+    let executor = Executor(batch)?;
+    let current = env.ExecutablePath()?(Fault.Environment);
+    let cwd = env.CurrentDirectory()?(Fault.Environment);
+    var list = ListBuilder<string>();
+    list.Add($"{batch.Workers()}");
+    list.Add($"{batch.Builds.Count}");
+    list.Add(path.ToString(current));
+    list.Add(summary.Generation);
+    var i = 1;
+    while (i < args.Count) { list.Add(args[i]); i += 1; }
+    let argv = List<string>.From(move list);
+    let spec = process.RunSpec(executor.File, argv, cwd, process.Environment.Inherit,
+                               List<process.Variable>(), List<byte>(), 4194304, 8192, 3600000);
+    if (Digest(current)? != batch.Compiler || Digest(executor.File)? != executor.Digest) {
+        throw Fault.Invalid("scheduler input changed before launch");
+    }
+    summary.Executor = $"{{\"file\":{Quote(path.ToString(executor.File))},\"sha256\":\"{executor.Digest}\",\"argv\":{JsonArgs(argv)}}}";
+    match (process.Run(spec)) {
+        Err(error) => {
+            match (error) {
+                process.ProcessError.Failed(f) => {
+                    if (f.Stage == 5) { summary.Keep = true; }
+                    throw Fault.Invalid($"scheduler failure stage={f.Stage} system={f.Code}");
+                }
+            }
+        }
+        Ok(result) => {
+            match (result.Termination) {
+                process.Termination.TimedOut => { throw Fault.Invalid("scheduler timed out"); }
+                process.Termination.Exited(code) => {
+                    if (code != 0 || result.Stdout.Truncated || result.Stderr.Total != 0) {
+                        throw Fault.Invalid($"scheduler exit {code}: {Stream(result.Stderr)} {Stream(result.Stdout)}");
+                    }
+                }
+            }
+            let timing = Decode(Stream(result.Stdout))?;
+            if ((timing.Get("workers").Integer() ?? 0) != batch.Workers()) {
+                throw Fault.Invalid("unexpected worker count");
+            }
+            summary.Timing = timing.Raw();
+            return timing.Get("tasks");
+        }
+    }
+}
+
+void DropSelection(move check.World analysis) {}
+
+void Gather(mut Summary summary, Batch batch, List<string> args, path.Path dir, move check.World analysis) throws Fault {
+    var tasks = EmptyRecord()?;
+    let concurrent = batch.External() && !batch.Args.Has("--plan");
+    var single = "";
+    if (!concurrent && batch.Builds.Count == 1) {
+        single = TargetResult(batch, 0, dir, move analysis);
+    } else {
+        // A merged check is never a single-target emission capability.
+        DropSelection(move analysis);
+    }
+    if (concurrent) { tasks = Schedule(mut summary, batch, args)?; }
+    var rows = ListBuilder<json.Value>();
+    var index = 0;
+    while (index < batch.Builds.Count) {
+        var text = "";
+        if (concurrent) {
+            if (index == tasks.Count()) { break; }
+            let task = tasks.At(index);
+            text = Read(Join(dir, $"task-{index}.json")?)?;
+            if ((task.Get("index").Integer() ?? -1) != index || task.Get("reaped").Text != "true" ||
+                task.Get("receipt").Text != Hash(text)?) { throw Fault.Invalid("unconfirmed worker result"); }
+        } else if (single != "") {
+            text = single;
+        } else {
+            text = FreshTarget(batch, index, dir)?;
+        }
+        let row = Decode(text)?;
+        let code = ExitStatus(row);
+        if (concurrent && (tasks.At(index).Get("exit").Integer() ?? -1) != code) {
+            throw Fault.Invalid("worker exit mismatch");
+        }
+        if (row.Get("target").Text != batch.Builds[index].Target) { throw Fault.Invalid("unexpected target"); }
+        rows.Add(row);
+        if (code != 0 && summary.Code == 0) {
+            summary.Code = code;
+            summary.Message = row.Get("message").Text;
+            summary.Status = row.Get("status").Text;
+            summary.Stage = row.Get("stage").Text;
+            summary.Diagnostics = row.Get("diagnostics").Raw();
+        }
+        index += 1;
+        if (code != 0 && !concurrent && !batch.Args.Has("--plan")) { break; }
+    }
+    summary.Rows = List<json.Value>.From(move rows);
+    if (summary.Code == 0 && (index != batch.Builds.Count || (concurrent && index != tasks.Count()))) {
+        throw Fault.Invalid("incomplete task group");
+    }
+}

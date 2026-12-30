@@ -1,0 +1,237 @@
+import workspace;
+import std.ascii;
+import std.env;
+import std.fs;
+import std.path;
+import json;
+
+// Selection indices have meaning only inside this invocation of Analyze.
+type Question {
+    string Kind;
+    int File;
+    int Offset;
+    int End;
+    string Symbol;
+    string Snapshot;
+    bool NoGc;
+    int Version;
+    int Budget;
+    Dictionary<string, string> Options;
+    workspace.Snapshot Snap;
+
+    string Value(string flag) { return this.Options.TryGet(flag) ?? ""; }
+    bool Has(string flag) { return this.Options.ContainsKey(flag); }
+}
+
+type Answer { string Status; string Reliability; string Result; }
+
+type Ask {
+    string Id;
+    string Kind;
+    string File;
+    int Offset;
+    int End;
+    Dictionary<string, string> Options;
+}
+
+type Request {
+    string Kind;
+    List<string> Inputs;
+    bool NoGc;
+    int Version;
+    int Budget;
+    string Cursor;
+    string Identity;
+    List<Ask> Questions;
+    string Rule;
+}
+
+enum Failure {
+    Invalid(string), Stale(string), Cursor, Budget(int), Internal(string),
+    Path(path.PathError), Read(fs.FsError), Environment(env.EnvError), Document(json.Error),
+    Encoding(json.Error), Digest(fs.FsError)
+}
+
+int Decimal(string text) throws Failure {
+    if (text == "") { throw Failure.Invalid("expected a nonnegative integer"); }
+    var n = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        if (!ascii.IsDigit(c) || n > 214748364 || (n == 214748364 && c > b'7')) {
+            throw Failure.Invalid("integer out of range");
+        }
+        n = n * 10 + (c - b'0');
+        i += 1;
+    }
+    return n;
+}
+
+bool IsFlag(string arg) { return arg != "" && arg.ByteAt(0) == b'-'; }
+
+bool NewQuery(string kind, string intent) {
+    return kind == "type" || kind == "ownership" || kind == "explain" || kind == "query" ||
+           (kind == "context" && intent == "fix");
+}
+
+bool TakesValue(string name, string kind) {
+    if (name == "--json-version" || name == "--max-bytes" || name == "--cursor") { return true; }
+    if (kind == "query") { return name == "--batch"; }
+    if (name == "--project" || name == "--target" || name == "--offset" ||
+        name == "--file" || name == "--symbol") { return true; }
+    if (kind == "type" || kind == "ownership") { return name == "--span"; }
+    if (kind == "symbols") { return name == "--name"; }
+    if (kind == "context") { return name == "--level" || name == "--intent" || name == "--diagnostic"; }
+    return kind == "explain" && name == "--diagnostic";
+}
+
+string Slashes(string input) {
+    var b = StringBuilder();
+    var start = 0;
+    var i = 0;
+    while (i < input.ByteLength) {
+        if (input.ByteAt(i) == b'\\') {
+            b.Append(input.SliceBytes(start, i));
+            b.Append("/");
+            start = i + 1;
+        }
+        i += 1;
+    }
+    b.Append(input.SliceBytes(start, i));
+    return string.From(move b);
+}
+
+Ask Single(string kind, Dictionary<string,string> opts) throws Failure {
+    let file = Slashes(opts.TryGet("--file") ?? "");
+    var offset = -1;
+    var end = -1;
+    if (let value = opts.TryGet("--offset")) { offset = Decimal(value)?; }
+    if (let span = opts.TryGet("--span")) {
+        var i = 0;
+        while (i < span.ByteLength && ascii.IsDigit(span.ByteAt(i))) { i += 1; }
+        if (offset >= 0 || i + 2 >= span.ByteLength || span.ByteAt(i) != b'.' || span.ByteAt(i+1) != b'.') {
+            throw Failure.Invalid("expected --span start..end without --offset");
+        }
+        offset = Decimal(span.SliceBytes(0, i))?;
+        end = Decimal(span.SliceBytes(i + 2, span.ByteLength))?;
+        if (offset >= end) { throw Failure.Invalid("empty or reversed span"); }
+    }
+    let symbol = opts.ContainsKey("--symbol");
+    let intent = opts.TryGet("--intent") ?? "";
+    let diagnostic = kind == "explain" || intent == "fix";
+    let listing = kind == "symbols" || kind == "deps";
+    if (diagnostic) {
+        if (file != "" || offset >= 0 || symbol || (kind == "context" && !opts.ContainsKey("--diagnostic"))) {
+            throw Failure.Invalid("expected diagnostic reference without location");
+        }
+    } else if (opts.ContainsKey("--diagnostic") || (symbol && (offset >= 0 || file != "")) ||
+               (!listing && offset < 0 && !symbol) ||
+               ((kind == "type" || kind == "ownership") && offset < 0)) {
+        throw Failure.Invalid("invalid selection");
+    }
+    if (let level = opts.TryGet("--level")) {
+        if (level != "summary" && level != "direct" && level != "expanded") {
+            throw Failure.Invalid("invalid --level");
+        }
+    }
+    if (kind == "context" && intent != "inspect" && intent != "rename" && intent != "extend" &&
+        intent != "fix" && intent != "change-signature" && intent != "") {
+        throw Failure.Invalid("invalid --intent");
+    }
+    return Ask("", kind, file, offset, end, opts);
+}
+
+Request Arguments(List<string> args) throws Failure {
+    let kind = args[0];
+    var entry = "";
+    var flags = DictionaryBuilder<string,string>();
+    var key = ListBuilder<string>();
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (!IsFlag(arg) && entry == "" && arg != "" && kind != "query") {
+            entry = arg;
+            key.Add(arg);
+            continue;
+        }
+        var value = "true";
+        if (TakesValue(arg, kind)) {
+            if (i >= args.Count || args[i] == "" || IsFlag(args[i])) { throw Failure.Invalid($"missing {arg} value"); }
+            value = args[i];
+            i += 1;
+        } else if (arg != "--json" && arg != "--no-gc" && !(kind == "type" && arg == "--why") &&
+                   !(kind != "query" && arg == "--all-targets")) {
+            throw Failure.Invalid($"unexpected option {arg}");
+        }
+        if (!flags.TryAdd(arg, value)) { throw Failure.Invalid($"duplicate option {arg}"); }
+        if (arg != "--cursor") { key.Add(arg); key.Add(value); }
+    }
+    let opts = Dictionary<string,string>.From(move flags);
+    let identity = json.Strings(List<string>.From(move key));
+    let v2 = NewQuery(kind, opts.TryGet("--intent") ?? "");
+    var version = 1;
+    if (v2) { version = 2; }
+    if (let v = opts.TryGet("--json-version")) {
+        if (v == "2") { version = 2; }
+        else if (v != "1" || v2) { throw Failure.Invalid("unsupported --json-version"); }
+    }
+    var budget = -1;
+    if (let n = opts.TryGet("--max-bytes")) { budget = Decimal(n)?; }
+    let cursor = opts.TryGet("--cursor") ?? "";
+    if (cursor != "" && budget < 0) { throw Failure.Invalid("--cursor requires --max-bytes"); }
+    let noGc = opts.ContainsKey("--no-gc");
+    if (kind == "query") {
+        return Batch(opts.TryGet("--batch") ?? "", noGc, budget, cursor, identity)?;
+    }
+    let project = opts.TryGet("--project") ?? "";
+    let all = opts.ContainsKey("--all-targets");
+    let target = opts.TryGet("--target") ?? "";
+    if ((entry == "") == (project == "") || ((target != "" || all) && project == "") ||
+        (all && target != "")) { throw Failure.Invalid("expected file or project with target selection"); }
+    var inputs = [entry];
+    if (project != "") {
+        inputs = ["--project", project];
+        if (all) { inputs = [..inputs, "--all-targets"]; }
+        if (target != "") { inputs = [..inputs, "--target", target]; }
+    }
+    var rule = "";
+    if (kind == "explain" && !opts.ContainsKey("--diagnostic")) {
+        if (entry == "" || noGc) { throw Failure.Invalid("expected rule code or --diagnostic"); }
+        rule = entry;
+    }
+    let question = Single(kind, opts)?;
+    return Request(kind, inputs, noGc, version, budget, cursor, identity, [question], rule);
+}
+
+Question Locate(Request r, workspace.Snapshot snap, Ask a) throws Failure {
+    let p = snap.Project;
+    var file = -1;
+    if (a.File != "") {
+        var i = 0;
+        foreach (let f in p.Files) {
+            if (f.Path == a.File) { file = i; }
+            i += 1;
+        }
+        if (file < 0) { throw Failure.Invalid("file is outside selected inputs"); }
+    } else if (a.Offset >= 0) {
+        if (p.Manifest) { throw Failure.Invalid("project locations require --file"); }
+        var index = 0;
+        foreach (let f in p.Files) {
+            if (f.Path == snap.Entry) { file = index; }
+            index += 1;
+        }
+        if (file < 0) { throw Failure.Invalid("entry missing from snapshot"); }
+    }
+    if (a.Offset >= 0) {
+        let f = p.Files[file];
+        if (let bad = f.Invalid) {
+            if (a.End >= 0 || a.Offset > bad.InputLength) { throw Failure.Invalid("invalid input range"); }
+        } else if (a.Offset > f.Text.ByteLength || !f.Text.IsBoundary(a.Offset) ||
+            (a.End >= 0 && (a.End > f.Text.ByteLength || !f.Text.IsBoundary(a.End)))) {
+            throw Failure.Invalid("expected UTF-8 boundaries in file");
+        }
+    }
+    return Question(a.Kind, file, a.Offset, a.End, a.Options.TryGet("--symbol") ?? "",
+                    snap.Fingerprint, r.NoGc, r.Version, r.Budget, a.Options, snap);
+}

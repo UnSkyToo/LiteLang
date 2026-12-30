@@ -1,0 +1,108 @@
+import std.path;
+
+List<byte> Encode(string text) {
+    var bytes = ListBuilder<byte>();
+    var i = 0;
+    while (i < text.ByteLength) { bytes.Add(text.ByteAt(i)); i += 1; }
+    return List<byte>.From(move bytes);
+}
+
+void Probe(Build build, bool changed) throws Failure {
+    let row = build.Target("lexer")?;
+    let exe = Artifact(row, "exe")?;
+    let hash = row.Get("sha256").Get("exe").Text;
+    let dir = Parent(build.Job.Root)?;
+    let valid = "{\"kind\":\"Word\",\"start\":0,\"end\":1}\n{\"kind\":\"Symbol\",\"start\":1,\"end\":3}\n";
+    let tail = "{\"kind\":\"Digits\",\"start\":3,\"end\":5}\n{\"kind\":\"Eof\",\"start\":5,\"end\":5}\n";
+    let actual = Launch(dir, "tokens", exe, hash, List<string>(), Encode("x=>42"), 0, false)?;
+    if (actual != $"{valid}{tail}") { throw Failure.Diverged("unexpected lexer events for x=>42"); }
+    var arrow = "{\"kind\":\"Symbol\",\"start\":0,\"end\":2}\n";
+    if (changed) {
+        arrow = "{\"kind\":\"Symbol\",\"start\":0,\"end\":1}\n{\"kind\":\"Symbol\",\"start\":1,\"end\":2}\n";
+    }
+    let eof = "{\"kind\":\"Eof\",\"start\":2,\"end\":2}\n";
+    let tokens = Launch(dir, "arrow", exe, hash, List<string>(), Encode("->"), 0, false)?;
+    if (tokens != $"{arrow}{eof}") { throw Failure.Diverged("unexpected lexer events for ->"); }
+    let invalid = "{\"kind\":\"Error\",\"code\":\"E0000\",\"start\":0,\"end\":1}\n";
+    let result = Launch(dir, "invalid", exe, hash, List<string>(), [b'\xff'], 1, false)?;
+    if (result != invalid) { throw Failure.Diverged("unexpected lexer UTF-8 diagnostic"); }
+}
+
+// Change only the scanner in a private tree. The second normal round
+// must still reproduce the original bytes and token boundaries.
+void Arrow(Project p, Builder tool, path.Path root) throws Failure {
+    let fragment = "(first == b'=' || first == b'-')";
+    let name = $"{p.Selection.Source}/syntax/scanner/scan.lite";
+    var edits = 0;
+    var files = ListBuilder<Input>();
+    foreach (let item in p.Files) {
+        if (item.Name != name) { files.Add(item); continue; }
+        let s = item.Text;
+        var i = 0;
+        while (i <= s.ByteLength - fragment.ByteLength) {
+            if (s.ByteAt(i) == b'(' && s.IsBoundary(i + fragment.ByteLength) &&
+                s.ViewBytes(i, i + fragment.ByteLength).Equals(fragment)) {
+                let before = s.SliceBytes(0, i);
+                let after = s.SliceBytes(i + fragment.ByteLength, s.ByteLength);
+                files.Add(Input(name, $"{before}(first == b'='){after}"));
+                edits += 1;
+            }
+            i += 1;
+        }
+    }
+    Require(edits == 1, "expected one scanner arrow edit site")?;
+    let candidate = p with { Files = List<Input>.From(move files) };
+    let modified = Round(candidate, Fresh(root, "changed")?, tool, "lexer", false)?;
+    Probe(modified, true)?;
+    Validate(modified)?;
+}
+
+void Verify(mut Report report, List<string> args) throws Failure {
+    let request = Parse(args)?;
+    report.Stage = request.Stage;
+    report.Focus = request.NativeTarget;
+    report.Step = "inputs";
+    let p = Freeze(request)?;
+    let tool = Current(p.Lock)?;
+    let root = Evidence(p.Root)?;
+    report.Evidence = path.ToString(root);
+    report.File = path.ToString(Join(root, "report.json")?);
+    report.Step = "first";
+    let left = Round(p, Fresh(root, "a")?, tool, request.Stage, false)?;
+    var next = tool;
+    if (request.Stage != "repro") { Probe(left, false)?; }
+    if (request.Stage == "lexer") {
+        report.Step = "scanner-change";
+        Arrow(p, tool, root)?;
+    }
+    if (request.Stage == "full") {
+        report.Step = "handoff";
+        next = Handoff(left, root)?;
+    }
+    report.Step = "second";
+    let right = Round(p, Fresh(root, "路径 b")?, next, request.Stage, true)?;
+    if (request.Stage != "repro") { Probe(right, false)?; }
+    report.Step = "compare";
+    CompareAll(mut report, left, right)?;
+    if (request.NativeTarget != "") {
+        report.Step = "single";
+        let one = p with { Targets = [request.NativeTarget] };
+        let single = Round(one, Fresh(root, "single")?, tool, "single", false)?;
+        CompareTargets(mut report, left, single)?;
+        if (report.Difference != "null") { throw Failure.Diverged($"different single-target bytes {report.Difference}"); }
+        Validate(single)?;
+    }
+    report.Step = "recheck";
+    foreach (let build in [left, right]) {
+        Validate(build)?;
+        Unchanged(p, build.Job.Root, build.Job.Tool.Lock, p.Generated)?;
+    }
+    Unchanged(p, p.Root, p.Lock, "")?;
+    if (request.Stage == "full") {
+        let parent = Parent(p.Root)?;
+        Recheck(parent, "std", p.Standard, "")?;
+        Require(Read(Resolve(parent, "bootstrap/embed.lite")?)? == p.Embed, "embed changed")?;
+    }
+    report.Verified = p.Targets;
+    report.Step = "complete";
+}

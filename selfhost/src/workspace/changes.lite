@@ -1,0 +1,137 @@
+import semantics.source;
+import std.fs;
+import std.path;
+
+// Unlike a flat in-memory file map, this preserves empty directories, missing
+// imports, unread siblings and invalid UTF-8. A newly reachable file outside
+// the read set must never be silently dropped or fetched from a later disk.
+type Overlay : source.SourceProvider {
+    Snapshot Base;
+    Dictionary<string, source.File> Files;
+    Dictionary<string, string> Replacements;
+
+    pub List<string>? ListFiles(string directory) throws source.SourceError {
+        if (let entries = this.Base.Directories.TryGet(directory)) {
+            var names = ListBuilder<string>();
+            foreach (let name in entries) { names.Add(name); }
+            return Some(List<string>.From(move names));
+        }
+        throw source.SourceError.Failure($"directory outside snapshot {directory}");
+    }
+
+    pub string? ReadSource(string name) throws source.SourceError {
+        if (this.Base.Project.Manifest && name == this.Base.Entry) { return Some(this.Base.ManifestText); }
+        if (let text = this.Replacements.TryGet(name)) { return Some(text); }
+        if (let file = this.Files.TryGet(name)) {
+            if (let at = file.Invalid) { throw source.SourceError.InvalidUtf8(at); }
+            return Some(file.Text);
+        }
+        throw source.SourceError.Failure($"source outside snapshot {name}");
+    }
+}
+
+Overlay Prepare(Snapshot base, Dictionary<string, string> replacements) throws source.SourceError {
+    if (base.AnalysisOnly) { throw source.SourceError.Failure("read-only impact snapshot"); }
+    if (!base.Candidate && base.Guard == "") { throw source.SourceError.Failure("read-only target projection"); }
+    if (base.Identities.Count == 0) { throw source.SourceError.Failure("read-only standard module"); }
+    var files = DictionaryBuilder<string, source.File>();
+    foreach (let file in base.Project.Files) {
+        if (let id = base.Identities.TryGet(file.Path)) { files.Add(file.Path, file); }
+    }
+    foreach (let item in replacements) {
+        if (let file = files.TryGet(item.Key)) {
+            if (let at = file.Invalid) { throw source.SourceError.InvalidUtf8(at); }
+            if (item.Value.ByteLength > 67108864) {
+                throw source.SourceError.Failure($"{item.Key} exceeds 67108864 bytes");
+            }
+        } else {
+            throw source.SourceError.Failure($"not an editable source {item.Key}");
+        }
+    }
+    return Overlay(base, Dictionary<string, source.File>.From(move files), replacements);
+}
+
+void CheckReachable(source.Inputs data, Dictionary<string,string> replacements) throws source.SourceError {
+    var remaining = replacements.Count;
+    foreach (let file in data.Project.Files) {
+        if (replacements.ContainsKey(file.Path)) { remaining -= 1; }
+    }
+    if (remaining != 0) { throw source.SourceError.Failure("edited source no longer reachable"); }
+}
+
+pub Snapshot WithChanges(Snapshot base, Dictionary<string, string> replacements) throws source.SourceError {
+    let overlay = Prepare(base,replacements)?;
+    let data = source.ObserveFrom(overlay, Selection(base, base.Entry))?;
+    CheckReachable(data,replacements)?;
+    return Freeze(data, base.Root, base.Entry, base.Options, base.Tool, base.Objects, "",
+                  base.DirectoryIds, base.Identities, base.Digests)?;
+}
+
+// An impact-only patch may switch an import to a previously unread module.
+// Freeze a new dependency graph bracketed by fresh baseline checks. Neither
+// the new files nor a change to the original closure grants write authority.
+pub Snapshot WithImpactChanges(Snapshot base, Dictionary<string,string> replacements) throws source.SourceError {
+    let overlay = Prepare(base,replacements)?;
+    Recheck(base)?;
+    let entry = source.Absolute(base.Root,base.Entry)?;
+    let disk = source.ObserveOverlay(Selection(base,path.ToString(entry)),replacements)?;
+    CheckReachable(disk.Inputs,replacements)?;
+    let candidate = FreezeDisk(disk,base.Options,true)?;
+    if (candidate.ManifestText != base.ManifestText || candidate.Tool != base.Tool) {
+        throw source.SourceError.Failure("patch baseline changed");
+    }
+    foreach (let file in candidate.Project.Files) {
+        if (let old = overlay.Files.TryGet(file.Path)) {
+            if (candidate.Identities[file.Path] != base.Identities[file.Path] ||
+                file.Text != (replacements.TryGet(file.Path) ?? old.Text)) {
+                throw source.SourceError.Failure($"patch input changed {file.Path}");
+            }
+        }
+    }
+    let verified = FreezeDisk(source.ObserveOverlay(Selection(base,path.ToString(entry)),replacements)?,base.Options,true)?;
+    if (verified.Fingerprint != candidate.Fingerprint) { throw source.SourceError.Failure("patch dependencies changed"); }
+    Recheck(base)?;
+    return candidate with { AnalysisOnly = true };
+}
+
+pub Snapshot WithDependencies(Snapshot base, Dictionary<string,string> replacements) throws source.SourceError {
+    return WithImpactChanges(base,replacements)?;
+}
+
+pub void Recheck(Snapshot base) throws source.SourceError {
+    if (base.Candidate || base.Guard == "") { throw source.SourceError.Failure("expected disk baseline"); }
+    if (base.Identities.Count == 0) { throw source.SourceError.Failure("read-only standard module"); }
+    let entry = source.Absolute(base.Root, base.Entry)?;
+    let current = Open(Selection(base, path.ToString(entry)), base.Options)?;
+    if (current.Guard != base.Guard) { throw source.SourceError.Failure("stale workspace or executable"); }
+}
+
+// Generation traverses parent handles without following reparse points and
+// rejects multiple hard links. Its nonempty value is FileIdentity + SHA-256.
+void CheckFile(Snapshot base, string name, string hash) throws source.SourceError {
+    let file = source.Absolute(base.Root, name)?;
+    match (fs.Generation(file)) {
+        Err(error) => { throw source.Failure(name, error); }
+        Ok(value) => {
+            let id = base.Identities[name];
+            if (value != $"{id}{hash}") { throw source.SourceError.Failure($"changed input {name}"); }
+        }
+    }
+}
+
+pub void CheckWrite(Snapshot base) throws source.SourceError {
+    if (!base.Complete) { throw source.SourceError.Failure("incomplete target selection"); }
+    Recheck(base)?;
+    CheckPhysical(base)?;
+}
+
+pub void CheckPhysical(Snapshot base) throws source.SourceError {
+    if (base.Candidate || base.Guard == "" || base.Identities.Count == 0) {
+        throw source.SourceError.Failure("expected disk baseline");
+    }
+    if (base.Project.Manifest) { CheckFile(base, base.Entry, Digest(base.ManifestText)?)?; }
+    foreach (let file in base.Project.Files) {
+        if (let at = file.Invalid) { throw source.SourceError.InvalidUtf8(at); }
+        if (let id = base.Identities.TryGet(file.Path)) { CheckFile(base, file.Path, base.Digests[file.Path])?; }
+    }
+}

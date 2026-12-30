@@ -1,0 +1,144 @@
+import semantics.check;
+import inspect;
+import json;
+
+bool TTarget(check.World w, Question q, int index, string target) {
+    if (!q.Snap.Project.Manifest) { return true; }
+    let issue = check.ViewIssueAt(w, index);
+    let report = inspect.Diagnostic(q.Snap, issue, q.NoGc, index + 1);
+    match (json.Parse(report)) {
+        Ok(value) => {
+            let targets = value.Get("targets");
+            var i = 0;
+            while (i < targets.Count()) {
+                if (targets.At(i).Text == target) { return true; }
+                i += 1;
+            }
+        }
+        Err(_) => {}
+    }
+    return false;
+}
+
+string TSnippet(check.World w, check.Site at) {
+    return $"{{\"site\":{TPlace(w, at)},\"text\":{json.Quote(TText(w, at))}}}";
+}
+
+string TFix(check.World w, TypeFocus focus, string target, SetBuilder<check.Site> links) {
+    var out = StringBuilder();
+    out.Append(",\"intent\":\"fix\"");
+    var snippets = ListBuilder<string>();
+    foreach (let at in links) { snippets.Add(TSnippet(w, at)); }
+    if (let call = focus.Call) {
+        if (!links.Contains(call.At)) { snippets.Add(TSnippet(w, call.At)); }
+        if (call.Def >= 0 && call.Contracts.Count <= 1) {
+            out.Append(",\"contract\":" + ContextContract(w, call.Def));
+            var rows = ListBuilder<string>();
+            foreach (let index in NameReferences(w, call.Def, "")) {
+                let u = check.ViewUseAt(w, index);
+                if (u.Role != "call") { continue; }
+                let p = check.ViewProject(w);
+                var hit = !p.Manifest;
+                foreach (let name in p.Files[u.File].Targets) { if (name == target) { hit = true; } }
+                if (!hit) { continue; }
+                let owner = check.ViewScopeAt(w, check.ViewUseScope(w, index)).Owner;
+                var caller = "null";
+                if (owner >= 0) { caller = json.Quote(NameQualified(w, owner)); }
+                let site = NamePlace(p, u.File, u.Start, u.End);
+                rows.Add($"{{\"site\":{site},\"caller\":{caller}}}");
+            }
+            out.Append(",\"callers\":" + NameArray(rows));
+        }
+    }
+    out.Append(",\"snippets\":" + NameArray(snippets));
+    return string.From(move out);
+}
+
+string TRule(string code) {
+    match (Rule(code)) {
+        Ok(raw) => {
+            match (json.Parse(raw)) {
+                Ok(doc) => { return ",\"rule\":" + doc.Get("rule").Raw() + ",\"cost\":" + doc.Get("cost").Raw(); }
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
+    }
+    return "";
+}
+
+string TDiagnostic(check.World w, Question q, TypeFocus focus, int index, string target,
+                   mut ListBuilder<string> evidence) {
+    let issue = check.ViewIssueAt(w, index);
+    var code = inspect.PublicCode(q.Snap, issue);
+    let primary = check.ConstantPrimary(issue);
+    let reference = inspect.Reference(q.Snap, issue, q.NoGc);
+    let detail = q.Has("--diagnostic");
+    var links = SetBuilder<check.Site>();
+    links.Add(primary);
+    if (issue.Related.File >= 0) { links.Add(issue.Related); }
+    var out = StringBuilder();
+    var reason = inspect.Reason(issue);
+    var location = TPlace(w, primary);
+    var published = false;
+    {
+        let reports = inspect.Diagnostics(q.Snap, w, q.NoGc);
+        match (json.Parse(reports)) {
+            Ok(items) => {
+                var i = 0;
+                while (i < items.Count()) {
+                    let item = items.At(i);
+                    i += 1;
+                    if (reference == "" || item.Get("diagnostic_ref").Text != reference) { continue; }
+                    published = true;
+                    code = item.Get("code").Text;
+                    location = item.Get("primary").Raw();
+                    reason = item.Get("reason").Text;
+                    if (code == "E1501" || code == "E1502") {
+                        let required = TNull(item.Get("expected_type").Text);
+                        let actual = TNull(item.Get("actual_type").Text);
+                        evidence.Add($"{{\"rule\":\"unsatisfied_requirement\",\"site\":{location}," +
+                                     $"\"required\":{required},\"actual\":{actual}}}");
+                    }
+                    let related = item.Get("related");
+                    var k = 0;
+                    while (k < related.Count()) {
+                        let link = related.At(k);
+                        k += 1;
+                        var label = link.Get("reason").Text;
+                        if (label == "borrow_conflict") { label = "previous_borrow"; }
+                        if (label == "moved_on_backedge") { label = "loop_back_edge"; }
+                        var f = 0;
+                        foreach (let file in q.Snap.Project.Files) {
+                            if (file.Path == link.Get("file").Text) {
+                                let at = check.Site(f, link.Get("start").Integer() ?? -1, link.Get("end").Integer() ?? -1);
+                                if (at.Start < 0 || at.End < at.Start) { break; }
+                                links.Add(at);
+                                if (label != "moved_here" && label != "loop_back_edge" && label != "first_inference") {
+                                    evidence.Add($"{{\"rule\":{json.Quote(label)},\"site\":{TPlace(w, at)}}}");
+                                }
+                                break;
+                            }
+                            f += 1;
+                        }
+                    }
+                    if (detail) {
+                        out.Append("," + TStr("message", item.Get("message").Text));
+                        out.Append(TRule(code));
+                        out.Append(",\"suggestions\":" + item.Get("suggestions").Raw());
+                        out.Append(",\"fixes\":" + item.Get("fixes").Raw());
+                        if (item.Get("fixes").Count() == 0) { out.Append(",\"applicability\":\"requires_context\""); }
+                        out.Append(",\"behavior_verified\":false");
+                    }
+                    break;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    if (!published) { return ""; }
+    out.Append($",\"diagnostic\":{{\"code\":{json.Quote(code)},\"reason\":{json.Quote(reason)}," +
+               $"\"diagnostic_ref\":{TNull(reference)},\"primary\":{location}}}");
+    if (detail && q.Kind == "context") { out.Append(TFix(w, focus, target, links)); }
+    return string.From(move out);
+}

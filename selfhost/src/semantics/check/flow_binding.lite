@@ -20,6 +20,13 @@ void FlowBind(mut World w, mut FlowGraph g, ast.Node node, ast.Node value) {
         let count = FlowLength(w, g, value);
         if (count >= 0) { g.Lengths.Upsert(def, count); }
     }
+    if (def >= 0 && (w.Types.Get(ty).Name == "ListBuilder" || w.Types.Get(ty).Name == "List")) {
+        let exact = FlowListCount(w, g, value);
+        if (exact >= 0) {
+            if (node.Data == "let") { g.Snapshots.Upsert(at, exact); }
+            else { g.Counts.Upsert(def, exact); }
+        }
+    }
     FlowLocal(w, mut g, name, true, view);
 }
 
@@ -78,6 +85,7 @@ void FlowIndexAssign(mut World w, mut FlowGraph g, ast.Node node, ast.Node targe
     // Indexed stores are explicit writes, not method reservations.
     if (place.Def >= 0) { FlowAccess(mut g, place, at, "borrow_mut"); }
     else { FlowExpr(mut w, mut g, base); }
+    FlowCheckIndex(mut w, g, target, base);
     FlowExpr(mut w, mut g, Part(tree, target, "index"));
     FlowExpr(mut w, mut g, value);
     FlowCopyCheck(mut w, g, value);
@@ -123,6 +131,12 @@ void FlowAssign(mut World w, mut FlowGraph g, ast.Node node, ast.Node value) {
         // Preserve its reaching move for a later independent use.
         FlowAccess(mut g, place, at, "failed_write");
         return;
+    }
+    if (target.Kind == "Name" && place.Def >= 0 && place.ReadOnly.File < 0 &&
+        (w.Types.Get(ty).Name == "ListBuilder" || w.Types.Get(ty).Name == "List")) {
+        let count = FlowListCount(w, g, value);
+        if (complete && count >= 0) { g.Counts.Upsert(place.Def, count); }
+        else { g.Counts.Remove(place.Def); }
     }
     if (complete && FlowResource(w, ty) && node.Data == "=" && place.Def >= 0) {
         g.Clean(at, place.Def, at, "scope", "drop");

@@ -1,0 +1,69 @@
+pub type CoreDiagnostic {
+    pub Site At;
+    pub string Code;
+    pub string Reason;
+    pub List<Site> Related;
+}
+
+pub type CoreExpression {
+    pub Site At;
+    pub ExprInfo Item;
+    pub string Actual;
+}
+
+// Preserve report order and operand projection without materializing a
+// second copy of every expression in the project for a one-token query.
+pub List<CoreExpression> CoreExpressions(CoreInput input, Site selected) {
+    let operands = ReportCollectOperands(input.Data);
+    var result = ListBuilder<CoreExpression>();
+    foreach (let row in input.Data.Expressions) {
+        if (row.Key.File != selected.File || row.Key.Start > selected.Start || row.Key.End < selected.End) {
+            continue;
+        }
+        let item = ReportOperand(operands, row.Value);
+        let actual = ReportSourceType(input.Data, item, ReportConversionKind(input.Data, row.Value));
+        result.Add(CoreExpression(row.Key, item, actual));
+    }
+    return List<CoreExpression>.From(move result);
+}
+
+pub enum CoreStatus { Complete, Rejected(List<CoreDiagnostic>), Invalid(string) }
+
+pub CoreStatus CoreCheck(CoreInput input, bool noGc) {
+    return CoreValidate(input.Data, noGc);
+}
+
+CoreStatus CoreValidate(World w, bool noGc) {
+    if (w.Library || w.Project.Entries.Count != 1 || w.Project.Targets.Count > 1) {
+        return CoreStatus.Invalid("expected exactly one entry");
+    }
+    if (w.NoGc != noGc) { return CoreStatus.Invalid("inconsistent GC policy"); }
+    if (!ReportValid(w)) { return CoreStatus.Invalid("inconsistent semantic identities"); }
+    let diagnostics = ReportDiagnose(w);
+    let issues = ReportIssues(w, diagnostics);
+    var states = ListBuilder<string>();
+    let analysis = ReportAnalyze(w, issues, mut states);
+    if (analysis.Failed || diagnostics.Count > 0) {
+        var details = ListBuilder<CoreDiagnostic>();
+        foreach (let item in diagnostics) {
+            details.Add(CoreDiagnostic(item.At, item.Code, item.Reason, item.Related));
+        }
+        return CoreStatus.Rejected(List<CoreDiagnostic>.From(move details));
+    }
+    // Summary mode counts unresolved uses directly from the resolver. It
+    // emits no events and catches missing rows even when no issue was added.
+    match (ReportBindings(w, true)) {
+        Ok(counts) => {
+            if (counts.Blocked > 0) { return CoreStatus.Invalid("incomplete member binding"); }
+        }
+        Err(_) => { return CoreStatus.Invalid("binding coverage unavailable"); }
+    }
+    if (w.Instances.Count == 0 || w.Effects.Count == 0) { return CoreStatus.Invalid("missing entry"); }
+    var target = w.Project.Entries[0];
+    if (w.Project.Targets.Count == 1) { target = w.Project.Targets[0]; }
+    foreach (let instance in w.Instances) {
+        if (instance.Target != target) { return CoreStatus.Invalid("foreign instance target"); }
+    }
+    if (w.Effects[0].Gc && noGc) { return CoreStatus.Invalid("inconsistent GC dependency"); }
+    return CoreStatus.Complete;
+}

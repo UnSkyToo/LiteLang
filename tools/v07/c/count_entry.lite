@@ -1,0 +1,20 @@
+import semantics.source;
+import semantics.check;
+
+source.Project Read(string text) throws source.SourceError {
+    return source.LoadFrom(source.Memory(Dictionary { "main.lite": text }), ["main.lite"])?;
+}
+
+int Run() throws source.SourceError {
+    let plain = Read("int Main() { return 42; }\n")?;
+    let callbacks = Read("int Apply(borrow fn(int) -> int next) { return next(21); }\n" +
+        "int Main() {\n" +
+        "    let a = Apply((x) => x);\n" +
+        "    if (a > 0) { return Apply((x) => { return x * 2; }); }\n" +
+        "    return 0;\n}\n")?;
+    return check.CountTrial(plain, callbacks);
+}
+
+int Main() {
+    return match (Run()) { Ok(code) => code, Err(_) => 6 };
+}

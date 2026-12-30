@@ -1,0 +1,61 @@
+import syntax.ast;
+
+// The resolver keeps a dependency_error use for an unavailable module.
+// Complete the diagnostic at its direct member only. A damaged module, a
+// private export and a same-spelled local must not produce this error.
+void CoreMissingImports(mut World w) {
+    var missing = SetBuilder<int>();
+    var files = SetBuilder<int>();
+    foreach (let issue in w.Errors) {
+        if (issue.Code != "E0601") { continue; }
+        let at = issue.At;
+        let tree = w.Project.Files[at.File].Tree;
+        let root = Child(tree, tree.Root);
+        foreach (let edge in root.Children) {
+            if (edge.Role != "import") { continue; }
+            let node = Child(tree, edge.Child);
+            if (node.Kind != "Import" || node.Location.Start > at.Start || node.Location.End < at.End) { continue; }
+            let alias = Part(tree, node, "alias");
+            var site = At(at.File, alias);
+            if (alias.Kind == "Invalid") {
+                var i = node.Data.ByteLength;
+                while (i > 0 && node.Data.ByteAt(i - 1) != b'.') { i -= 1; }
+                site = Site(at.File, at.End - (node.Data.ByteLength - i), at.End);
+            }
+            let def = w.Lookup(site);
+            if (w.Kind(def) == "alias") { missing.Add(def); files.Add(at.File); }
+            break;
+        }
+    }
+    foreach (let file in files) {
+        let tree = w.Project.Files[file].Tree;
+        var stack = ListBuilder<ast.Node>();
+        stack.Add(Child(tree, tree.Root));
+        while (stack.Count > 0 && !w.Truncated) {
+            let node = stack.RemoveLast();
+            if (node.Kind == "Member" || node.Kind == "OptionalMember") {
+                let base = Part(tree, node, "target");
+                if (base.Kind == "Name" && missing.Contains(w.Lookup(BodyIdentifier(tree, file, base)))) {
+                    let name = Part(tree, node, "name");
+                    if (name.Kind == "Name") {
+                        let at = CallWord(w, file, name);
+                        if (name.Children.Count > 0) { w.Error(at, "E1001", "invalid_type_argument", Absent()); }
+                        else { w.Error(at, "E0103", "unresolved_name", Absent()); }
+                    }
+                }
+            } else if (node.Kind == "Type") {
+                var i = 0;
+                while (i < node.Data.ByteLength && node.Data.ByteAt(i) != b'.') { i += 1; }
+                let start = node.Location.Start;
+                if (i < node.Data.ByteLength && missing.Contains(w.Lookup(Site(file, start, start + i)))) {
+                    w.Error(At(file, node), "E0103", "unresolved_name", Absent());
+                }
+            }
+            var i = node.Children.Count;
+            while (i > 0) {
+                i -= 1;
+                stack.Add(Child(tree, node.Children[i].Child));
+            }
+        }
+    }
+}

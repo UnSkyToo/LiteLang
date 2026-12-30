@@ -1,0 +1,237 @@
+import semantics.check;
+import syntax.ast;
+import workspace;
+
+string SiteText(workspace.Snapshot snap, check.Site at) {
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return ""; }
+    let text = snap.Project.Files[at.File].Text;
+    if (at.Start < 0 || at.Start > at.End || at.End > text.ByteLength ||
+        !text.IsBoundary(at.Start) || !text.IsBoundary(at.End)) { return ""; }
+    return text.SliceBytes(at.Start, at.End);
+}
+
+check.Site SiteOf(int file, ast.Node node) {
+    return check.Site(file, node.Location.Start, node.Location.End);
+}
+
+ast.Node? PartOf(ast.Tree tree, ast.Node node, string role) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == role) { return tree.Get(edge.Child); }
+    }
+    return None;
+}
+
+// Walk only the ancestry of the reported byte interval. No token matching
+// on source fragments, which may contain comments, escapes or shadowed names.
+ast.Node? Container(ast.Tree tree, check.Site site, string kind) {
+    if (let root = tree.Get(tree.Root)) {
+        var node = root;
+        var result = Option<ast.Node>.None;
+        while (node.Location.Start <= site.Start && node.Location.End >= site.End) {
+            if (node.Kind == kind) { result = Some(node); }
+            var found = false;
+            let edges = node.Children;
+            foreach (let edge in edges) {
+                if (let child = tree.Get(edge.Child)) {
+                    if (child.Location.Start <= site.Start && child.Location.End >= site.End) {
+                        node = child;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) { break; }
+        }
+        return result;
+    }
+    return None;
+}
+
+bool InRole(ast.Tree tree, ast.Node node, string role, check.Site site) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == role) {
+            if (let child = tree.Get(edge.Child)) {
+                if (child.Location.Start <= site.Start && child.Location.End >= site.End) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+string MissingName(ast.Tree tree, check.Site at, string name) {
+    var qualified = name;
+    if (let member = Container(tree, at, "Member")) {
+        if (InRole(tree, member, "name", at)) {
+            if (let owner = PartOf(tree, member, "target")) {
+                if (owner.Kind == "Name") { qualified = $"{owner.Data}.{name}"; }
+            }
+        }
+    }
+    if (let call = Container(tree, at, "Call")) {
+        if (InRole(tree, call, "target", at)) { return $"找不到函数或类型 {qualified}"; }
+    }
+    return $"找不到变量 {qualified}";
+}
+
+check.Site PublicSite(workspace.Snapshot snap, check.Issue issue) {
+    let at = check.ConstantPrimary(issue);
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return at; }
+    let tree = snap.Project.Files[at.File].Tree;
+    if (issue.Code == "E1501" && issue.Reason == "key_required") {
+        if (let collection = Container(tree, at, "Collection")) {
+            foreach (let edge in collection.Children) {
+                if (edge.Role == "item") {
+                    if (let pair = tree.Get(edge.Child)) {
+                        if (let key = PartOf(tree, pair, "key")) { return SiteOf(at.File, key); }
+                    }
+                }
+            }
+        }
+    }
+    return at;
+}
+
+pub string PublicCode(workspace.Snapshot snap, check.Issue issue) {
+    let at = issue.At;
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return Code(issue); }
+    let tree = snap.Project.Files[at.File].Tree;
+    if (issue.Code == "E0201" && issue.Reason == "readonly_access") {
+        if (let stmt = Container(tree, at, "Assign")) {
+            if (InRole(tree, stmt, "target", at)) { return "E0202"; }
+        }
+    }
+    if (issue.Code == "E0101") {
+        if (let destructure = Container(tree, at, "Destructure")) { return "E1202"; }
+        foreach (let kind in ["Function", "TypeDecl", "EnumDecl", "Interface"]) {
+            if (let owner = Container(tree, at, kind)) {
+                if (InRole(tree, owner, "type_param", at)) { return "E1001"; }
+            }
+        }
+    }
+    if (issue.Code == "E0105" && issue.Reason == "recursive_layout") {
+        foreach (let kind in ["TypeDecl", "EnumDecl"]) {
+            if (let owner = Container(tree, at, kind)) {
+                if (let param = PartOf(tree, owner, "type_param")) { return "E1003"; }
+            }
+        }
+    }
+    return Code(issue);
+}
+
+string PermissionSuggestions(workspace.Snapshot snap, Witness witness) {
+    let name = SiteText(snap, witness.At);
+    let effect = $"修改局部副本，原绑定 {name} 的值保持不变";
+    return "[{\"action\":\"allow_mutation\",\"effect\":\"将声明改为 var 会放开写权限\"}," +
+           $"{{\"action\":\"copy_value\",\"effect\":{Q(effect)}}}]";
+}
+
+string AccessMode(string action) {
+    if (action == "borrow_mut" || action == "reserve" || action == "write" || action == "reinitialize") { return "write"; }
+    if (action == "move") { return "move"; }
+    if (action == "read" || action == "borrow") { return "read"; }
+    return "";
+}
+
+string AccessPath(workspace.Snapshot snap, check.World w, check.Site at) {
+    var i = 0;
+    var mode = "";
+    var path = "";
+    while (i < check.ViewAccessCount(w)) {
+        let access = check.ViewAccessAt(w, i);
+        i += 1;
+        if (access.At != at || access.Path == "") { continue; }
+        let current = AccessMode(access.Action);
+        if (current == "") { continue; }
+        path = access.Path;
+        mode = current;
+        if (mode != "read") { break; }
+    }
+    if (mode == "") { return ""; }
+    return $"{{\"site\":{Location(snap, at)},\"path\":{Q(path)},\"mode\":{Q(mode)}}}";
+}
+
+string Cycle(workspace.Snapshot snap, Witness row) {
+    var message = StringBuilder();
+    message.Append("模块循环依赖：");
+    foreach (let link in row.Links) {
+        message.Append(snap.Project.Files[link.File].Module);
+        message.Append(" → ");
+    }
+    message.Append(snap.Project.Files[row.At.File].Module);
+    message.Append(" → ");
+    message.Append(SiteText(snap, row.At));
+    return string.From(move message);
+}
+
+Witness Supplement(workspace.Snapshot snap, check.World w, Witness row) {
+    let at = row.At;
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return row; }
+    let issue = row.Issue;
+    let tree = snap.Project.Files[at.File].Tree;
+    if (row.Code == "E0108" && SiteText(snap, at) == "Length") {
+        if (let member = Container(tree, at, "Member")) {
+            if (let target = PartOf(tree, member, "target")) {
+                if (let expr = check.ViewExpr(w, SiteOf(at.File, target))) {
+                    let ty = check.ViewDisplay(w, expr.Type);
+                    if (ty == "string" || ty == "StringView") {
+                        return row with { Message = $"{ty}.Length 未指定长度单位，请用 ByteLength 获取 UTF-8 字节数，用 RuneCount() 获取 Unicode 标量数。" };
+                    }
+                }
+            }
+        }
+    }
+    if (row.Code == "E0604" && row.Links.Count > 0) {
+        let location = row.Links[0];
+        let def = check.ViewLookup(w, location);
+        if (def >= 0 && snap.Project.Files.IsValidIndex(location.File)) {
+            let symbol = check.ViewSymbolAt(w, def);
+            let module = snap.Project.Files[location.File].Module;
+            if (symbol.Kind == "type" && symbol.Public && module != snap.Project.Files[at.File].Module) {
+                let display = check.ViewDisplay(w, check.ViewDeclAt(w, def).Type);
+                let message = $"{display} 未公开顺序构造，不能在模块外直接构造或用 with 修改";
+                return row with { LinkRole = "type_declaration", Message = message };
+            }
+            if (!symbol.Public && module != snap.Project.Files[at.File].Module) {
+                let message = $"{module} 中的 {symbol.Name} 未公开";
+                return row with { LinkRole = "private_declaration", Message = message };
+            }
+        }
+    }
+    if (row.Code == "E0204" && issue.Related.File >= 0) {
+        let first = AccessPath(snap, w, issue.Related);
+        let second = AccessPath(snap, w, at);
+        if (first != "" && second != "") { return row with { Fields = $",\"paths\":[{first},{second}]" }; }
+    }
+    if (row.Code == "E0202") {
+        if (let call = check.ViewCallAt(w, at.File, at.Start)) {
+            var links = row.Links;
+            foreach (let contract in call.Contracts) { links = [..links, check.ViewLocation(w, contract)]; }
+            return row with { Links = links };
+        }
+    }
+    if (row.Code == "E0603") { return row with { Message = Cycle(snap, row) }; }
+    if (row.Code == "E0104" && issue.Reason == "invalid_payload") {
+        let def = check.ViewLookup(w, issue.Related);
+        if (def >= 0 && check.ViewUnique(w, check.ViewDeclAt(w, def).Type)) {
+            return row with { Code = "E0203", Message = "独占值不能作为普通枚举的载荷" };
+        }
+    }
+    if (row.Code == "E0802" && issue.Reason == "not_throwing_call") {
+        if (let call = check.ViewCallAt(w, at.File, at.Start)) {
+            if (let info = check.ViewType(w, call.Result)) {
+                if (info.Name == "Option") { return row with { Code = "E1101", Message = "可选值不能通过 ? 传播" }; }
+            }
+        }
+    }
+    if (row.Code == "E0902" && row.Links.Count == 0) {
+        if (let fn = Container(tree, at, "Function")) {
+            if (let name = PartOf(tree, fn, "name")) {
+                return row with { Links = [SiteOf(at.File, name)] };
+            }
+        }
+    }
+    if (row.Code == "E0701" || issue.Reason == "missing_fields") { return MissingMembers(snap, w, row); }
+    if (row.Code == "E0802" || row.Code == "E1102") { return ThrowEvidence(snap, w, row); }
+    if (row.Code == "E0106") { return LayoutEvidence(snap, w, row); }
+    return row;
+}

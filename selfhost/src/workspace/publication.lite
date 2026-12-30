@@ -1,0 +1,42 @@
+import semantics.source;
+import std.path;
+
+// Valid for user sources in a disk baseline only. Generation includes the
+// opaque volume/file ID, so a byte-identical replacement is still stale.
+pub string ExpectedGeneration(Snapshot base, string name) throws source.SourceError {
+    if (!base.Candidate && base.Identities.ContainsKey(name) && base.Digests.ContainsKey(name)) {
+        return base.Identities[name] + base.Digests[name];
+    }
+    throw source.SourceError.Failure($"not a disk source {name}");
+}
+
+pub void VerifyWritten(Snapshot base, Snapshot candidate, Dictionary<string, string> written)
+    throws source.SourceError
+{
+    let entry = source.Absolute(base.Root, base.Entry)?;
+    let now = Open(Selection(base, path.ToString(entry)), base.Options)?;
+    if (!candidate.Candidate || !base.Complete || base.Candidate || now.Content != candidate.Content ||
+        candidate.Objects != base.Objects || now.ManifestText != base.ManifestText) {
+        throw source.SourceError.Failure("post-write inputs differ from candidate");
+    }
+    foreach (let directory in base.DirectoryIds) {
+        if ((now.DirectoryIds.TryGet(directory.Key) ?? "") != directory.Value) {
+            throw source.SourceError.Failure($"directory replaced {directory.Key}");
+        }
+    }
+    foreach (let item in base.Identities) {
+        if (let generation = written.TryGet(item.Key)) {
+            if (ExpectedGeneration(now, item.Key)? != generation) {
+                throw source.SourceError.Failure($"post-write file replaced {item.Key}");
+            }
+        } else if ((now.Identities.TryGet(item.Key) ?? "") != item.Value) {
+            throw source.SourceError.Failure($"unmodified input replaced {item.Key}");
+        }
+    }
+    foreach (let file in candidate.Project.Files) {
+        if (let hash = now.Digests.TryGet(file.Path)) {
+            if (hash != candidate.Digests[file.Path]) { throw source.SourceError.Failure($"changed {file.Path}"); }
+        } else { throw source.SourceError.Failure($"missing {file.Path}"); }
+    }
+    CheckWrite(now)?;
+}

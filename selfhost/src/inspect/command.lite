@@ -1,0 +1,244 @@
+import semantics.check;
+import json;
+import semantics.source;
+import std.io;
+import workspace;
+
+type Request {
+    string Kind;
+    string Entry;
+    List<string> Args;
+    bool NoGc;
+    bool All;
+    bool Json;
+    bool V2;
+    int Limit;
+    string Cursor;
+}
+
+int Number(string value) {
+    if (value == "") { return -1; }
+    var i = 0;
+    var n = 0;
+    while (i < value.ByteLength) {
+        let digit = value.ByteAt(i);
+        if (digit < 48 || digit > 57 || n > 214748364 || (n == 214748364 && digit > 55)) { return -1; }
+        n = n * 10 + (digit - 48);
+        i += 1;
+    }
+    return n;
+}
+
+bool Flag(string arg) { return arg != "" && arg.ByteAt(0) == b'-'; }
+
+Request Parse(List<string> args, bool asJson, bool v2) throws source.SourceError {
+    var entry = "";
+    var target = "";
+    var project = false;
+    var limit = -1;
+    var cursor = "";
+    var seen = SetBuilder<string>();
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (!Flag(arg)) {
+            if (arg == "" || entry != "") { throw source.SourceError.Failure("需要一个输入文件或清单"); }
+            entry = arg;
+            continue;
+        }
+        if (!seen.Add(arg)) { throw source.SourceError.Failure($"重复参数 {arg}"); }
+        if (arg == "--json" || arg == "--no-gc" || arg == "--all-targets") { continue; }
+        if (arg != "--project" && arg != "--target" && arg != "--json-version" &&
+            arg != "--max-bytes" && arg != "--cursor") { throw source.SourceError.Failure($"无效参数 {arg}"); }
+        if (i >= args.Count || args[i] == "" || Flag(args[i])) { throw source.SourceError.Failure($"{arg} 缺少值"); }
+        let value = args[i];
+        i += 1;
+        if (arg == "--project") {
+            if (entry != "") { throw source.SourceError.Failure("单文件与 --project 互斥"); }
+            entry = value;
+            project = true;
+        } else if (arg == "--target") { target = value; }
+        else if (arg == "--cursor") { cursor = value; }
+        else if (arg == "--max-bytes") {
+            limit = Number(value);
+            if (limit < 0) { throw source.SourceError.Failure("字节预算应为非负整数"); }
+        } else if (value != "1" && value != "2") {
+            throw source.SourceError.Failure("不支持指定的 --json-version");
+        }
+    }
+    let all = seen.Contains("--all-targets");
+    if (entry == "" || (!project && (all || target != "")) || (all && target != "")) {
+        throw source.SourceError.Failure("请指定单个文件，或指定清单和有效的目标选择");
+    }
+    if (!v2 && (limit >= 0 || cursor != "")) { throw source.SourceError.Failure("分页需要 --json-version 2"); }
+    if (cursor != "" && limit < 0) { throw source.SourceError.Failure("续页游标需要原查询的 --max-bytes"); }
+    var inputs = [entry];
+    if (project) {
+        inputs = ["--project", entry];
+        if (all) { inputs = [..inputs, "--all-targets"]; }
+        if (target != "") { inputs = [..inputs, "--target", target]; }
+    }
+    return Request(args[0], entry, inputs, seen.Contains("--no-gc"), all, asJson, v2, limit, cursor);
+}
+
+int Print(string text, int status, bool error) {
+    if (error) {
+        return match (io.WriteErrorLine(text)) { Ok => status, Err(_) => 2 };
+    }
+    match (io.WriteLine(text)) {
+        Ok => { return match (io.FlushStdout()) { Ok => status, Err(_) => 2 }; }
+        Err(_) => { return 2; }
+    }
+}
+
+int Document(string text, int status) {
+    let canonical = json.Canonical(text);
+    if (canonical == "") { return Print("内部 JSON 报告无效", 2, true); }
+    return Print(canonical, status, false);
+}
+
+string ManifestSite(string message) {
+    // SourceError carries the original manifest name followed by its raw byte offset.
+    var i = message.ByteLength;
+    while (i > 0) {
+        i -= 1;
+        if (message.ByteAt(i) != b' ') { continue; }
+        var start = -1;
+        var invalid = false;
+        if (i + 6 <= message.ByteLength && message.IsBoundary(i + 6) &&
+            message.ViewBytes(i, i + 6).Equals(" byte ")) { start = i + 6; }
+        if (i + 16 <= message.ByteLength && message.IsBoundary(i + 16) &&
+            message.ViewBytes(i, i + 16).Equals(" invalid UTF-8 [")) { start = i + 16; invalid = true; }
+        if (start < 0) { continue; }
+        var j = start;
+        while (j < message.ByteLength && message.ByteAt(j) >= 48 && message.ByteAt(j) <= 57) { j += 1; }
+        let lo = Number(message.SliceBytes(start, j));
+        if (lo < 0) { continue; }
+        var hi = lo;
+        if (invalid) {
+            if (j >= message.ByteLength || message.ByteAt(j) != b',') { continue; }
+            j += 1;
+            let begin = j;
+            while (j < message.ByteLength && message.ByteAt(j) >= 48 && message.ByteAt(j) <= 57) { j += 1; }
+            hi = Number(message.SliceBytes(begin, j));
+            if (hi < lo) { continue; }
+        }
+        var base = i;
+        while (base > 0 && message.ByteAt(base - 1) != b'/' && message.ByteAt(base - 1) != b'\\') { base -= 1; }
+        let name = message.SliceBytes(base, i);
+        return $"{{\"file\":{Q(name)},\"start\":{lo},\"end\":{hi}}}";
+    }
+    return "null";
+}
+
+int Fail(string kind, bool asJson, bool v2, string message, string reason, int required) {
+    if (!asJson) { return Print(message, 2, true); }
+    var header = "\"version\":1";
+    var extra = "";
+    if (v2) {
+        header = $"\"version\":2,\"command\":{Q(kind)},\"resolution\":\"error\"";
+        extra = $",\"reason\":{Q(reason)}";
+        if (required > 0) { header = $"{header},\"required_bytes\":{required}"; }
+    }
+    let row = $"{{\"code\":\"E9001\",\"severity\":\"error\",\"message\":{Q(message)},\"primary\":{ManifestSite(message)},\"related\":[],\"suggestions\":[]{extra}}}";
+    let text = $"{{{header},\"ok\":false,\"diagnostics\":[{row}]}}";
+    return Document(text, 2);
+}
+
+string Position(workspace.Snapshot snap, check.Site at) {
+    if (!snap.Project.Files.IsValidIndex(at.File)) { return snap.Entry; }
+    let file = snap.Project.Files[at.File];
+    var i = 0;
+    var line = 1;
+    var column = 1;
+    while (i < at.Start && i < file.Text.ByteLength) {
+        if (file.Text.ByteAt(i) == 10) { line += 1; column = 1; }
+        else if (file.Text.IsBoundary(i)) { column += 1; }
+        i += 1;
+    }
+    return $"{file.Path}:{line}:{column}";
+}
+
+int Human(Request r, workspace.Snapshot snap, check.World w, bool gc) {
+    if (check.ViewIssueCount(w) == 0 && !check.ViewTruncated(w)) {
+        if (snap.Project.Manifest) { return Print($"{r.Entry} OK", 0, false); }
+        if (gc) { return Print($"{r.Entry} OK (GC)", 0, false); }
+        return Print($"{r.Entry} OK (no GC)", 0, false);
+    }
+    foreach (let witness in Ordered(snap, w, false)) {
+        let issue = witness.Issue;
+        let code = witness.Code;
+        let at = Position(snap, witness.At);
+        let message = witness.Message;
+        if (Print($"{at} error[{code}] {message}", 1, true) == 2) { return 2; }
+        var index = 0;
+        foreach (let link in witness.Links) {
+            if (Print($"  {Position(snap, link)} {LinkName(witness, index)}", 1, true) == 2) { return 2; }
+            index += 1;
+        }
+    }
+    if (Truncated(w)) { return Print("已达到诊断上限，未列出全部错误。", 1, true); }
+    return 1;
+}
+
+bool HasEntry(source.Project project) {
+    foreach (let file in project.Files) {
+        var entry = false;
+        foreach (let name in project.Entries) { if (name == file.Module) { entry = true; } }
+        if (!entry) { continue; }
+        if (let root = file.Tree.Get(file.Tree.Root)) {
+            foreach (let edge in root.Children) {
+                if (edge.Role != "decl") { continue; }
+                if (let node = file.Tree.Get(edge.Child)) {
+                    if (node.Kind != "Function") { continue; }
+                    foreach (let part in node.Children) {
+                        if (part.Role == "name") {
+                            if (let name = file.Tree.Get(part.Child)) { if (name.Data == "Main") { return true; } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+int Inspect(List<string> args, bool asJson, bool v2) throws source.SourceError {
+    let r = Parse(args, asJson, v2)?;
+    var options = Options(r.NoGc);
+    if (r.Kind == "api") {
+        options = "api";
+        if (r.NoGc) { options = "api-no-gc"; }
+    }
+    let snap = workspace.Open(r.Args, options)?;
+    let library = r.Kind == "api" && !snap.Project.Manifest && !HasEntry(snap.Project);
+    let world = check.Analyze(snap.Project, r.NoGc, library);
+    if (!check.ViewValid(world)) {
+        return Fail(r.Kind, r.Json, r.V2, "检查器内部语义记录不一致", "internal_error", 0);
+    }
+    return Report(r, snap, world, library);
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 0 || (args[0] != "check" && args[0] != "api")) { return 2; }
+    let kind = args[0];
+    var asJson = kind == "api";
+    var v2 = false;
+    var i = 1;
+    while (i < args.Count) {
+        if (args[i] == "--json") { asJson = true; }
+        if (args[i] == "--json-version") {
+            asJson = true;
+            v2 = i + 1 >= args.Count || args[i + 1] != "1";
+        }
+        i += 1;
+    }
+    return match (Inspect(args, asJson, v2)) {
+        Ok(status) => status,
+        Err(error) => match (error) {
+            source.SourceError.Failure(message) => Fail(kind, asJson, v2, message, "tool_error", 0),
+            source.SourceError.InvalidUtf8(at) => Fail(kind, asJson, v2, $"invalid UTF-8 [{at.Start},{at.End})", "tool_error", 0)
+        }
+    };
+}

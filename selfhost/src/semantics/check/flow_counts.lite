@@ -1,0 +1,65 @@
+import syntax.ast;
+
+// Only initialized elements count. A capacity, a field reached through a
+// receiver, or a user method with the same name provides no such proof.
+int FlowListCount(World w, FlowGraph g, ast.Node value) {
+    let site = At(g.File, value);
+    if (value.Kind == "Name") {
+        let def = w.Lookup(BodyIdentifier(g.Tree, g.File, value));
+        if (def < 0) { return -1; }
+        if (let n = g.Counts.TryGet(def)) { return n; }
+        return g.Snapshots.TryGet(w.Location(def)) ?? -1;
+    }
+    if (value.Kind == "Call") {
+        if (let n = g.Snapshots.TryGet(site)) { return n; }
+        if (let call = w.Calls.TryGet(site)) {
+            let target = Part(g.Tree, value, "target");
+            if (call.Valid && call.Builtin != "" && target.Kind == "Name" &&
+                (target.Data == "ListBuilder" || target.Data == "List")) { return 0; }
+        }
+    }
+    if (value.Kind == "List") { return CallLength(w, g.Body, value); }
+    return -1;
+}
+
+void FlowCheckIndex(mut World w, FlowGraph g, ast.Node node, ast.Node base) {
+    let name = w.Types.Get(w.TypeOf(At(g.File, base))).Name;
+    if (name != "List" && name != "ListBuilder") { return; }
+    let length = FlowListCount(w, g, base);
+    if (length >= 0) {
+        let index = Part(g.Tree, node, "index");
+        CallOffset(mut w, g.File, index, length, true);
+    }
+}
+
+void FlowListCall(mut World w, mut FlowGraph g, ast.Node node, ast.Node target) {
+    let base = Part(g.Tree, target, "target");
+    let kind = w.Types.Get(w.TypeOf(At(g.File, base))).Name;
+    if (kind != "ListBuilder" && kind != "List") { return; }
+    let method = Part(g.Tree, target, "name");
+    let name = method.Data;
+    let n = FlowListCount(w, g, base);
+    if (name == "Get" || name == "Set") {
+        if (n >= 0) {
+            let arg = Part(g.Tree, node, "arg");
+            let index = Part(g.Tree, arg, "value");
+            CallOffset(mut w, g.File, index, n, true);
+        }
+        return;
+    }
+    if (kind != "ListBuilder") { return; }
+    if (name == "ToList" && n >= 0) { g.Snapshots.Upsert(At(g.File, node), n); }
+    if (base.Kind != "Name") { return; }
+    let def = w.Lookup(BodyIdentifier(g.Tree, g.File, base));
+    if (def < 0) { return; }
+    if (name == "Clear") { g.Counts.Upsert(def, 0); }
+    if (name == "Add" && n >= 0) { g.Counts.Upsert(def, n + 1); }
+    if (name == "RemoveLast") {
+        if (n == 0) {
+            let at = CallWord(w, g.File, method);
+            w.Error(at, "E1302", "list_bounds", Absent());
+            g.Counts.Remove(def);
+        }
+        if (n > 0) { g.Counts.Upsert(def, n - 1); }
+    }
+}

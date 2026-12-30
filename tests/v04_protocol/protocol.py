@@ -304,11 +304,11 @@ def check_selfhost(case, rows, owners, declarations):
             calls.add((row["module"], decl["module"], decl["name"]))
     if "lexer" in targets:
         check(("cmd.lexer", "syntax.scanner", "Next") in calls, "missing lexer Next call")
-    if set(targets) & {"parser", "resolver", "checker", "native"}:
+    if set(targets) & {"parser", "resolver", "checker", "native", "lite"}:
         check(("syntax.parse", "syntax.scanner", "Next") in calls, "missing parser Next call")
     if "resolver" in targets:
         check(("cmd.resolver", "semantics.source", "Load") in calls, "missing resolver Load call")
-    if set(targets) & {"resolver", "checker", "native"}:
+    if set(targets) & {"resolver", "checker", "native", "lite"}:
         check(("semantics.source", "syntax.parse", "Parse") in calls, "missing source Parse call")
     if "checker" in targets:
         check(("cmd.checker", "semantics.source", "Load") in calls, "missing checker Load call")
@@ -317,5 +317,16 @@ def check_selfhost(case, rows, owners, declarations):
     if "native" in targets:
         check(("cmd.native", "driver", "Run") in calls, "missing native driver call")
         check(("driver", "semantics.source", "Load") in calls, "missing native source load")
-        check(("driver", "semantics.check", "Generate") in calls, "missing in-process generation")
+        api = "backend" if "lite" in entries else "semantics.check"
+        check(("driver", api, "Generate") in calls, "missing in-process generation")
         check("native" in reached.get("semantics.resolve", []), "native did not include name resolution")
+    if "lite" in entries:
+        for name in ("resolver", "checker"):
+            check(name not in reached.get("backend", []), f"{name} unexpectedly loads emission")
+        if "lite" in targets:
+            for module, function in (("driver", "BuildProject"), ("inspect", "Run"), ("query", "Run"),
+                                     ("changes", "Run"), ("rebuild", "Run")):
+                check(("cmd.lite", module, function) in calls, f"missing lite -> {module}.{function}")
+            for function in ("RequireCheckedTarget", "Lower", "Emit"):
+                check(("driver", "backend", function) in calls, f"missing driver -> backend.{function}")
+            check(("query", "semantics.check", "Analyze") in calls, "query missing direct analysis")

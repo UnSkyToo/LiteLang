@@ -1,0 +1,168 @@
+import json;
+import semantics.check;
+import syntax.scanner;
+
+string NameImport(check.World w, int row) {
+    let edge = check.ViewImportAt(w, row);
+    let p = check.ViewProject(w);
+    let at = NameCoords(p, edge.File, edge.Start, edge.End);
+    let path = json.Quote(edge.Path);
+    let alias = json.Quote(edge.Alias);
+    let targets = NameTargets(p, edge.File);
+    return $"{{{at},\"path\":{path},\"alias\":{alias},\"state\":\"{edge.State}\",\"targets\":{targets}}}";
+}
+
+// Resolved edges are the only ones we can traverse. Keep missing and
+// damaged imports in the direct list with their source locations.
+string NameModules(check.World w, int file) {
+    let p = check.ViewProject(w);
+    var edges = DictionaryBuilder<string, List<int>>();
+    var i = 0;
+    while (i < check.ViewImportCount(w)) {
+        let edge = check.ViewImportAt(w, i);
+        let unit = p.Files[edge.File].Module;
+        let prior = edges.TryGet(unit) ?? List<int>();
+        edges.Upsert(unit, [..prior, i]);
+        i += 1;
+    }
+    var rows = ListBuilder<string>();
+    i = 0;
+    while (i < p.Files.Count) {
+        let first = i;
+        let name = p.Files[i].Module;
+        var paths = ListBuilder<string>();
+        while (i < p.Files.Count && p.Files[i].Module == name) {
+            paths.Add(p.Files[i].Path);
+            i += 1;
+        }
+        if (file >= 0 && name != p.Files[file].Module) { continue; }
+        var imports = ListBuilder<string>();
+        var seen = SetBuilder<string>();
+        var queue = ListBuilder<string>();
+        seen.Add(name);
+        queue.Add(name);
+        var j = 0;
+        while (j < queue.Count) {
+            let unit = queue[j];
+            if (let outgoing = edges.TryGet(unit)) {
+                foreach (let row in outgoing) {
+                    if (j == 0) { imports.Add(NameImport(w, row)); }
+                    let edge = check.ViewImportAt(w, row);
+                    if (edge.State == "resolved" && seen.Add(edge.Path)) { queue.Add(edge.Path); }
+                }
+            }
+            j += 1;
+        }
+        var transitive = ListBuilder<string>();
+        // Use the loader's module order, independent of traversal order.
+        var previous = "";
+        foreach (let input in p.Files) {
+            if (input.Module != previous && input.Module != name && seen.Contains(input.Module)) {
+                transitive.Add(input.Module);
+            }
+            previous = input.Module;
+        }
+        let unitName = json.Quote(name);
+        let files = json.Strings(List<string>.From(move paths));
+        let direct = NameArray(imports);
+        let reach = json.Strings(List<string>.From(move transitive));
+        let targets = NameTargets(p, first);
+        rows.Add($"{{\"module\":{unitName},\"files\":{files},\"imports\":{direct},\"transitive\":{reach},\"targets\":{targets}}}");
+    }
+    return NameArray(rows);
+}
+
+// Only a single dot (plus trivia) joins a qualifier to this use. Recovered
+// tokens from a different expression cannot supply an alias.
+bool NameDot(string gap) {
+    var cursor = scanner.CreateCursor();
+    var dot = false;
+    while (true) {
+        match (scanner.Next(gap, mut cursor)) {
+            Err(error) => { return false; }
+            Ok(step) => {
+                match (step) {
+                    scanner.LexStep.End(at) => { return dot; }
+                    scanner.LexStep.Found(token) => {
+                        let span = token.Location;
+                        if (dot || !gap.ViewBytes(span.Start, span.End).Equals(".")) { return false; }
+                        dot = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+int NameQualifier(check.World w, int hit, int dest) {
+    if (dest >= 0 && check.ViewKind(w, dest) == "alias") { return dest; }
+    if (hit < 0) { return -1; }
+    let item = check.ViewUseAt(w, hit);
+    var end = -1;
+    var alias = -1;
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let u = check.ViewUseAt(w, i);
+        if (u.File == item.File && u.End <= item.Start && u.End >= end) {
+            end = u.End;
+            alias = -1;
+            if (u.Role == "qualifier") { alias = u.Definition; }
+        }
+        i += 1;
+    }
+    if (alias < 0) { return -1; }
+    let text = check.ViewProject(w).Files[item.File].Text;
+    if (NameDot(text.SliceBytes(end, item.Start))) { return alias; }
+    return -1;
+}
+
+string NameExplain(check.World w, int hit, int def, string status) {
+    if (hit < 0 && def < 0) { return ""; }
+    let p = check.ViewProject(w);
+    var at = check.ViewLocation(w, def);
+    var dest = def;
+    if (hit >= 0) {
+        let u = check.ViewUseAt(w, hit);
+        at = check.Site(u.File, u.Start, u.End);
+        if (dest < 0 && status != "ambiguous") { dest = NameBound(w, hit).Def; }
+    }
+    var scopes = ListBuilder<NameOrder>();
+    var i = 0;
+    while (i < check.ViewScopeCount(w)) {
+        let frame = check.ViewScopeAt(w, i);
+        if (frame.File == at.File && frame.Start <= at.Start && frame.End >= at.End &&
+            (frame.Kind == "function" || frame.Kind == "block" || frame.Kind == "arm")) {
+            scopes.Add(NameOrder(frame.File, frame.End - frame.Start, 0, "", "", i));
+        }
+        i += 1;
+    }
+    var path = ListBuilder<string>();
+    foreach (let row in NameOrdered(move scopes)) {
+        let frame = check.ViewScopeAt(w, row);
+        let place = NamePlace(p, frame.File, frame.Start, frame.End);
+        path.Add($"{{\"kind\":\"{frame.Kind}\",\"scope\":{place}}}");
+    }
+    let file = json.Quote(p.Files[at.File].Path);
+    let unit = json.Quote(p.Files[at.File].Module);
+    path.Add($"{{\"file\":{file},\"module\":{unit}}}");
+    let alias = NameQualifier(w, hit, dest);
+    if (alias >= 0) {
+        let row = check.ViewAliasImport(w, alias);
+        if (row >= 0) {
+            let edge = NameImport(w, row);
+            let s = check.ViewLocation(w, alias);
+            let place = NamePlace(p, s.File, s.Start, s.End);
+            path.Add($"{{\"import\":{edge},\"alias_definition\":{place}}}");
+        }
+    }
+    if (dest >= 0) {
+        let s = check.ViewSymbolAt(w, dest);
+        let region = check.ViewScopeAt(w, check.ViewSymbolScope(w, dest));
+        var scope = NamePlace(p, region.File, region.Start, region.End);
+        if (region.Kind == "module") { scope = NamePlace(p, s.File, 0, p.Files[s.File].Text.ByteLength); }
+        let definition = NamePlace(p, s.File, s.Start, s.End);
+        let owner = json.Quote(p.Files[s.File].Module);
+        path.Add($"{{\"kind\":\"{s.Kind}\",\"scope\":{scope},\"module\":{owner},\"definition\":{definition},\"public\":{s.Public}}}");
+    }
+    return NameArray(path);
+}

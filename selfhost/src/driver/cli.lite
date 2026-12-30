@@ -1,5 +1,5 @@
 import semantics.source;
-import semantics.check;
+import backend;
 import std.ascii;
 
 type Request {
@@ -14,6 +14,15 @@ type Request {
 
     bool Has(string flag) {
         return this.Flags.ContainsKey(flag);
+    }
+
+    bool Legacy() {
+        foreach (let item in this.Flags) {
+            let key = item.Key;
+            if (key != "--project" && key != "--target" && key != "--no-gc" &&
+                key != "--json" && key != "--json-version" && key != "--test-runtime") { return false; }
+        }
+        return !this.Query;
     }
 
     string Emit() {
@@ -64,6 +73,10 @@ bool Parameter(string arg, bool query) {
 }
 
 Request Parse(List<string> args) throws Fault {
+    return ParseCommand(args, false)?;
+}
+
+Request ParseCommand(List<string> args, bool full) throws Fault {
     if (args.Count == 0 || (args[0] != "build" && args[0] != "mir")) {
         throw Fault.Invalid("expected build or mir");
     }
@@ -81,13 +94,13 @@ Request Parse(List<string> args) throws Fault {
             file = arg;
         } else {
             var value = "true";
-            if (Parameter(arg, query)) {
+            if (Parameter(arg, query) || (full && (arg == "--cache-bytes" || arg == "--cursor" || arg == "--max-bytes"))) {
                 if (i == args.Count || args[i] == "" || Starts(args[i], "--")) {
                     throw Fault.Invalid($"missing {arg} value");
                 }
                 value = args[i];
                 i += 1;
-            } else if (!Switch(arg, query)) {
+            } else if (!Switch(arg, query) && !(full && (arg == "--all-targets" || arg == "--timings"))) {
                 throw Fault.Invalid($"unexpected argument {arg}");
             }
             if (!flags.TryAdd(arg, value)) { throw Fault.Invalid($"duplicate {arg}"); }
@@ -96,11 +109,22 @@ Request Parse(List<string> args) throws Fault {
     let options = Dictionary<string, string>.From(move flags);
     let project = options.TryGet("--project") ?? "";
     let target = options.TryGet("--target") ?? "";
-    if ((project == "") != (target == "") || (project == "") == (file == "")) {
-        throw Fault.Invalid("expected file.lite or --project lite.toml --target name");
+    let all = options.ContainsKey("--all-targets");
+    if ((project == "") != (target == "" && !all) || (project == "") == (file == "") || (all && target != "")) {
+        throw Fault.Invalid("expected file.lite or --project lite.toml with --target name or --all-targets");
     }
     let r = Request(query, options.TryGet("--project") ?? file, target, options);
-    if (r.Value("--json-version", "2") != "2") { throw Fault.Invalid("expected JSON version 2"); }
+    if (r.Value("--json-version", "2") != "2" && !(full && r.Legacy() && r.Value("--json-version", "") == "1")) {
+        throw Fault.Invalid("expected JSON version 2");
+    }
+    if (full) {
+        if (query || ((r.Has("--cursor") || r.Has("--max-bytes")) && !r.Has("--plan")) ||
+            (r.Has("--cursor") && !r.Has("--max-bytes"))) {
+            throw Fault.Invalid("pagination requires build --plan --max-bytes");
+        }
+        Number(r.Value("--cache-bytes", "1073741824"))?;
+        Number(r.Value("--max-bytes", "4096"))?;
+    }
     if (r.Has("--emit") && r.Emit() != "llvm-ir" && r.Emit() != "obj" && r.Emit() != "mir") {
         throw Fault.Invalid("expected --emit llvm-ir|obj|mir");
     }
@@ -117,11 +141,16 @@ Request Parse(List<string> args) throws Fault {
     return r;
 }
 
-check.NativeOptions Options(Request r, source.BuildConfig config) throws Fault {
+backend.NativeOptions Options(Request r, source.BuildConfig config) throws Fault {
     let offset = Number(r.Value("--offset", "0"))?;
-    let budget = Number(r.Value("--max-bytes", "4096"))?;
+    var budget = 4096;
+    var cursor = "";
+    if (r.Query) {
+        budget = Number(r.Value("--max-bytes", "4096"))?;
+        cursor = r.Value("--cursor", "");
+    }
     if (budget == 0) { throw Fault.Invalid("expected positive --max-bytes"); }
-    return check.NativeOptions(config.NoGc, r.Has("--test-runtime"), r.Value("--debug", "") == "lines",
+    return backend.NativeOptions(config.NoGc, r.Has("--test-runtime"), r.Value("--debug", "") == "lines",
         r.Value("--mir-opt", "on") == "on", r.Emit() == "mir", r.Value("--file", ""), offset,
-        budget, r.Value("--cursor", ""), "");
+        budget, cursor, "");
 }

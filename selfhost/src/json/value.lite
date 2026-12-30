@@ -1,0 +1,123 @@
+import std.ascii;
+
+// Children are local indices in one immutable document. A view owns its
+// source and the row list, and can outlive the parser without re-parsing.
+type Row {
+    string Kind;
+    string Text;
+    int Start;
+    int End;
+    List<string> Keys;
+    List<int> Items;
+}
+
+pub type Value {
+    pub string Kind;
+    pub string Text;
+    string Source;
+    List<Row> Rows;
+    int Id;
+
+    pub string Raw() {
+        if (this.Id < 0) { return ""; }
+        let row = this.Rows[this.Id];
+        return this.Source.SliceBytes(row.Start, row.End);
+    }
+
+    pub int Count() {
+        if (this.Id < 0) { return 0; }
+        return this.Rows[this.Id].Items.Count;
+    }
+
+    pub List<string> Keys() {
+        if (this.Kind != "object") { return List<string>(); }
+        return this.Rows[this.Id].Keys;
+    }
+
+    pub Value At(int index) {
+        if (this.Kind != "array" || index < 0 || index >= this.Count()) { return Missing(); }
+        return Select(this.Source, this.Rows, this.Rows[this.Id].Items[index]);
+    }
+
+    pub Value Get(string key) {
+        if (this.Kind != "object") { return Missing(); }
+        let row = this.Rows[this.Id];
+        var i = 0;
+        while (i < row.Keys.Count) {
+            if (row.Keys[i] == key) { return Select(this.Source, this.Rows, row.Items[i]); }
+            i += 1;
+        }
+        return Missing();
+    }
+
+    // Accumulating negative values also handles INT_MIN without overflow.
+    pub int? Integer() {
+        if (this.Kind != "number") { return None; }
+        let negative = this.Text.ByteAt(0) == b'-';
+        var limit = 7;
+        var i = 0;
+        if (negative) { limit = 8; i = 1; }
+        var result = 0;
+        while (i < this.Text.ByteLength) {
+            let ch = this.Text.ByteAt(i);
+            if (!ascii.IsDigit(ch)) { return None; }
+            let n = ch - b'0';
+            if (result < -214748364 || (result == -214748364 && n > limit)) { return None; }
+            result = result * 10 - n;
+            i += 1;
+        }
+        if (negative) { return Some(result); }
+        return Some(-result);
+    }
+}
+
+Value Select(string text, List<Row> rows, int id) {
+    let row = rows[id];
+    return Value(row.Kind, row.Text, text, rows, id);
+}
+
+Value Missing() {
+    return Value("", "", "", List<Row>(), -1);
+}
+
+pub string Quote(string text) {
+    var result = StringBuilder();
+    result.Append("\"");
+    var start = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        if (c < 32 || c == b'"' || c == b'\\') {
+            result.Append(text.SliceBytes(start, i));
+            if (c == b'"') { result.Append("\\\""); }
+            else if (c == b'\\') { result.Append("\\\\"); }
+            else if (c == 8) { result.Append("\\b"); }
+            else if (c == 9) { result.Append("\\t"); }
+            else if (c == 10) { result.Append("\\n"); }
+            else if (c == 12) { result.Append("\\f"); }
+            else if (c == 13) { result.Append("\\r"); }
+            else {
+                let hex = "0123456789abcdef";
+                result.Append($"\\u00{hex.CharAtByte(c / 16)}{hex.CharAtByte(c % 16)}");
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    result.Append(text.SliceBytes(start, i));
+    result.Append("\"");
+    return string.From(move result);
+}
+
+pub string Strings(List<string> items) {
+    var result = StringBuilder();
+    result.Append("[");
+    var first = true;
+    foreach (let item in items) {
+        if (!first) { result.Append(","); }
+        result.Append(Quote(item));
+        first = false;
+    }
+    result.Append("]");
+    return string.From(move result);
+}

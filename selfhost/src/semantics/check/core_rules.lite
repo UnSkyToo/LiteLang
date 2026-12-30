@@ -1,0 +1,16 @@
+import syntax.ast;
+
+// Shared rules for specialization, layout and lowering. Keep definition
+// lookup and the interpretation of source operands in the checker.
+pub int? CoreBodyDigits(string text) { return BodyDigits(text); }
+pub Site CoreBodyIdentifier(ast.Tree tree, int file, ast.Node node) { return BodyIdentifier(tree, file, node); }
+pub bool CoreBodyMinimum(string digits) { return BodyMinimum(digits); }
+pub bool CoreBodyNone(ast.Node expr) { return BodyNone(expr); }
+pub Site CoreBodyVariantSite(int file, ast.Node node) { return BodyVariantSite(file, node); }
+pub bool CoreCallBuilder(string n) { return CallBuilder(n); }
+pub ast.Node CoreCallLeaf(ast.Tree tree, ast.Node node) { return CallLeaf(tree, node); }
+pub bool CoreCallList(string n) { return CallList(n); }
+pub bool CoreCallMap(string n) { return CallMap(n); }
+pub bool CoreCallSet(string n) { return CallSet(n); }
+pub bool CoreDeclShared(TypeInfo info) { return DeclShared(info); }
+pub bool CoreDeclView(TypeInfo info) { return DeclView(info); }

@@ -1,0 +1,191 @@
+import semantics.check;
+import syntax.ast;
+import workspace;
+import json;
+
+bool Mentions(check.World w, check.Ty ty, int param) {
+    if (let info = check.ViewType(w, ty)) {
+        if (info.Def == param) { return true; }
+        foreach (let arg in info.Args) { if (Mentions(w, arg, param)) { return true; } }
+    }
+    return false;
+}
+
+// A conflict names a parameter only if the two arguments at this exact
+// call share one declaration. Receiver and method parameters are distinct.
+string ConflictParameter(workspace.Snapshot snap, check.World w, check.Issue issue) {
+    let at = issue.At;
+    if (issue.Related.File != at.File) { return ""; }
+    let tree = snap.Project.Files[at.File].Tree;
+    let span = check.Site(at.File, issue.Related.Start, at.End);
+    if (let node = Container(tree, span, "Call")) {
+        if (let call = check.ViewCall(w, SiteOf(at.File, node))) {
+            if (call.Def < 0) { return ""; }
+            let d = check.ViewDeclAt(w, call.Def);
+            var first = -1;
+            var second = -1;
+            var i = 0;
+            foreach (let edge in node.Children) {
+                if (edge.Role != "arg") { continue; }
+                if (let arg = tree.Get(edge.Child)) {
+                    if (InRole(tree, arg, "value", issue.Related)) { first = i; }
+                    if (InRole(tree, arg, "value", at)) { second = i; }
+                }
+                i += 1;
+            }
+            if (!d.Inputs.IsValidIndex(first) || !d.Inputs.IsValidIndex(second)) { return ""; }
+            var found = -1;
+            foreach (let param in d.Params) {
+                if (Mentions(w, d.Inputs[first].Type, param) && Mentions(w, d.Inputs[second].Type, param)) {
+                    if (found >= 0) { return ""; }
+                    found = param;
+                }
+            }
+            if (found >= 0) { return $",\"type_parameter\":{Location(snap, check.ViewLocation(w, found))}"; }
+        }
+    }
+    return "";
+}
+
+string Tail(string name) {
+    var i = name.ByteLength;
+    while (i > 0 && name.ByteAt(i - 1) != b'.') { i -= 1; }
+    return name.SliceBytes(i, name.ByteLength);
+}
+
+Witness MissingMembers(workspace.Snapshot snap, check.World w, Witness row) {
+    let at = row.At;
+    let tree = snap.Project.Files[at.File].Tree;
+    let record = row.Issue.Reason == "missing_fields";
+    var node = Container(tree, at, "MatchExpr");
+    if (let outer = Container(tree, at, "MatchStmt")) {
+        if (SiteOf(at.File, outer) == at) { node = Some(outer); }
+    }
+    if (record) { node = Container(tree, at, "Destructure"); }
+    if (let parent = node) {
+        var present = SetBuilder<string>();
+        var builtin = List<string>();
+        var owner = -1;
+        var subject = at;
+        foreach (let edge in parent.Children) {
+            if (let child = tree.Get(edge.Child)) {
+                if (edge.Role == "arm") {
+                    if (let pattern = PartOf(tree, child, "pattern")) {
+                        let name = Tail(pattern.Data);
+                        if (pattern.Data != "Some" && pattern.Data != "None") { present.Add(name); }
+                    }
+                }
+                if (edge.Role == "field") {
+                    if (let field = PartOf(tree, child, "name")) { present.Add(field.Data); }
+                }
+                if (edge.Role == "subject" || edge.Role == "value") {
+                    subject = SiteOf(at.File, child);
+                    if (let expr = check.ViewExpr(w, subject)) {
+                        if (let info = check.ViewType(w, expr.Type)) {
+                            owner = info.Def;
+                            if (info.Name == "Option") { builtin = ["Some", "None"]; }
+                            if (info.Name == "InsertResult") { builtin = ["Inserted", "Existing"]; }
+                        }
+                    }
+                    if (let call = check.ViewCall(w, subject)) {
+                        if (call.Throws != check.ViewUnknown()) { builtin = ["Ok", "Err"]; }
+                    }
+                }
+            }
+        }
+        let first = check.ViewLookup(w, row.Issue.Related);
+        if (check.ViewKind(w, first) == "field" || check.ViewKind(w, first) == "variant") {
+            owner = check.ViewDeclAt(w, first).Owner;
+        }
+        var names = ListBuilder<string>();
+        var links = ListBuilder<check.Site>();
+        if (builtin.Count > 0) {
+            foreach (let name in builtin) {
+                if (!present.Contains(name)) { names.Add(name); links.Add(subject); }
+            }
+        } else if (owner >= 0) {
+            foreach (let id in check.ViewDeclAt(w, owner).Members) {
+                let kind = check.ViewKind(w, id);
+                if (kind != "field" && kind != "variant") { continue; }
+                let name = check.ViewName(w, id);
+                if (!present.Contains(name)) { names.Add(name); links.Add(check.ViewLocation(w, id)); }
+            }
+        }
+        if (names.Count > 0) {
+            var key = "missing_variants";
+            if (record) { key = "missing_fields"; }
+            let values = json.Strings(List<string>.From(move names));
+            return row with { Fields = $",{Q(key)}:{values}", Links = List<check.Site>.From(move links) };
+        }
+    }
+    return row;
+}
+
+Witness ThrowEvidence(workspace.Snapshot snap, check.World w, Witness row) {
+    let at = row.Issue.At;
+    if (let call = check.ViewCallAt(w, at.File, at.Start)) {
+        if (call.Body < 0 || call.Throws == check.ViewUnknown()) { return row; }
+        let frame = check.ViewBodyAt(w, call.Body);
+        let actual = check.ViewDisplay(w, call.Throws);
+        let expected = check.ViewDisplay(w, frame.Throws);
+        var fields = $",\"actual_type\":{Q(actual)},\"expected_type\":{Nullable(expected)}";
+        if (call.Def >= 0) {
+            let decl = check.ViewDeclAt(w, call.Def);
+            let site = check.ViewLocation(w, call.Def);
+            let tree = snap.Project.Files[site.File].Tree;
+            var end = decl.Node.Location.End;
+            if (let body = PartOf(tree, decl.Node, "body")) { end = body.Location.Start; }
+            let text = snap.Project.Files[site.File].Text;
+            while (end > decl.Node.Location.Start && text.ByteAt(end - 1) <= 32) { end -= 1; }
+            let signature = text.SliceBytes(decl.Node.Location.Start, end);
+            fields = $"{fields},\"callee_signature\":{Q(signature)}";
+        }
+        if (let info = check.ViewType(w, frame.Throws)) {
+            if (info.Def >= 0) {
+                var choices = ListBuilder<string>();
+                foreach (let variant in check.ViewDeclAt(w, info.Def).Members) {
+                    if (check.ViewKind(w, variant) != "variant" || check.ViewDeclAt(w, variant).Type != call.Throws) { continue; }
+                    let name = $"{expected}.{check.ViewName(w, variant)}";
+                    let site = Location(snap, check.ViewLocation(w, variant));
+                    choices.Add($"{{\"name\":{Q(name)},\"site\":{site}}}");
+                }
+                if (choices.Count > 0) { fields = $"{fields},\"candidates\":{Join(List<string>.From(move choices))}"; }
+            }
+        }
+        return row with { Fields = fields };
+    }
+    return row;
+}
+
+// Recover the outer immutable owners by declaration identity, including
+// private fields in other files. Never follow an edge twice on a cycle.
+Witness LayoutEvidence(workspace.Snapshot snap, check.World w, Witness row) {
+    var current = check.ViewLookup(w, row.Issue.Related);
+    if (current < 0) { return row; }
+    var path = check.ViewName(w, current);
+    var seen = SetBuilder<int>();
+    while (seen.Add(current)) {
+        var next = -1;
+        var i = 0;
+        while (i < check.ViewSymbolCount(w)) {
+            let id = i;
+            i += 1;
+            if (check.ViewKind(w, id) != "field") { continue; }
+            let d = check.ViewDeclAt(w, id);
+            if (d.Owner < 0 || check.ViewDeclAt(w, d.Owner).Mutable) { continue; }
+            let at = check.ViewLocation(w, id);
+            if (seen.Count == 1) {
+                if (at.File != row.At.File || d.Node.Location.Start > row.At.Start || d.Node.Location.End < row.At.End) { continue; }
+            }
+            if (let field = check.ViewType(w, d.Type)) {
+                if (field.Def != current || seen.Contains(d.Owner)) { continue; }
+                next = d.Owner;
+                path = $"{check.ViewName(w, next)}.{check.ViewName(w, id)} → {path}";
+                break;
+            }
+        }
+        if (next < 0) { break; }
+        current = next;
+    }
+    return row with { Message = $"不可变类型不能包含可变状态：{path}" };
+}

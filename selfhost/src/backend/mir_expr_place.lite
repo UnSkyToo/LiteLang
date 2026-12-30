@@ -1,0 +1,140 @@
+import semantics.check;
+import syntax.ast;
+
+MPlace MExprAddress(check.CoreInput w, mut MBuilder b, check.Site at, check.Ty t) {
+    let instance = MTarget(w, b, at, true);
+    if (instance < 0 || instance >= w.InstanceCount()) {
+        b.Fail(at, "missing address instance");
+        return MNone();
+    }
+    let body = w.InstanceAt(instance).Body;
+    var args = ListBuilder<MArg>();
+    if (w.BodyAt(body).Parent >= 0) {
+        // This is also the order used to initialize MStorage.Capture.
+        foreach (let item in w.ClosureCaptures()) {
+            if (item.Body != body) { continue; }
+            let p = MFind(b, item.Def);
+            if (!MPresent(p)) {
+                b.Fail(item.At, "missing captured location");
+                return MNone();
+            }
+            if (item.Mode == "mut") { args.Add(MMut(p)); }
+            else { args.Add(MRead(p)); }
+        }
+    }
+    return MExprResult(mut b, t, MOp.Address(instance), List<MArg>.From(move args), at, "address");
+}
+
+MPlace MExprVariant(check.CoreInput w, mut MBuilder b, check.Site at, check.Ty t, string name, List<MArg> args) {
+    let tag = MTag(w, t, name);
+    if (tag < 0) {
+        b.Fail(at, "missing variant tag");
+        return MNone();
+    }
+    return MExprResult(mut b, t, MOp.Variant(tag), args, at, "variant");
+}
+
+MPlace MExprReference(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Ty t) {
+    let at = check.At(b.File, node);
+    if (node.Kind == "Lambda") { return MExprAddress(w, mut b, at, t); }
+    let leaf = check.CoreCallLeaf(b.Tree, node);
+    let def = w.Lookup(check.CoreBodyIdentifier(b.Tree, b.File, leaf));
+    if (w.Kind(def) == "function") { return MExprAddress(w, mut b, at, t); }
+    if (node.Kind == "Name") {
+        if (def < 0 && check.CoreBodyNone(node)) { return MExprVariant(w, mut b, at, t, "None", []); }
+        let p = MFind(b, def);
+        if (!MPresent(p) || p.Type != t) { b.Fail(at, "missing or incompatible binding"); }
+        return p;
+    }
+    let base = check.Part(b.Tree, node, "target");
+    // A static variant qualifier is a type name, never a receiver value.
+    if (!check.Known(w.TypeOf(check.At(b.File, base)))) {
+        return MExprVariant(w, mut b, at, t, leaf.Data, []);
+    }
+    let receiver = MExpr(mut w, mut b, base);
+    return MExprField(mut w, mut b, receiver, leaf, at);
+}
+
+// Reuse the selected field identity. Substitute against the *receiver*
+// rather than the enclosing instance, including for a flattened ?. field.
+MPlace MExprField(mut check.CoreInput w, mut MBuilder b, MPlace receiver, ast.Node leaf, check.Site at) {
+    if (!MPresent(receiver)) { return MNone(); }
+    let site = w.Word(b.File, leaf);
+    let name = leaf.Data;
+    let info = w.Info(receiver.Type);
+    var base = receiver;
+    if (info.Name == "Shared") {
+        base = MProject(receiver, MProjection.Deref, info.Args[0]);
+    }
+    if (let binding = w.Bound(site)) {
+        if (w.Kind(binding.Def) == "field") {
+            let field = MField(w, base.Type, binding.Def);
+            if (field < 0) {
+                b.Fail(site, "field outside receiver");
+                return MNone();
+            }
+            let owner = w.Info(base.Type);
+            let params = w.Get(owner.Def).Params;
+            let raw = w.Get(binding.Def).Type;
+            let t = w.Sub(raw, params, owner.Args);
+            return MProject(base, MProjection.Field(field), t);
+        }
+        if (binding.Builtin != "") {
+            if (info.Name == "KeyValuePair") {
+                var field = 0;
+                if (name == "Value") { field = 1; }
+                return MProject(base, MProjection.Field(field), info.Args[field]);
+            }
+            let t = w.Basic("int");
+            if (info.Name == "ByteError" || info.Name == "ScalarError") {
+                return MProject(base, MProjection.Field(0), t);
+            }
+            let op = MOp.Invoke(MCallee.Builtin(name));
+            return MExprResult(mut b, t, op, [MRead(receiver)], at, "property");
+        }
+    }
+    b.Fail(site, "missing checked member binding");
+    return MNone();
+}
+
+MPlace MLeft(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
+    if (node.Kind == "Name") { return MExpr(mut w, mut b, node); }
+    if (node.Kind == "Member") {
+        let base = check.Part(b.Tree, node, "target");
+        let leaf = check.Part(b.Tree, node, "name");
+        let at = check.At(b.File, node);
+        let origin = check.At(b.File, base);
+        let receiver = MLeft(mut w, mut b, base);
+        if (w.Info(receiver.Type).Name == "Shared") {
+            // The RHS can allocate. Keep the selected heap owner reachable
+            // and stable until the store, even if another handle changes.
+            let saved = MExprSave(mut b, receiver, origin);
+            return MExprField(mut w, mut b, saved, leaf, at);
+        }
+        return MExprField(mut w, mut b, receiver, leaf, at);
+    }
+    b.Fail(check.At(b.File, node), "expected writable name or field");
+    return MNone();
+}
+
+MPlace MExprWith(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
+    let tree = b.Tree;
+    let file = b.File;
+    let base = check.Part(tree, node, "target");
+    let original = MExpr(mut w, mut b, base);
+    let result = MExprSave(mut b, original, check.At(file, base));
+    // Only the fresh snapshot changes. Partial updates are still covered
+    // by its single cleanup duty when a later initializer exits early.
+    foreach (let edge in node.Children) {
+        if (edge.Role != "field") { continue; }
+        let update = check.Child(tree, edge.Child);
+        let at = check.At(file, update);
+        let leaf = check.Part(tree, update, "name");
+        let field = MExprField(mut w, mut b, result, leaf, at);
+        let value = MExprInput(mut w, mut b, check.Part(tree, update, "value"));
+        if (b.Current < 0 || b.Failure != "") { return MNone(); }
+        let arg = MTake(b, value);
+        b.Emit(MOp.Replace, field, [arg], at, "field_update");
+    }
+    return result;
+}

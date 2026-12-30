@@ -44,7 +44,7 @@ void CheckImage(path.Path file, bool dll) throws Fault {
         Dword(bytes, pe)? != 17744 || Word(bytes, pe + 4)? != 34404 ||
         Word(bytes, pe + 24)? != 523 || bytes[pe + 22] / 2 % 2 != 1 ||
         (bytes[pe + 23] / 32 % 2 == 1) != dll) {
-        throw Fault.Invalid($"unexpected AMD64 image: {path.ToString(file)}");
+        throw Fault.Invalid($"expected Windows x64 AMD64 image: {path.ToString(file)}");
     }
 }
 
@@ -247,5 +247,14 @@ void ValidateLink(path.Path dir, bool gc, bool lines) throws Fault {
     if ((!ContainsBytes(map, " main ") && !ContainsBytes(map, " wmain ")) ||
         (!gc && ContainsBytes(map, "lite_gc_"))) {
         throw Fault.Invalid("invalid entry or tracing symbols in link map");
+    }
+}
+
+// Read-only compatibility check, never a trust decision. A locked build
+// requires the exact image digest before it can be accepted.
+void CheckNativeVersion(path.Path native) throws Fault {
+    let bytes = fs.ReadBytes(native, 134217728)?(Fault.Read);
+    if (!ContainsBytes(bytes, "native 0.7.0")) {
+        throw Fault.Invalid("expected native 0.7.0");
     }
 }

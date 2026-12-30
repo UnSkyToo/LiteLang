@@ -1,0 +1,235 @@
+import semantics.check;
+import inspect;
+import json;
+
+bool TOwnCode(string code) { return code.ByteLength == 5 && code.ViewBytes(0, 3).Equals("E02"); }
+
+string TCaptures(check.World w, TypeFocus focus) {
+    var rows = ListBuilder<string>();
+    var i = 0;
+    while (i < check.ViewBodyCount(w)) {
+        let body = check.ViewBodyAt(w, i);
+        let id = i;
+        i += 1;
+        if (body.Node.Kind != "Lambda" || body.At.File != focus.Site.File) { continue; }
+        var include = TContains(focus.Value, body.At) || TContains(body.At, focus.Value);
+        if (let call = focus.Call) { include = include || TContains(call.At, body.At); }
+        if (!include) { continue; }
+        var until = "";
+        if (let owner = check.ViewCallAt(w, body.At.File, body.At.Start)) {
+            until = ",\"borrow_until\":" + TPlace(w, owner.At);
+        }
+        var seen = SetBuilder<int>();
+        var j = 0;
+        while (j < check.ViewCaptureCount(w)) {
+            let cap = check.ViewCaptureAt(w, j);
+            j += 1;
+            if (cap.Body != id) { continue; }
+            seen.Add(cap.Def);
+            var state = "known";
+            var k = 0;
+            while (k < check.ViewIssueCount(w)) {
+                let issue = check.ViewIssueAt(w, k);
+                if (issue.At == cap.At) { state = "error"; }
+                k += 1;
+            }
+            let decl = TPlace(w, check.ViewLocation(w, cap.Def));
+            let ty = TNull(check.ViewDisplay(w, TDeclared(w, cap.Def)));
+            rows.Add($"{{\"status\":\"{state}\",\"lambda\":{TPlace(w, body.At)},\"site\":{TPlace(w, cap.At)}," +
+                     $"\"name\":{json.Quote(check.ViewName(w, cap.Def))},\"definition\":{decl}," +
+                     $"\"mode\":\"{cap.Mode}\",\"type\":{ty}{until}}}");
+        }
+        j = 0;
+        while (j < check.ViewIssueCount(w)) {
+            let issue = check.ViewIssueAt(w, j);
+            j += 1;
+            if (issue.Code != "E1702" || !TContains(body.At, issue.At)) { continue; }
+            let def = check.ViewLookup(w, issue.At);
+            if (def < 0 || !seen.Add(def)) { continue; }
+            let decl = check.ViewLocation(w, def);
+            if (decl.File != body.At.File || decl.Start >= body.At.Start) { continue; }
+            rows.Add("{\"status\":\"error\",\"reason\":\"missing_capture\"," +
+                     $"\"lambda\":{TPlace(w, body.At)},\"site\":{TPlace(w, issue.At)}," +
+                     $"\"name\":{json.Quote(check.ViewName(w, def))},\"definition\":{TPlace(w, decl)}}}");
+        }
+    }
+    if (rows.Count == 0) { return ""; }
+    return ",\"captures\":" + NameArray(rows);
+}
+
+string TAccess(check.World w, string action, check.Site at, int def, string path, check.Site related) {
+    var extra = "";
+    if (related.File >= 0) { extra = ",\"related\":" + TPlace(w, related); }
+    let origin = TPlace(w, check.ViewLocation(w, def));
+    return $"{{\"action\":\"{action}\",\"site\":{TPlace(w, at)},\"definition\":{origin},\"path\":{json.Quote(path)}{extra}}}";
+}
+
+type TypePermission { string Status; string Fields; }
+
+check.Site TLoopWitness(check.World w, check.Site span) {
+    let node = TNode(w, span);
+    let tree = check.ViewProject(w).Files[span.File].Tree;
+    if (node.Kind == "Foreach") { return check.At(span.File, check.Part(tree, node, "source")); }
+    if (node.Kind == "While") { return check.At(span.File, check.Part(tree, node, "condition")); }
+    return span;
+}
+
+TypePermission TOwnership(check.World w, Question q, TypeFocus focus, int problem, mut ListBuilder<string> evidence) {
+    var scope = focus.Value;
+    var extra = "";
+    var code = "";
+    var at = check.Absent();
+    var prior = check.Absent();
+    var back = false;
+    var mode = "";
+    if (let call = focus.Call) {
+        scope = call.At;
+        foreach (let arg in TArguments(w, call)) {
+            if (arg.Value == focus.Value) { extra = ",\"argument_mode\":" + json.Quote(arg.Mode); }
+        }
+    }
+    let def = focus.Def;
+    let origin = check.ViewLocation(w, def);
+    if (def >= 0) {
+        extra = extra + ",\"definition\":" + TPlace(w, origin);
+        if (check.ViewKind(w, def) == "local") {
+            if (let local = check.ViewLocal(w, def)) { extra = extra + $",\"mutable_binding\":{local.Writable}"; }
+        }
+    }
+    if (problem >= 0) {
+        let issue = check.ViewIssueAt(w, problem);
+        if (TOwnCode(issue.Code)) {
+            code = inspect.PublicCode(q.Snap, issue);
+            at = issue.At;
+            prior = issue.Related;
+            back = issue.Reason == "moved_on_backedge";
+            extra = extra + ",\"code\":" + json.Quote(code);
+            if (code == "E0205") {
+                var state = "moved";
+                if (back || issue.Reason == "possibly_moved") { state = "possibly_moved"; }
+                extra = extra + ",\"state\":" + json.Quote(state);
+            }
+        }
+    }
+    var events = ListBuilder<string>();
+    var outer = ListBuilder<string>();
+    // The flow pass appends lambda bodies after the enclosing function.
+    // A query about the argument introduces its parameters and body first.
+    var lambdas = SetBuilder<int>();
+    var index = 0;
+    while (index < check.ViewBodyCount(w)) {
+        let body = check.ViewBodyAt(w, index);
+        let id = index;
+        index += 1;
+        if (body.Node.Kind != "Lambda" || !TContains(scope, body.At)) { continue; }
+        lambdas.Add(id);
+        let file = body.At.File;
+        let tree = check.ViewProject(w).Files[file].Tree;
+        foreach (let edge in body.Node.Children) {
+            if (edge.Role != "param") { continue; }
+            let param = check.Part(tree, check.Child(tree, edge.Child), "name");
+            let site = check.At(file, param);
+            let binding = check.ViewLookup(w, site);
+            if (binding >= 0) {
+                events.Add(TAccess(w, "initialize", site, binding, check.ViewName(w, binding), check.Absent()));
+            }
+        }
+    }
+    let accesses = check.ViewAccesses(w);
+    var boundary = check.Absent();
+    var loop = check.Absent();
+    var path = "";
+    var conflict = false;
+    var ends = DictionaryBuilder<check.Site, check.Site>();
+    foreach (let row in accesses) {
+        let a = row.Item;
+        if (a.Action == "release" && a.Related.File >= 0) { ends.Upsert(a.Related, a.At); }
+    }
+    foreach (let row in accesses) {
+        let a = row.Item;
+        if (a.Action == "release" && a.Related == prior) { boundary = a.At; }
+        if (a.At == at && a.Related.File >= 0 && back) { loop = TLoopWitness(w, a.Related); }
+        if (a.At == prior && (a.Action == "borrow_mut" || a.Action == "borrow" || a.Action == "reserve")) {
+            mode = "write";
+            if (a.Action == "borrow") { mode = "read"; }
+            path = a.Path;
+        }
+        var site = a.At;
+        var related = a.Related;
+        if (a.Action == "release" && related.File >= 0) { site = a.Related; related = a.At; }
+        if (a.Action == "reserve" || a.Action == "activate") { related = ends.TryGet(site) ?? related; }
+        if (!TContains(scope, site) && site != prior && site != at &&
+            !(focus.Role == "declaration" && def == a.Def)) { continue; }
+        if (lambdas.Contains(a.Body)) {
+            events.Add(TAccess(w, a.Action, site, a.Def, a.Path, related));
+            continue;
+        }
+        if (a.Action == "borrow" || a.Action == "borrow_mut" || a.Action == "reserve") {
+            outer.Add(TAccess(w, "read", site, a.Def, a.Path, check.Absent()));
+        }
+        if (code == "E0205" && site == at) {
+            var state = "moved";
+            if (back || check.ViewIssueAt(w, problem).Reason == "possibly_moved") { state = "possibly_moved"; }
+            if (loop.File >= 0) {
+                outer.Add(TAccess(w, "back_edge", loop, a.Def, a.Path, prior));
+                related = loop;
+            }
+            outer.Add(TAccess(w, state, site, a.Def, a.Path, prior));
+        }
+        var place = a.Path;
+        if (a.Action == "read" && site.File >= 0) {
+            let node = TNode(w, site);
+            if (node.Kind == "Member" && a.Path == check.ViewName(w, a.Def)) {
+                let tree = check.ViewProject(w).Files[site.File].Tree;
+                let base = check.Part(tree, node, "target");
+                let leaf = check.Part(tree, node, "name");
+                if (base.Kind == "Name" && check.ViewLookup(w, check.At(site.File, base)) == a.Def) {
+                    outer.Add(TAccess(w, "read", check.At(site.File, base), a.Def, a.Path, check.Absent()));
+                    place = place + "." + leaf.Data;
+                }
+            }
+        }
+        if (code != "E0204" || site != at ||
+            (a.Action != "borrow" && a.Action != "borrow_mut" && a.Action != "release")) {
+            outer.Add(TAccess(w, a.Action, site, a.Def, place, related));
+        }
+        if (code == "E0204" && !conflict && site == at) {
+            outer.Add(TAccess(w, "conflict", site, a.Def, a.Path, prior));
+            conflict = true;
+        }
+    }
+    foreach (let event in outer) { events.Add(event); }
+    if (code == "E0204") {
+        if (!conflict) { events.Add(TAccess(w, "conflict", at, check.ViewLookup(w, at), path, prior)); }
+        var until = "";
+        if (boundary.File >= 0) { until = ",\"borrow_until\":" + TPlace(w, boundary); }
+        evidence.Add($"{{\"rule\":\"conflicting_access\",\"path\":{json.Quote(path)},\"mode\":\"{mode}\"," +
+                     $"\"site\":{TPlace(w, prior)}{until}}}");
+        var rejected = "read";
+        foreach (let row in accesses) {
+            if (row.Item.At == at && (row.Item.Action == "borrow_mut" || row.Item.Action == "write")) {
+                rejected = "write";
+            }
+        }
+        evidence.Add($"{{\"rule\":\"conflicting_access\",\"path\":{json.Quote(path)},\"mode\":\"{rejected}\",\"site\":{TPlace(w, at)}}}");
+    }
+    if (code == "E0205") {
+        var moveRule = "move";
+        var useRule = "use_after_move";
+        if (back) { moveRule = "previous_iteration_move"; useRule = "current_iteration_use"; }
+        evidence.Add($"{{\"rule\":\"{moveRule}\",\"site\":{TPlace(w, prior)}}}");
+        if (loop.File >= 0) { evidence.Add($"{{\"rule\":\"loop_back_edge\",\"site\":{TPlace(w, loop)}}}"); }
+        evidence.Add($"{{\"rule\":\"{useRule}\",\"site\":{TPlace(w, at)}}}");
+    }
+    var clean = ListBuilder<string>();
+    foreach (let item in check.ViewCleanups(w)) {
+        if (item.Origin != origin && !TContains(scope, item.At) && !TContains(scope, item.Origin)) { continue; }
+        clean.Add($"{{\"exit\":\"{item.Exit}\",\"action\":\"{item.Action}\",\"site\":{TPlace(w, item.At)}," +
+                  $"\"definition\":{TPlace(w, item.Origin)}}}");
+    }
+    var status = "known";
+    if (code != "") { status = "error"; }
+    else if (events.Count == 0) { status = "unchecked"; }
+    return TypePermission(status, $",\"ownership\":{{\"status\":\"{status}\"{extra}}}," +
+                          $"\"accesses\":{NameArray(events)},\"cleanups\":{NameArray(clean)}");
+}

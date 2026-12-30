@@ -1,0 +1,70 @@
+import semantics.check;
+import workspace;
+import json;
+
+// Command-specific formatting must not change coverage. Save the projected
+// rows, not a mutable compilation handle, while finding the final page size.
+pub type Navigation {
+    pub List<string> Errors;
+    pub int Blocked;
+    pub string Targets;
+    Result Data;
+
+    pub string Coverage(int first, int end) {
+        return Coverage(this.Data, Window(first, end, this.Blocked), 0, this.Targets);
+    }
+}
+
+pub type NavigationGap {
+    pub constructor;
+    pub int File;
+    pub string Reason;
+    pub string Text;
+}
+
+pub Navigation Describe(workspace.Snapshot snap, check.World w, bool noGc, bool v2, bool all) {
+    return DescribeQuery(snap, w, noGc, v2, all, None);
+}
+
+pub Navigation DescribeQuery(workspace.Snapshot snap, check.World w, bool noGc, bool v2, bool all,
+                             List<NavigationGap>? projected) {
+    var blocks = ListBuilder<Block>();
+    var errors = ListBuilder<string>();
+    var i = 0;
+    foreach (let witness in Ordered(snap, w, v2)) {
+        i += 1;
+        errors.Add(RenderIssue(snap, witness, noGc, i, v2));
+        let place = Location(snap, witness.At);
+        if (v2) { blocks.Add(Obstacle(witness.Code, witness.Targets, $",\"location\":{place}")); }
+        else {
+            let detail = $"{{\"location\":{place},\"reason\":{Q(witness.Code)}}}";
+            blocks.Add(Block(witness.Code, witness.Targets, detail));
+        }
+    }
+    if (let gaps = projected) {
+        if (check.ViewTruncated(w) || check.ViewIssueCount(w) > 100) {
+            blocks.Add(Block("diagnostics_truncated", List<string>(), "{\"reason\":\"diagnostics_truncated\"}"));
+        }
+        var file = 0;
+        foreach (let f in snap.Project.Files) {
+            if (let bad = f.Invalid) {
+                blocks.Add(Obstacle("invalid_input", Owners(snap, check.Site(file, 0, 0)), $",\"file\":{Q(f.Path)}"));
+            }
+            file += 1;
+        }
+        foreach (let gap in gaps) {
+            blocks.Add(Block(gap.Reason, Owners(snap, check.Site(gap.File, 0, 0)), gap.Text));
+        }
+    } else {
+        Gaps(snap, w, mut blocks);
+    }
+    let count = blocks.Count;
+    var scope = "entry";
+    if (snap.Project.Manifest) {
+        scope = "target";
+        if (all) { scope = "project"; }
+    }
+    let result = Result(0, scope, List<string>.From(move errors), Payload("", List<Section>()),
+                        List<Block>.From(move blocks), List<string>(), List<string>());
+    return Navigation(result.Errors, count, json.Strings(Selected(snap)), result);
+}

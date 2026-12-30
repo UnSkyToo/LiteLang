@@ -1,0 +1,35 @@
+import semantics.source;
+
+// Compiled only inside a test copy of semantics.check. A counter inferred
+// from the final body table would miss the second visit to Main.
+pub int CountTrial(source.Project plain, source.Project callbacks) {
+    var w = Start(plain, false);
+    IndexInput(mut w);
+    DeclareAll(mut w);
+    if (w.Bodies.Count != 1 || CoreBodyChecks(w) != 0) { return 1; }
+    CheckBodies(mut w);
+    if (w.Bodies.Count != 1 || CoreBodyChecks(w) != 1) { return 2; }
+    CheckBodies(mut w);
+    if (w.Bodies.Count != 1 || CoreBodyChecks(w) != 2) { return 3; }
+    print($"ordinary rows {w.Bodies.Count} checks {CoreBodyChecks(w)}");
+
+    // Two functions, one expression lambda, one block lambda. The nested
+    // if and return blocks are not separate bodies.
+    var other = Analyze(callbacks, true, false);
+    if (other.Errors.Count != 0 || other.Bodies.Count != 4 || CoreBodyChecks(other) != 4) { return 4; }
+    var index = 0;
+    var probes = 0;
+    while (index < 4) {
+        let item = other.Bodies[index];
+        if (item.Parent >= 0) {
+            other.Probing = true;
+            BodyLambda(mut other, item.Parent, item.Node, Unknown(), "argument");
+            other.Probing = false;
+            probes += 1;
+        }
+        index += 1;
+    }
+    if (probes != 2 || other.Bodies.Count != 4 || CoreBodyChecks(other) != 4) { return 5; }
+    print($"callbacks rows {other.Bodies.Count} probes {probes} checks {CoreBodyChecks(other)}");
+    return 0;
+}

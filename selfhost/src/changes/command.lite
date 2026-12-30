@@ -1,0 +1,197 @@
+import std.io;
+import syntax.scanner;
+import semantics.source;
+import workspace;
+import inspect;
+import json;
+
+type RenameRequest {
+    List<string> Inputs;
+    string File;
+    string Symbol;
+    int Offset;
+    string To;
+    bool Apply;
+    string Plan;
+    bool AllowPublic;
+    bool NoGc;
+    bool All;
+    int Version;
+    int Budget;
+    string Cursor;
+    bool Json;
+}
+
+int RenameNumber(string text) throws source.SourceError {
+    if (text == "") { throw source.SourceError.Failure("expected number"); }
+    var value = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let digit = text.ByteAt(i) - 48;
+        if (digit < 0 || digit > 9 || value > (2147483647 - digit) / 10) {
+            throw source.SourceError.Failure("invalid number");
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    return value;
+}
+
+bool RenameIdentifier(string text) {
+    if (text == "_" || text == "") { return false; }
+    var cursor = scanner.CreateCursor();
+    match (scanner.Next(text, mut cursor)) {
+        Err(_) => { return false; }
+        Ok(step) => {
+            match (step) {
+                scanner.LexStep.End(_) => { return false; }
+                scanner.LexStep.Found(token) => {
+                    match (token.Kind) {
+                        scanner.TokenKind.Word => { return token.Location.Start == 0 && token.Location.End == text.ByteLength; }
+                        scanner.TokenKind.Digits => { return false; }
+                        scanner.TokenKind.Symbol => { return false; }
+                        scanner.TokenKind.ByteLiteral(_) => { return false; }
+                        scanner.TokenKind.CharLiteral(_) => { return false; }
+                        scanner.TokenKind.StringStart => { return false; }
+                        scanner.TokenKind.InterpolatedStart => { return false; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+RenameRequest RenameParse(List<string> args) throws source.SourceError {
+    var seen = SetBuilder<string>();
+    var values = DictionaryBuilder<string, string>();
+    var entry = "";
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "") { throw source.SourceError.Failure("empty argument"); }
+        if (arg.ByteAt(0) != b'-') {
+            if (entry != "") { throw source.SourceError.Failure("duplicate entry"); }
+            entry = arg;
+            continue;
+        }
+        if (!seen.Add(arg)) { throw source.SourceError.Failure($"重复参数 {arg}"); }
+        if (arg == "--apply" || arg == "--allow-public" || arg == "--json" ||
+            arg == "--no-gc" || arg == "--all-targets") { continue; }
+        if (arg != "--project" && arg != "--target" && arg != "--file" && arg != "--symbol" &&
+            arg != "--offset" && arg != "--to" && arg != "--json-version" && arg != "--plan-id" &&
+            arg != "--max-bytes" && arg != "--cursor") { throw source.SourceError.Failure($"无效参数 {arg}"); }
+        if (i >= args.Count || args[i] == "" || args[i].ByteAt(0) == b'-') {
+            throw source.SourceError.Failure($"{arg} 缺少值");
+        }
+        values.Add(arg, args[i]);
+        i += 1;
+    }
+    let project = seen.Contains("--project");
+    let all = seen.Contains("--all-targets");
+    let apply = seen.Contains("--apply");
+    let version = values.TryGet("--json-version") ?? "1";
+    if (version != "1" && version != "2") { throw source.SourceError.Failure("rename 不支持指定的 --json-version"); }
+    if (seen.Contains("--cursor") && !seen.Contains("--max-bytes")) {
+        throw source.SourceError.Failure("续页游标需要原查询的 --max-bytes");
+    }
+    if (apply && seen.Contains("--max-bytes")) {
+        throw source.SourceError.Failure("--apply 需要完整复核，不能与 --max-bytes 或 --cursor 同用");
+    }
+    if (apply != seen.Contains("--plan-id")) {
+        throw source.SourceError.Failure("应用改名需要同时指定 --apply 和 --plan-id");
+    }
+    if (project == (entry != "") || (!project && (all || seen.Contains("--target"))) ||
+        seen.Contains("--symbol") == seen.Contains("--offset") ||
+        (seen.Contains("--file") && !seen.Contains("--offset")) ||
+        (project && seen.Contains("--offset") && !seen.Contains("--file"))) {
+        throw source.SourceError.Failure("请指定唯一的声明或文件位置");
+    }
+    let to = values.TryGet("--to") ?? "";
+    if (to == "") { throw source.SourceError.Failure("rename 需要 --to 新名称"); }
+    if (!RenameIdentifier(to)) { throw source.SourceError.Failure("--to 需要一个有效标识符"); }
+    var inputs = [entry];
+    if (project) {
+        inputs = ["--project", values["--project"]];
+        if (all) { inputs = [..inputs, "--all-targets"]; }
+        if (let name = values.TryGet("--target")) { inputs = [..inputs, "--target", name]; }
+    }
+    var offset = -1;
+    var budget = -1;
+    if (let pos = values.TryGet("--offset")) { offset = RenameNumber(pos)?; }
+    if (let limit = values.TryGet("--max-bytes")) { budget = RenameNumber(limit)?; }
+    return RenameRequest(inputs, values.TryGet("--file") ?? "", values.TryGet("--symbol") ?? "",
+        offset, to, apply, values.TryGet("--plan-id") ?? "", seen.Contains("--allow-public"),
+        seen.Contains("--no-gc"), all, RenameNumber(version)?, budget, values.TryGet("--cursor") ?? "",
+        seen.Contains("--json") || version == "2");
+}
+
+int RenamePrint(string text, int status) {
+    let canonical = json.Canonical(text);
+    if (canonical == "") { return 2; }
+    return RenameEmit(canonical,status);
+}
+
+int RenameEmit(string text, int status) {
+    return match (io.WriteLine(text)) { Ok => status, Err(_) => 2 };
+}
+
+string RenameStale() { return "改名计划已过期或与请求不符，请重新预览"; }
+string RenameBadCursor() { return "续页游标无效，或快照与查询选项已变更"; }
+
+int RenameFailure(bool asJson, bool v2, string message, int required) {
+    if (!asJson) {
+        return match (io.WriteErrorLine("lite error[E9001] " + message)) { Ok => 2, Err(_) => 2 };
+    }
+    var header = "\"version\":1";
+    var reason = "";
+    if (v2) {
+        header = "\"version\":2,\"command\":\"rename\",\"resolution\":\"error\"";
+        var kind = "tool_error";
+        if (message == RenameStale()) { kind = "stale_reference"; }
+        if (message == RenameBadCursor() || message == "续页游标需要原查询的 --max-bytes") { kind = "invalid_cursor"; }
+        if (required > 0) {
+            kind = "budget_too_small";
+            header = header + $",\"required_bytes\":{required}";
+        }
+        reason = $",\"reason\":\"{kind}\"";
+    }
+    let row = $"{{\"code\":\"E9001\",\"severity\":\"error\",\"message\":{json.Quote(message)}," +
+              $"\"primary\":null,\"related\":[],\"suggestions\":[]{reason}}}";
+    return RenamePrint($"{{{header},\"ok\":false,\"diagnostics\":[{row}]}}",2);
+}
+
+int RenameBudget(RenameRequest r, int bytes) {
+    return RenameFailure(r.Json,r.Version == 2,$"--max-bytes 太小，本页至少需要 {bytes} 字节（含末尾 LF）",bytes);
+}
+
+int RenameRun(List<string> args) throws source.SourceError {
+    let request = RenameParse(args)?;
+    let base = workspace.Open(request.Inputs, inspect.Options(request.NoGc))?;
+    return RenameAnalyze(request, base)?;
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 0) { return 2; }
+    if (args[0] == "fix") { return Fix(args); }
+    if (args[0] == "impact") { return Impact(args); }
+    if (args[0] != "rename") { return 2; }
+    match (RenameRun(args)) {
+        Ok(status) => { return status; }
+        Err(error) => {
+            var v2 = false;
+            var asJson = false;
+            var seen = false;
+            var i = 1;
+            while (i < args.Count) {
+                if (args[i] == "--json") { asJson = true; }
+                if (args[i] == "--json-version" && !seen) {
+                    seen = true;
+                    v2 = i + 1 == args.Count || args[i + 1] != "1";
+                }
+                i += 1;
+            }
+            return RenameFailure(asJson || v2,v2,TxError(error),0);
+        }
+    }
+}

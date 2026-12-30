@@ -1,4 +1,4 @@
-import semantics.check;
+import backend;
 import std.fs;
 import std.path;
 
@@ -22,7 +22,7 @@ void Execute(mut Report report, Request r) throws Fault {
     report.Snapshot = Snapshot(build, project)?;
     if (r.Query) { options = options with { InputIdentity = report.Snapshot }; }
     report.Stage = "generate";
-    let result = check.Generate(project, options);
+    let result = backend.Generate(project, options);
     report.Config = ConfigJson(build, result.Gc);
     if (result.Diagnostics != "") { report.Diagnostics = result.Diagnostics; }
     report.Message = result.Message;
@@ -81,19 +81,19 @@ int Verify(List<string> args, bool json) {
         else { return Error("expected verify --mir", 2); }
     }
     if (!selected) { return Error("expected verify --mir", 2); }
-    let message = check.VerifyMir();
+    let message = backend.VerifyMir();
     if (message == "") {
-        if (json) { return Print("{\"version\":2,\"backend\":\"selfhost\",\"ok\":true,\"status\":\"passed\"}", 0); }
+        if (json) { return PrintBuild("{\"version\":2,\"backend\":\"selfhost\",\"ok\":true,\"status\":\"passed\"}", 0); }
         return Print("MIR verification passed", 0);
     }
     if (json) {
-        return Print($"{{\"version\":2,\"backend\":\"selfhost\",\"ok\":false,\"status\":\"failed\",\"message\":{Quote(message)}}}", 1);
+        return PrintBuild($"{{\"version\":2,\"backend\":\"selfhost\",\"ok\":false,\"status\":\"failed\",\"message\":{Quote(message)}}}", 1);
     }
     return Error(message, 1);
 }
 
 pub int Run(List<string> args) {
-    if (args.Count == 1 && args[0] == "--version") { return Print("native 0.6.0", 0); }
+    if (args.Count == 1 && args[0] == "--version") { return Print("native 0.7.0", 0); }
     var json = false;
     foreach (let arg in args) {
         if (arg == "--json") { json = true; }
@@ -108,13 +108,13 @@ pub int Run(List<string> args) {
                 Err(e) => { report.Code = 2; report.Message = Describe(e); }
             }
             if (request.Query) {
-                if (report.Page != "") { return Print(report.Page, report.Code); }
+                if (report.Page != "") { return PrintBuild(report.Page, report.Code); }
                 return Error(report.Message, 2);
             }
             if (request.Has("--plan") || request.Has("--why")) { json = true; }
         }
     }
-    if (json) { return Print(report.Json(), report.Code); }
+    if (json) { return PrintBuild(report.Json(), report.Code); }
     if (report.Code == 0) { return Print(report.Output, 0); }
     let state = $"publication={report.Publication} cleanup={report.Cleanup}";
     return Error($"{report.Stage}: {report.Message} {report.Diagnostics} {state}", report.Code);

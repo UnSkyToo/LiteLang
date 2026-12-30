@@ -1,0 +1,53 @@
+import syntax.ast;
+
+// Site is a coordinate in a caller-selected input. Resolve it once before
+// retaining it. Only this module can mint a reference to that analysis.
+pub type ViewRef { int Owner; Site At; }
+pub type ViewBodyKey { int Owner; int Row; }
+pub type ViewInstanceId { int Owner; int Row; }
+
+pub ViewRef? ViewReference(World w, Site at) {
+    if (!ReportSite(w, at)) { return None; }
+    return Some(ViewRef(w.Owner, at));
+}
+
+pub Site? ViewSite(World w, ViewRef item) {
+    if (item.Owner != w.Owner) { return None; }
+    return Some(item.At);
+}
+
+pub ViewRef? ViewNode(World w, int file, ast.NodeId id) {
+    if (!w.Project.Files.IsValidIndex(file)) { return None; }
+    if (let node = w.Project.Files[file].Tree.Get(id)) {
+        return ViewReference(w, At(file, node));
+    }
+    return None;
+}
+
+pub Decl? ViewDefinition(World w, ViewRef item) {
+    if (let at = ViewSite(w, item)) {
+        let def = ViewLookup(w, at);
+        if (def >= 0 && def < ViewDeclCount(w)) { return Some(ViewDeclAt(w, def)); }
+    }
+    return None;
+}
+
+pub ViewBodyKey? ViewBodyId(World w, int i) {
+    if (i < 0 || i >= ViewBodyCount(w)) { return None; }
+    return Some(ViewBodyKey(w.Owner, i));
+}
+
+pub Body? ViewBody(World w, ViewBodyKey id) {
+    if (id.Owner != w.Owner || id.Row < 0 || id.Row >= ViewBodyCount(w)) { return None; }
+    return Some(ViewBodyAt(w, id.Row));
+}
+
+pub ViewInstanceId? ViewInstanceIdAt(World w, int i) {
+    if (i < 0 || i >= ViewInstanceCount(w)) { return None; }
+    return Some(ViewInstanceId(w.Owner, i));
+}
+
+pub Instance? ViewInstance(World w, ViewInstanceId id) {
+    if (id.Owner != w.Owner || id.Row < 0 || id.Row >= ViewInstanceCount(w)) { return None; }
+    return Some(ViewInstanceAt(w, id.Row));
+}

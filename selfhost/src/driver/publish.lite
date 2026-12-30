@@ -1,6 +1,6 @@
 import std.path;
 import std.fs;
-import semantics.check;
+import backend;
 
 type Artifact {
     string Key;
@@ -117,13 +117,13 @@ void Publish(mut Report report, Candidate item) throws Fault {
     if (let problem = failure) { throw problem; }
 }
 
-void Stage(mut Report report, Candidate item, check.NativeResult result) throws Fault {
+void Stage(mut Report report, Candidate item, backend.NativeResult result) throws Fault {
     Compile(mut report, item.Build, item.Dir, item.Tools, result)?;
     report.Hashes = ProductsJson(item.Build.Args, item.Dir, true)?;
     Publish(mut report, item)?;
 }
 
-void BuildOne(mut Report report, Build build, Tools tools, string previous, check.NativeResult result) throws Fault {
+void BuildOne(mut Report report, Build build, Tools tools, string previous, backend.NativeResult result) throws Fault {
     report.Stage = "stage";
     fs.EnsureDirectory(build.Directory)?(Fault.Write);
     let work = fs.CreateTempDirIn(build.Directory, "v-")?(Fault.Temp);

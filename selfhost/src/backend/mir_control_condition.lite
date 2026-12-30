@@ -1,0 +1,188 @@
+import semantics.check;
+import syntax.ast;
+
+type MCPaths { bool Yes; bool No; }
+
+// Branch directly to the consumer's targets. The result records which
+// edges exist, so a constant predicate cannot create a spurious backedge.
+MCPaths MCCondition(mut check.CoreInput w, mut MBuilder b, ast.Node node, MBlockId yes, MBlockId no) {
+    let tree = b.Tree;
+    let at = check.At(b.File, node);
+    if (node.Kind == "Boolean") {
+        if (node.Data == "true") {
+            b.Seal(MTerm.Goto(yes), at);
+            return MCPaths(true, false);
+        }
+        b.Seal(MTerm.Goto(no), at);
+        return MCPaths(false, true);
+    }
+    if (node.Kind == "Unary" && node.Data == "!") {
+        let edges = MCCondition(mut w, mut b, check.Part(tree, node, "operand"), no, yes);
+        return MCPaths(edges.No, edges.Yes);
+    }
+    if (node.Kind == "Binary" && (node.Data == "&&" || node.Data == "||")) {
+        let right = b.Block();
+        let and = node.Data == "&&";
+        var onTrue = yes;
+        var onFalse = no;
+        if (and) { onTrue = right; }
+        else { onFalse = right; }
+        let lhs = MCCondition(mut w, mut b, check.Part(tree, node, "left"), onTrue, onFalse);
+        b.Start(right);
+        if ((and && !lhs.Yes) || (!and && !lhs.No)) {
+            b.Seal(MTerm.Unreachable, at);
+            return lhs;
+        }
+        let rhs = MCCondition(mut w, mut b, check.Part(tree, node, "right"), yes, no);
+        if (and) { return MCPaths(rhs.Yes, lhs.No || rhs.No); }
+        return MCPaths(lhs.Yes || rhs.Yes, rhs.No);
+    }
+    let depth = b.Live.Count;
+    let test = MExpr(mut w, mut b, node);
+    var flag = test;
+    if (depth != b.Live.Count) {
+        // The condition's temporary owners expire before either successor.
+        flag = b.Value(w.Basic("bool"), at);
+        b.Emit(MOp.Assign, flag, [MCopy(test)], at, "condition");
+        MCFinishScope(mut b, depth, at);
+    }
+    // Match the checker's reachability only after evaluating the leaf and
+    // ending temporary owners. A known result need not be effect-free.
+    if (let truth = w.Truth(b.File, node)) {
+        if (truth) { b.Seal(MTerm.Goto(yes), at); }
+        else { b.Seal(MTerm.Goto(no), at); }
+        return MCPaths(truth, !truth);
+    }
+    b.Seal(MTerm.Branch(MBranch(flag, yes, no)), at);
+    return MCPaths(true, true);
+}
+
+void MCBoolean(mut check.CoreInput w, mut MBuilder b, ast.Node node, MPlace dest) {
+    let at = check.At(b.File, node);
+    let yes = b.Block();
+    let no = b.Block();
+    let done = b.Block();
+    let paths = MCCondition(mut w, mut b, node, yes, no);
+    b.Start(yes);
+    if (paths.Yes) {
+        b.Emit(MOp.Integer(1), dest, [], at, "true");
+        b.Seal(MTerm.Goto(done), at);
+    } else { b.Seal(MTerm.Unreachable, at); }
+    b.Start(no);
+    if (paths.No) {
+        b.Emit(MOp.Integer(0), dest, [], at, "false");
+        b.Seal(MTerm.Goto(done), at);
+    } else { b.Seal(MTerm.Unreachable, at); }
+    b.Start(done);
+}
+
+// The intrinsic Some/None constructors already prove the tag. Preserve
+// that reachability fact even when an impossible arm would move a value.
+MCPaths MCPresence(check.CoreInput w, mut MBuilder b, ast.Node source, MPlace value, MBlockId yes, MBlockId no) {
+    let at = check.At(b.File, source);
+    if (source.Kind == "Call") {
+        let callee = check.Part(b.Tree, source, "target");
+        if (callee.Kind == "Name" && callee.Data == "Some" && w.Lookup(check.At(at.File, callee)) < 0) {
+            b.Seal(MTerm.Goto(yes), at);
+            return MCPaths(true, false);
+        }
+    } else if (source.Kind == "Null" || (check.CoreBodyNone(source) && w.Lookup(at) < 0)) {
+        b.Seal(MTerm.Goto(no), at);
+        return MCPaths(false, true);
+    }
+    b.Seal(MTerm.Switch(MSwitch(value, [MArm(0, no), MArm(1, yes)])), at);
+    return MCPaths(true, true);
+}
+
+void MCIf(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
+    let tree = b.Tree;
+    let at = check.At(b.File, node);
+    let condition = check.Part(tree, node, "condition");
+    let binding = check.Part(tree, node, "binding");
+    let alternate = check.Part(tree, node, "else");
+    let yes = b.Block();
+    let no = b.Block();
+    let depth = b.Live.Count;
+    var paths = MCPaths(true, true);
+    var option = MNone();
+    if (binding.Kind == "Name") {
+        option = MExpr(mut w, mut b, condition);
+        paths = MCPresence(w, mut b, condition, option, yes, no);
+    } else { paths = MCCondition(mut w, mut b, condition, yes, no); }
+    let keep = b.Live.Count;
+    var join = MBlockId(-1, -1);
+    b.Start(yes);
+    if (paths.Yes) {
+        if (binding.Kind == "Name" && binding.Data != "_") {
+            let dest = MCLocal(mut w, mut b, binding, "own");
+            let payload = MProject(option, MProjection.Payload(1), dest.Type);
+            b.Emit(MOp.Assign, dest, [MCopy(payload)], check.At(at.File, binding), "if_let");
+        }
+        MCStatements(mut w, mut b, check.Part(tree, node, "then"));
+        if (b.Current >= 0) {
+            join = b.Block();
+            b.EndTo(depth, at);
+            b.Seal(MTerm.Goto(join), at);
+        }
+        b.Forget(keep);
+    } else { b.Seal(MTerm.Unreachable, at); }
+    b.Start(no);
+    if (paths.No) {
+        MCFinishScope(mut b, depth, at);
+        if (alternate.Kind != "Invalid") { MCStatement(mut w, mut b, alternate); }
+        if (b.Current >= 0 && join.Row >= 0) { b.Seal(MTerm.Goto(join), at); }
+    } else { b.Seal(MTerm.Unreachable, at); }
+    b.Forget(depth);
+    if (join.Row >= 0) { b.Start(join); }
+}
+
+void MCOptional(mut check.CoreInput w, mut MBuilder b, ast.Node node, MPlace dest) {
+    let at = check.At(b.File, node);
+    let depth = b.Live.Count;
+    let coalesce = node.Kind == "Binary";
+    var source = check.Part(b.Tree, node, "target");
+    if (coalesce) { source = check.Part(b.Tree, node, "left"); }
+    else if (node.Kind == "Call") { source = check.Part(b.Tree, source, "target"); }
+    let option = MExpr(mut w, mut b, source);
+    if (b.Failure != "") { return; }
+    let item = w.Info(option.Type).Args[0];
+    let keep = b.Live.Count;
+    let yes = b.Block();
+    let no = b.Block();
+    let done = b.Block();
+    let paths = MCPresence(w, mut b, source, option, yes, no);
+    b.Start(yes);
+    let payload = MProject(option, MProjection.Payload(1), item);
+    if (!paths.Yes) { b.Seal(MTerm.Unreachable, at); }
+    else if (coalesce) { MCStore(mut w, mut b, dest, payload, at, "present"); }
+    else {
+        let selected = MOptionalAccess(mut w, mut b, node, payload);
+        if (selected.Type == dest.Type) {
+            // A member returning an option already carries its own tag.
+            MCStore(mut w, mut b, dest, selected, at, "optional_member");
+        } else {
+            let arg = MTake(b, selected);
+            b.Emit(MOp.Variant(1), dest, [arg], at, "lift");
+        }
+    }
+    if (paths.Yes) {
+        b.EndTo(depth, at);
+        b.Seal(MTerm.Goto(done), at);
+    }
+    b.Forget(keep);
+    b.Start(no);
+    if (!paths.No) {
+        b.Seal(MTerm.Unreachable, at);
+        b.Forget(depth);
+        b.Start(done);
+        return;
+    }
+    MCFinishScope(mut b, depth, at);
+    if (coalesce) {
+        let right = check.Part(b.Tree, node, "right");
+        MCInto(mut w, mut b, dest, right, "fallback");
+        MCFinishScope(mut b, depth, at);
+    } else { b.Emit(MOp.Variant(0), dest, [], at, "absent"); }
+    b.Seal(MTerm.Goto(done), at);
+    b.Start(done);
+}

@@ -1,0 +1,141 @@
+import semantics.check;
+
+// Builtins consume the same places and layout plan as ordinary calls.
+// The caller clears moved slots after the call and branches on Status.
+string LlBuiltinErrorValue(mut LlWriter e, AbiPlan abi, MPlace error) {
+    let base = e.Ptr(abi, error);
+    return e.Gep(base, abi.Get(error.Type).Fields[0].Offset);
+}
+
+void LlFromInt(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace src, MPlace dest, MPlace err) {
+    let result = w.Info(dest.Type).Name;
+    let failure = w.Info(err.Type).Name;
+    let isByte = result == "byte";
+    if (!((isByte && failure == "ByteError") || (result == "char" && failure == "ScalarError"))) {
+        e.Fail("invalid FromInt result slots");
+        return;
+    }
+    let input = LlPromote(mut e, abi, src);
+    var valid = "";
+    if (isByte) {
+        valid = e.Let($"icmp ule i32 {input}, 255");
+    } else {
+        // Both comparisons are unsigned. Negatives fail the upper bound,
+        // and wrapping subtraction rejects precisely U+D800..U+DFFF.
+        let range = e.Let($"icmp ule i32 {input}, 1114111");
+        let delta = e.Let($"sub i32 {input}, 55296");
+        let scalar = e.Let($"icmp uge i32 {delta}, 2048");
+        valid = e.Let($"and i1 {range}, {scalar}");
+    }
+
+    // The unselected slot stays untouched, including on the failure path.
+    let ok = e.Label();
+    let bad = e.Label();
+    let done = e.Label();
+    e.Line($"br i1 {valid}, label %{ok}, label %{bad}");
+    e.Raw($"{ok}:\n");
+    var value = input;
+    if (isByte) { value = e.Let($"trunc i32 {input} to i8"); }
+    let output = e.Ptr(abi, dest);
+    e.Store(abi.Get(dest.Type).Ll, value, output);
+    e.Line($"br label %{done}");
+    e.Raw($"{bad}:\n");
+    let field = LlBuiltinErrorValue(mut e, abi, err);
+    e.Store("i32", input, field);
+    e.Line($"br label %{done}");
+    e.Raw($"{done}:\n");
+    let status = e.Let($"zext i1 {valid} to i32");
+    e.Status = status;
+}
+
+bool LlBuiltin(mut LlWriter e, check.CoreInput w, AbiPlan abi, string name, List<MArg> args,
+               MPlace dest, MPlace err) {
+    if (name == "StringBuilder" && args.Count == 0) {
+        let builder = LlTextBuilder(mut e);
+        e.Put(abi, dest, builder);
+        return true;
+    }
+    if (args.Count == 0) { return false; }
+    let src = args[0].Place;
+    let kind = w.Info(src.Type).Name;
+    var result = "";
+    if (name == "FromInt" && args.Count == 1 && MPresent(err)) {
+        LlFromInt(mut e, w, abi, src, dest, err);
+        return true;
+    } else if (name == "Value" && (kind == "ByteError" || kind == "ScalarError")) {
+        let field = LlBuiltinErrorValue(mut e, abi, src);
+        result = e.Load("i32", field);
+    } else if (name == "ToInt" && (kind == "byte" || kind == "char")) {
+        result = LlPromote(mut e, abi, src);
+    } else if (name == "Utf8Length" && kind == "char") {
+        let scalar = e.Value(abi, src);
+        e.Declare("declare i32 @lite_utf8_length(i32)");
+        result = e.Let($"call i32 @lite_utf8_length(i32 {scalar})");
+    } else if (name == "print" && kind == "string") {
+        let text = e.Value(abi, src);
+        e.Declare("declare void @lite_print(ptr)");
+        e.Line($"call void @lite_print(ptr {text})");
+        return true;
+    } else if (name == "From" && kind == "StringBuilder" && args.Count == 1) {
+        if (args[0].Mode != MMode.Move) {
+            e.Fail("string.From requires a moved builder");
+            return true;
+        }
+        let builder = e.Value(abi, src);
+        result = LlTextFinish(mut e, builder);
+    } else if ((name == "Append" || name == "AppendChar") &&
+               kind == "StringBuilder" && args.Count == 2) {
+        let builder = e.Value(abi, src);
+        let value = e.Value(abi, args[1].Place);
+        LlTextAppend(mut e, builder, value, name == "AppendChar");
+        return true;
+    } else if (kind == "string" || kind == "StringView") {
+        return LlTextMethod(mut e, w, abi, name, args, dest, kind == "StringView");
+    } else {
+        return false;
+    }
+    e.Put(abi, dest, result);
+    return true;
+}
+
+bool LlTextMethod(mut LlWriter e, check.CoreInput w, AbiPlan abi, string name, List<MArg> args,
+                  MPlace dest, bool view) {
+    let src = args[0].Place;
+    var result = "";
+    if (name == "ByteLength" && view) {
+        let value = e.Value(abi, src);
+        let ll = abi.Get(src.Type).Ll;
+        let len = e.Let($"extractvalue {ll} {value}, 1");
+        result = e.Let($"trunc i64 {len} to i32");
+    } else if (name == "ByteLength" || (name == "RuneCount" && !view)) {
+        let text = e.Value(abi, src);
+        var op = "@lite_bytes";
+        if (name == "RuneCount") { op = "@lite_runes"; }
+        e.Declare($"declare i32 {op}(ptr)");
+        result = e.Let($"call i32 {op}(ptr {text})");
+    } else if (name == "ToOwned" && view) {
+        let addr = e.Ptr(abi, src);
+        result = LlTextOwned(mut e, addr);
+    } else if (name == "Equals" && view && args.Count == 2) {
+        let addr = e.Ptr(abi, src);
+        let text = e.Value(abi, args[1].Place);
+        e.Declare("declare i32 @lite_view_equal(ptr, ptr)");
+        let flag = e.Let($"call i32 @lite_view_equal(ptr {addr}, ptr {text})");
+        result = e.Let($"icmp ne i32 {flag}, 0");
+    } else if (name == "IsBoundary" && !view && args.Count == 2) {
+        let text = e.Value(abi, src);
+        let pos = LlPromote(mut e, abi, args[1].Place);
+        e.Declare("declare i32 @lite_boundary(ptr, i32)");
+        let flag = e.Let($"call i32 @lite_boundary(ptr {text}, i32 {pos})");
+        result = e.Let($"icmp ne i32 {flag}, 0");
+    } else if ((name == "ByteAt" || name == "CharAtByte") && args.Count == 2) {
+        result = LlTextAt(mut e, w, abi, src, args[1].Place, name == "CharAtByte");
+    } else if ((name == "ViewBytes" || name == "SliceBytes") && !view && args.Count == 3) {
+        LlTextRange(mut e, w, abi, args, dest, name == "SliceBytes");
+        return true;
+    } else {
+        return false;
+    }
+    e.Put(abi, dest, result);
+    return true;
+}

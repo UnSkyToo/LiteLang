@@ -1,0 +1,106 @@
+import semantics.check;
+import semantics.source;
+import workspace;
+import inspect;
+import semantics.merge;
+import json;
+
+type FixGroup { string Title; string Effect; List<ImpactEdit> Edits; }
+
+type FixItem { string Path; check.Issue Issue; }
+
+bool FixBefore(string a,string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+bool FixLess(FixItem a,FixItem b) {
+    if (a.Path != b.Path) { return FixBefore(a.Path,b.Path); }
+    let left = check.ConstantPrimary(a.Issue);
+    let right = check.ConstantPrimary(b.Issue);
+    if (left.Start != right.Start) { return left.Start < right.Start; }
+    if (inspect.Code(a.Issue) != inspect.Code(b.Issue)) {
+        return FixBefore(inspect.Code(a.Issue),inspect.Code(b.Issue));
+    }
+    return left.End < right.End;
+}
+
+List<FixItem> FixOrder(workspace.Snapshot s,check.World w) {
+    var items = ListBuilder<FixItem>();
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let issue = check.ViewIssueAt(w,i);
+        items.Add(FixItem(s.Project.Files[issue.At.File].Path,issue));
+        i += 1;
+    }
+    var temp = ListBuilder<FixItem>();
+    merge.Sort(mut items,mut temp,0,i,FixLess);
+    return List<FixItem>.From(move items);
+}
+
+// The displayed automatic advice must correspond to the freshly proven
+// groups. Never make an edit decision from the diagnostic JSON.
+string FixAdvice(string raw,string groups) throws source.SourceError {
+    let errors = ImpactJson(raw)?;
+    let plans = ImpactJson(groups)?;
+    var result = ListBuilder<string>();
+    var i = 0;
+    var j = 0;
+    while (i < errors.Count()) {
+        let row = errors.At(i);
+        i += 1;
+        let plan = plans.At(j);
+        var fixes = row.Get("fixes").Raw();
+        if (plan.Get("diagnostic").Integer() == Some(i)) {
+            j += 1;
+            fixes = $"[{{\"title\":{plan.Get("title").Raw()},\"applicability\":\"automatic\"," +
+                    $"\"effects\":{plan.Get("effects").Raw()},\"edits\":{plan.Get("edits").Raw()}}}]";
+        } else if (row.Get("fixes").At(0).Get("applicability").Text == "automatic") { fixes = "[]"; }
+        var fields = StringBuilder();
+        fields.Append("{");
+        foreach (let key in row.Keys()) {
+            if (key == "fixes") { continue; }
+            fields.Append(ImpactQ(key) + ":" + row.Get(key).Raw() + ",");
+        }
+        fields.Append("\"fixes\":" + fixes + "}");
+        result.Add(string.From(move fields));
+    }
+    return ImpactJoin(List<string>.From(move result));
+}
+
+// The original '?' must already belong to a throwing call. Ordinary
+// optional access, a different error channel or an indirect call never
+// proves that adding propagation preserves the program's error paths.
+FixGroup? FixSelect(workspace.Snapshot snap, check.World w, check.Issue issue, int index) {
+    let at = issue.At;
+    let file = snap.Project.Files[at.File];
+    if (file.Module == file.Path) { return None; }
+    if (let bad = file.Invalid) { return None; }
+    let id = $"fix-{index}";
+    if (issue.Code == "E0005" && issue.Reason == "source") {
+        if (let proof = check.FixDelimiter(file,at)) {
+            let edit = ImpactEdit(at.File,proof.Position,proof.Position,proof.Text,id);
+            return Some(FixGroup($"插入 '{proof.Text}'","insert_delimiter",[edit]));
+        }
+    }
+    if (let receiver = check.LegacyReceiver(w,issue)) {
+        return Some(FixGroup("给原有错误传播加括号，成功后再读取成员","preserve_propagation",
+            [ImpactEdit(at.File,receiver.Start,receiver.Start,"(",id),
+             ImpactEdit(at.File,receiver.End+1,receiver.End+1,")",id)]));
+    }
+    return None;
+}
+
+string FixGroupJson(workspace.Snapshot snap, FixGroup group, int index) {
+    var rows = ListBuilder<string>();
+    foreach (let edit in group.Edits) {
+        let name = ImpactQ(snap.Project.Files[edit.File].Path);
+        rows.Add($"{{\"file\":{name},{ImpactEditFields(edit)}}}");
+    }
+    let list = ImpactJoin(List<string>.From(move rows));
+    return $"{{\"diagnostic\":{index},\"title\":{ImpactQ(group.Title)},\"effects\":[\"{group.Effect}\"],\"edits\":{list}}}";
+}

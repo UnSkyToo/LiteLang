@@ -1,0 +1,177 @@
+import semantics.check;
+import semantics.source;
+import workspace;
+import inspect;
+import json;
+
+string RenameQualified(check.World w, int def) {
+    let item = check.ViewSymbolAt(w,def);
+    var name = item.Name;
+    var parent = check.ViewScopeAt(w,check.ViewSymbolScope(w,def)).Owner;
+    while (parent >= 0) {
+        name = check.ViewName(w,parent) + "." + name;
+        parent = check.ViewScopeAt(w,check.ViewSymbolScope(w,parent)).Owner;
+    }
+    return check.ViewProject(w).Files[item.File].Module + "." + name;
+}
+
+int RenameSelect(RenameRequest r, workspace.Snapshot base, check.World w) throws source.SourceError {
+    if (r.Symbol != "") {
+        var found = -1;
+        var i = 0;
+        while (i < check.ViewSymbolCount(w)) {
+            if (r.Symbol == check.ViewName(w,i) || r.Symbol == RenameQualified(w,i)) {
+                if (found >= 0) { return -2; }
+                found = i;
+            }
+            i += 1;
+        }
+        return found;
+    }
+    var path = r.File;
+    if (path == "") { path = base.Entry; }
+    let file = ImpactFile(base,path);
+    if (file < 0 || r.Offset >= base.Project.Files[file].Text.ByteLength ||
+        !base.Project.Files[file].Text.IsBoundary(r.Offset)) {
+        throw source.SourceError.Failure("invalid source or UTF-8 offset");
+    }
+    if (let at = check.ViewLocate(w,file,r.Offset)) {
+        var i = 0;
+        while (i < check.ViewUseCount(w)) {
+            let use = check.ViewUseAt(w,i);
+            if (file == use.File && at.Start == use.Start && at.End == use.End &&
+                check.ViewUseBinding(w,i).Contracts.Count > 1) { return -2; }
+            i += 1;
+        }
+        return check.ViewLookup(w,at);
+    }
+    return -1;
+}
+
+bool RenameSupported(check.World w, int def, string to) {
+    let item = check.ViewSymbolAt(w,def);
+    let file = check.ViewProject(w).Files[item.File];
+    if (file.Module == file.Path) { return false; }
+    if (item.Kind == "local") { return true; }
+    var owner = def;
+    if (item.Kind == "parameter") {
+        owner = check.ViewScopeAt(w,check.ViewSymbolScope(w,def)).Owner;
+    } else if (item.Kind != "function" || item.Name == "Main" || to == "Main") { return false; }
+    let body = check.ViewFunction(w,owner);
+    return body >= 0 && check.ViewBodyAt(w,body).Node.Kind != "External";
+}
+
+ImpactBatch RenameEdits(workspace.Snapshot base, check.World w, int selected, string to)
+    throws source.SourceError
+{
+    let decl = check.ViewSymbolAt(w,selected);
+    var edits = ListBuilder<ImpactEdit>();
+    edits.Add(ImpactEdit(decl.File,decl.Start,decl.End,to,"rename"));
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let use = check.ViewUseAt(w,i);
+        if (check.ViewUseBinding(w,i).Def == selected) {
+            let text = base.Project.Files[use.File].Text;
+            if (!text.ViewBytes(use.Start,use.End).Equals(decl.Name)) {
+                throw source.SourceError.Failure("reference text differs from declaration");
+            }
+            edits.Add(ImpactEdit(use.File,use.Start,use.End,to,"rename"));
+        }
+        i += 1;
+    }
+    return ImpactPrepare(base,move edits)?;
+}
+
+string RenameSymbol(workspace.Snapshot base, check.World w, int selected) {
+    let d = check.ViewSymbolAt(w,selected);
+    let module = json.Quote(base.Project.Files[d.File].Module);
+    let name = json.Quote(d.Name);
+    let full = json.Quote(RenameQualified(w,selected));
+    let location = inspect.Location(base,check.ViewLocation(w,selected));
+    let owners = json.Strings(ImpactTargets(base,d.File));
+    return $"{{\"kind\":\"{d.Kind}\",\"name\":{name},\"module\":{module},\"qualified\":{full}," +
+           $"\"public\":{d.Public},\"definition\":{location},\"targets\":{owners}}}";
+}
+
+int RenameAnalyze(RenameRequest r, workspace.Snapshot base) throws source.SourceError {
+    let w = check.Analyze(base.Project,r.NoGc,false);
+    if (!check.ViewValid(w)) { throw source.SourceError.Failure("invalid baseline analysis"); }
+    let nav = inspect.Describe(base,w,r.NoGc,r.Version == 2,r.All);
+    let selected = RenameSelect(r,base,w)?;
+    // The legacy fingerprint is a read-only exchange format. Never substitute
+    // it for the physical/tool guard when issuing or applying the plan.
+    var snapshot = $"sha256:{base.Fingerprint}";
+    if (r.Version == 1) {
+        snapshot = workspace.LegacyFingerprint(base,r.NoGc);
+        if (snapshot == "") { throw source.SourceError.Failure("unavailable legacy snapshot"); }
+    }
+    var header = RenameHeader(r,base,nav,selected >= 0,snapshot);
+    if (selected == -2) { header = header with { Resolution = "ambiguous" }; }
+    var fields = $"\"to\":{json.Quote(r.To)}";
+    if (selected < 0) { return RenameRefuse(r,header,fields,"no_unique_user_declaration")?; }
+    let d = check.ViewSymbolAt(w,selected);
+    let symbol = RenameSymbol(base,w,selected);
+    fields = fields + $",\"symbol\":{symbol}";
+    if (!RenameSupported(w,selected,r.To)) { return RenameRefuse(r,header,fields,"unsupported_declaration")?; }
+    if (d.Name == r.To) { return RenameRefuse(r,header,fields,"unchanged_name")?; }
+    if (nav.Blocked > 0 || !RenameReady(w)) { return RenameRefuse(r,header,fields,"incomplete_binding")?; }
+    workspace.CheckPhysical(base)?;
+    var edits = RenameEdits(base,w,selected,r.To)?;
+    if (r.Version == 1) {
+        let patch = ImpactJson(edits.Changeset)?;
+        let files = patch.Get("files").Raw();
+        edits = edits with { Changeset = $"{{\"version\":1,\"base_snapshot\":{json.Quote(snapshot)},\"files\":{files}}}" };
+    }
+    let candidate = workspace.WithChanges(base,edits.Texts)?;
+    let after = check.Analyze(candidate.Project,r.NoGc,false);
+    if (!check.ViewValid(after)) { throw source.SourceError.Failure("invalid candidate analysis"); }
+    if (!RenameReady(after)) {
+        let diagnostics = inspect.Diagnostics(candidate,after,r.NoGc);
+        return RenameRefuse(r,header,fields + $",\"candidate_diagnostics\":{diagnostics}","rename_conflict")?;
+    }
+    let map = RenameMap(edits.Edits);
+    if (!RenameUses(w,after,map,selected,r.To)) { return RenameRefuse(r,header,fields,"binding_changed")?; }
+    if (!RenameContracts(w,after,map)) { return RenameRefuse(r,header,fields,"contract_changed")?; }
+    if (base.Project.Targets.Count > 1) {
+        foreach (let target in base.Project.Targets) {
+            if (!RenameTarget(base,candidate,edits,check.ViewLocation(w,selected),target,r)?) {
+                return RenameRefuse(r,header,fields,"target_proof_failed")?;
+            }
+        }
+    }
+
+    var blocked = ListBuilder<string>();
+    if (!base.Complete) {
+        var missing = ListBuilder<string>();
+        foreach (let name in base.Available) {
+            if (name != base.Project.Targets[0]) { missing.Add(name); }
+        }
+        let omitted = json.Strings(List<string>.From(move missing));
+        blocked.Add($"{{\"reason\":\"unselected_targets\",\"targets\":{omitted}}}");
+    }
+    if (d.Public && d.Kind == "function") {
+        fields = fields + ",\"external_callers\":\"unverified\"";
+        if (!base.Project.Manifest) { blocked.Add("{\"reason\":\"public_function_requires_project\"}"); }
+        else if (!r.AllowPublic) { blocked.Add("{\"reason\":\"public_confirmation_required\",\"option\":\"--allow-public\"}"); }
+    }
+    let allowed = blocked.Count == 0;
+    let reasons = ImpactJoin(List<string>.From(move blocked));
+    let affected = json.Strings(ImpactTargets(base,d.File));
+    let applying = r.Apply && allowed;
+    fields = fields + $",\"applied\":{applying},\"apply_blocked\":{reasons},\"affected_targets\":{affected}";
+    let key = json.Strings(["rename-v1",base.Guard,candidate.Content,$"{r.Version}",json.Strings(r.Inputs),
+                            header.Selection,symbol,r.To,edits.Changeset]);
+    let plan = "sha256:" + TxDigest(key)?;
+    if (r.Apply && r.Plan != plan) { throw source.SourceError.Failure(RenameStale()); }
+    let output = RenamePage(r,base,header,fields,edits,plan,!r.Apply || allowed,d.File)?;
+    if (output.Required > 0) { return RenameBudget(r,output.Required); }
+    let canonical = json.Canonical(output.Text);
+    if (canonical == "") { throw source.SourceError.Failure("internal error encoding rename report"); }
+    if (r.Budget >= 0 && canonical.ByteLength + 1 > r.Budget) { return RenameBudget(r,canonical.ByteLength+1); }
+    if (applying) {
+        let error = Publish(base,candidate,edits.Texts);
+        if (error != "") { throw source.SourceError.Failure(error); }
+    }
+    if (r.Apply && !allowed) { return RenameEmit(canonical,1); }
+    return RenameEmit(canonical,0);
+}

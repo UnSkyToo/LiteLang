@@ -1,0 +1,332 @@
+{
+  "schema": "lite.bootstrap.scope-observation/1-draft",
+  "kind": "preflight",
+  "version": "0.6.0",
+  "revision": "5593cf4",
+  "platform": "windows-x64",
+  "configuration": {
+    "profile": "dev",
+    "debug": "none",
+    "linker": "lld",
+    "cache": false,
+    "gc": false,
+    "locked": true,
+    "reproducible": true
+  },
+  "limits": {
+    "complete_driver": false,
+    "cross_version": false,
+    "release_evidence": false,
+    "system_trace": false,
+    "independent_full_corpus": false
+  },
+  "legacy_dependencies": {
+    "locks": "v0.6.0 lite.exe (Rust)",
+    "orchestration": "Python"
+  },
+  "kit_sha256": "f0fc2e008a704a830c91d7ff44cb5e1b344743d8218255e95b2f6fb86a33287c",
+  "inputs": 128,
+  "inputs_sha256": "c7e6324733f1d3fce08f803e77860f646288881df29f5884a462c32739c207cd",
+  "targets": {
+    "lexer": "cmd.lexer",
+    "parser": "cmd.parser",
+    "resolver": "cmd.resolver",
+    "checker": "cmd.checker",
+    "native": "cmd.native"
+  },
+  "lock_author_sha256": "2a85c2eefca999b603461b9df8492716f749917ef64220c7af4f0b24adfd24e1",
+  "generations": [
+    {
+      "cycle": 1,
+      "builder_sha256": "65b4d4d68762fb3b725f04997d3386511bf11d1cb1889204aa9a2e83011f92d1",
+      "toolchain_lock_sha256": "c69b223c68569e80f45b28b8099dae7837dc8ba8841055f8a8828333e3b7eeab",
+      "output_sha256": {
+        "lexer": {
+          "exe": "5a1a62e3fc070a5fd16e8b8455deb11726299db89a4a6c68d17d09ac2efa858b",
+          "ir": "3a51eec7ec0172ce7173268ea733c4e83a38a4e494ff380ebe2a358b619e68ac",
+          "object": "0daf07c6af29b4f5206d6ba1da3ac254b4d858ce8547747ac3685b8b2e058b80",
+          "instances": "dbe52925b883d35f2981c190b3aa934173a027431b066317249a44995b1030fc",
+          "map": "b644c5342e2ed9595a0fb754f0a6d546e4bc34db09d4b84438018eb489312fef"
+        },
+        "parser": {
+          "exe": "ae5543356f7ef4d0414548a201f7d4f00848d9130259b9cfe43ef8d9a6acfde2",
+          "ir": "c955c25dea9ff668bc14ca0822ba8b7e2bfbdcb6fda12b9609cd4f4a9ff814a4",
+          "object": "e9725c1e264ce2beaac42ffe968dd6ff4f5e9d7ac9f4d3899eee5e7f9fe7dcf0",
+          "instances": "366571b2d3129c9e5f5f4375077172c09ea253937c59f97e75e571a543a08d32",
+          "map": "bf058a2fa3cd58e3e80dc27347458afe2be05fcbe0b9b43dc9a4b56d73048709"
+        },
+        "resolver": {
+          "exe": "b40cfc8eb43b53de6c4796389828cd99aa02c4c927acbc38bcdf66a97d0c7f6e",
+          "ir": "1d3c1efb62b2ae6b3e24cd0a43090307e89cc06fd79c838fc8a6486eea479cb9",
+          "object": "41cb95b8667f358a2409e6e4fc90de9c58786abca6ba342bc696f1e439b056dc",
+          "instances": "b939bfdd6c4660940c93f5c6b4473e5be92581f0b5b6115f0113970f42198602",
+          "map": "25c39b3d042b7fbcb1ac1edb98556f9506b18271ee6fe0365135dd1d22cd719e"
+        },
+        "checker": {
+          "exe": "6f1ad01a9e49211d234ff71106d6a854eb3d1eb2766a1644e470c3f25346ff3d",
+          "ir": "34f76071d98f13069b22d8dd644da1500a4b73cd924d131edc46b9628cd671a1",
+          "object": "d0049fb732ae46821b9c3375fa243552ae2124bc5132d2743f18c626b0a2d40d",
+          "instances": "f3a5564b8415c32c5b7b31e42f33d23d8966fcf5ff845c8e00a8a2005c18c4c2",
+          "map": "f2534ef924f676edb6e8a6e581b3d156b2a62e1637ade32c8bc18f7838196f97"
+        },
+        "native": {
+          "exe": "50873faf294b75f54011fa4c99b1b40790a804faf5ea91304e78b5eac3c2f71f",
+          "ir": "8078d8e3a58b8b362e261d01731276d0f5e61b8fa64f953b1ca712b29bce5271",
+          "object": "cbffc307f5d84d24399b306d5ca6430720a3acae792fe7cbf99af95cd7f5a963",
+          "instances": "4e3def23326c05382df80c06004011773ec003c496f45f542dad3bd512a981a1",
+          "map": "ada43e29950c80a7ed65d4165f32b06f376d576a9e82b2af7e0efb3c7c1767bf"
+        }
+      },
+      "stdout_sha256": {
+        "lexer": "28bd05e2b65a8bfbb575a759e78f895b5181e2f81505a6167d8d0ea45989fad7",
+        "parser": "ccc6164d72025c966ce3ccdbcd99d63e62a6b7562874b9b5c554af1159eeb038",
+        "resolver": "b8aee48e20dfb63cd28645311c1d3ef5823a8a77e14db85e738c4f93347c549f",
+        "checker": "22273f647eaa3d5d67b0aefbedfb0c463742963a80a834aa18d1dc44679c6184",
+        "native": "daef620ba3a11b895d38a596ee37e598dbe59d1a6dfefa638f5892a163d4ff53"
+      }
+    },
+    {
+      "cycle": 2,
+      "builder_sha256": "50873faf294b75f54011fa4c99b1b40790a804faf5ea91304e78b5eac3c2f71f",
+      "toolchain_lock_sha256": "e87494bc5a44af72382302d9a3f264d26195c361553f233f45967815a131de30",
+      "output_sha256": {
+        "lexer": {
+          "exe": "5a1a62e3fc070a5fd16e8b8455deb11726299db89a4a6c68d17d09ac2efa858b",
+          "ir": "3a51eec7ec0172ce7173268ea733c4e83a38a4e494ff380ebe2a358b619e68ac",
+          "object": "0daf07c6af29b4f5206d6ba1da3ac254b4d858ce8547747ac3685b8b2e058b80",
+          "instances": "dbe52925b883d35f2981c190b3aa934173a027431b066317249a44995b1030fc",
+          "map": "b644c5342e2ed9595a0fb754f0a6d546e4bc34db09d4b84438018eb489312fef"
+        },
+        "parser": {
+          "exe": "ae5543356f7ef4d0414548a201f7d4f00848d9130259b9cfe43ef8d9a6acfde2",
+          "ir": "c955c25dea9ff668bc14ca0822ba8b7e2bfbdcb6fda12b9609cd4f4a9ff814a4",
+          "object": "e9725c1e264ce2beaac42ffe968dd6ff4f5e9d7ac9f4d3899eee5e7f9fe7dcf0",
+          "instances": "366571b2d3129c9e5f5f4375077172c09ea253937c59f97e75e571a543a08d32",
+          "map": "bf058a2fa3cd58e3e80dc27347458afe2be05fcbe0b9b43dc9a4b56d73048709"
+        },
+        "resolver": {
+          "exe": "b40cfc8eb43b53de6c4796389828cd99aa02c4c927acbc38bcdf66a97d0c7f6e",
+          "ir": "1d3c1efb62b2ae6b3e24cd0a43090307e89cc06fd79c838fc8a6486eea479cb9",
+          "object": "41cb95b8667f358a2409e6e4fc90de9c58786abca6ba342bc696f1e439b056dc",
+          "instances": "b939bfdd6c4660940c93f5c6b4473e5be92581f0b5b6115f0113970f42198602",
+          "map": "25c39b3d042b7fbcb1ac1edb98556f9506b18271ee6fe0365135dd1d22cd719e"
+        },
+        "checker": {
+          "exe": "6f1ad01a9e49211d234ff71106d6a854eb3d1eb2766a1644e470c3f25346ff3d",
+          "ir": "34f76071d98f13069b22d8dd644da1500a4b73cd924d131edc46b9628cd671a1",
+          "object": "d0049fb732ae46821b9c3375fa243552ae2124bc5132d2743f18c626b0a2d40d",
+          "instances": "f3a5564b8415c32c5b7b31e42f33d23d8966fcf5ff845c8e00a8a2005c18c4c2",
+          "map": "f2534ef924f676edb6e8a6e581b3d156b2a62e1637ade32c8bc18f7838196f97"
+        },
+        "native": {
+          "exe": "50873faf294b75f54011fa4c99b1b40790a804faf5ea91304e78b5eac3c2f71f",
+          "ir": "8078d8e3a58b8b362e261d01731276d0f5e61b8fa64f953b1ca712b29bce5271",
+          "object": "cbffc307f5d84d24399b306d5ca6430720a3acae792fe7cbf99af95cd7f5a963",
+          "instances": "4e3def23326c05382df80c06004011773ec003c496f45f542dad3bd512a981a1",
+          "map": "ada43e29950c80a7ed65d4165f32b06f376d576a9e82b2af7e0efb3c7c1767bf"
+        }
+      },
+      "stdout_sha256": {
+        "lexer": "28bd05e2b65a8bfbb575a759e78f895b5181e2f81505a6167d8d0ea45989fad7",
+        "parser": "ccc6164d72025c966ce3ccdbcd99d63e62a6b7562874b9b5c554af1159eeb038",
+        "resolver": "b8aee48e20dfb63cd28645311c1d3ef5823a8a77e14db85e738c4f93347c549f",
+        "checker": "22273f647eaa3d5d67b0aefbedfb0c463742963a80a834aa18d1dc44679c6184",
+        "native": "daef620ba3a11b895d38a596ee37e598dbe59d1a6dfefa638f5892a163d4ff53"
+      }
+    }
+  ],
+  "probe_commands": {
+    "lexer": [],
+    "parser": [],
+    "resolver": [
+      "--project",
+      "selfhost/lite.toml",
+      "--all-targets",
+      "--count-only"
+    ],
+    "checker": [
+      "--project",
+      "selfhost/lite.toml",
+      "--all-targets",
+      "--no-gc",
+      "--count-only"
+    ],
+    "native": [
+      "--version"
+    ]
+  },
+  "probes": {
+    "lexer_and_parser_input": "int Main() { return 42; }\n",
+    "names": {
+      "event": "Summary",
+      "version": 1,
+      "phase": "names",
+      "status": "ok",
+      "files": 135,
+      "modules": 24,
+      "scopes": 7102,
+      "declarations": 11611,
+      "uses": 67917,
+      "deferred": 16964,
+      "errors": 0,
+      "truncated": false
+    },
+    "types": {
+      "event": "Summary",
+      "version": 1,
+      "phase": "check",
+      "targets": [
+        "checker",
+        "lexer",
+        "native",
+        "parser",
+        "resolver"
+      ],
+      "status": "ok",
+      "files": 135,
+      "counts": {
+        "Declaration": 11611,
+        "Body": 1278,
+        "Expression": 82472,
+        "Conversion": 376,
+        "Binding": 16964,
+        "Call": 11569,
+        "Capture": 0,
+        "Access": 57581,
+        "Cleanup": 11729,
+        "Instance": 2419,
+        "CallEdge": 15257,
+        "Effects": 2419,
+        "Diagnostic": 0
+      },
+      "errors": 0,
+      "blocked": 0,
+      "truncated": false,
+      "stats": {
+        "types": 557,
+        "type_args": 200,
+        "hits": 51293,
+        "blocks": 26935
+      }
+    },
+    "version": "native 0.6.0"
+  },
+  "controls": [
+    {
+      "condition": "check",
+      "argv": [
+        "check",
+        "--project",
+        "selfhost/lite.toml",
+        "--all-targets",
+        "--json"
+      ],
+      "exit": 2,
+      "stage": "arguments",
+      "publication": "not_published",
+      "message": "expected build or mir"
+    },
+    {
+      "condition": "lock",
+      "argv": [
+        "toolchain",
+        "lock",
+        "--linker",
+        "lld",
+        "--json"
+      ],
+      "exit": 2,
+      "stage": "arguments",
+      "publication": "not_published",
+      "message": "expected build or mir"
+    },
+    {
+      "condition": "all-targets",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--all-targets",
+        "--plan",
+        "--json"
+      ],
+      "exit": 2,
+      "stage": "arguments",
+      "publication": "not_published",
+      "message": "unexpected argument --all-targets"
+    },
+    {
+      "condition": "missing-lite",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--target",
+        "lite",
+        "--plan",
+        "--json"
+      ],
+      "exit": 2,
+      "stage": "configuration",
+      "publication": "not_published",
+      "message": "unknown target lite"
+    },
+    {
+      "condition": "absent-lock",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--target",
+        "lexer",
+        "--profile",
+        "dev",
+        "--debug",
+        "none",
+        "--linker",
+        "lld",
+        "--no-cache",
+        "--no-gc",
+        "--reproducible",
+        "--locked",
+        "--json",
+        "--json-version",
+        "2"
+      ],
+      "exit": 2,
+      "stage": "toolchain",
+      "publication": "not_published",
+      "message": "<temporary>/selfhost/lite.toolchain.lock: file not found (2)"
+    },
+    {
+      "condition": "wrong-builder",
+      "argv": [
+        "build",
+        "--project",
+        "selfhost/lite.toml",
+        "--target",
+        "lexer",
+        "--profile",
+        "dev",
+        "--debug",
+        "none",
+        "--linker",
+        "lld",
+        "--no-cache",
+        "--no-gc",
+        "--reproducible",
+        "--locked",
+        "--json",
+        "--json-version",
+        "2"
+      ],
+      "exit": 2,
+      "stage": "toolchain",
+      "publication": "not_published",
+      "message": "toolchain mismatch for native"
+    }
+  ],
+  "total_artifact_pairs": 25,
+  "matching_artifact_pairs": 25,
+  "matching_probe_outputs": true
+}

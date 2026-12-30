@@ -1,0 +1,308 @@
+import std.fs;
+import std.env;
+import std.path;
+import json;
+import semantics.check;
+import workspace;
+import inspect;
+
+void CheckPrevious(Batch batch) throws Fault {
+    if (batch.Args.Legacy() || batch.Previous == "") { return; }
+    let text = Read(batch.Pointer)?;
+    let manifest = Decode(text)?;
+    let name = manifest.Get("generation").Text;
+    if (name.ByteLength != 34 || !Starts(name, "v-") || manifest.Get("version").Text != "2" ||
+        manifest.Get("outputs").Kind != "array" || manifest.Get("outputs").Count() == 0 ||
+        text != Read(Join(Join(batch.Directory, name)?, "build.json")?)?) {
+        throw Fault.Invalid("damaged current.json or generation manifest");
+    }
+}
+
+string Guard(Batch batch, workspace.Snapshot snap) throws Fault {
+    var guards = StringBuilder();
+    foreach (let build in batch.Builds) {
+        let project = workspace.ForTarget(snap, build.Args.Target)?(Fault.Source);
+        guards.Append(Snapshot(build, project)?);
+    }
+    if (batch.Args.Has("--locked")) {
+        guards.Append(Digest(Join(batch.Builds[0].Root, "lite.toolchain.lock")?)?);
+    }
+    return Hash(string.From(move guards))?;
+}
+
+void RecheckBatch(Summary summary, Batch batch, path.Path dir, string identity) throws Fault {
+    if (fs.FileIdentity(dir)?(Fault.Read) != identity || Digest(env.ExecutablePath()?(Fault.Environment))? != batch.Compiler) {
+        throw Fault.Invalid("generation or compiler replaced");
+    }
+    var guards = StringBuilder();
+    var index = 0;
+    foreach (let build in batch.Builds) {
+        let row = summary.Rows[index];
+        let target = TargetDir(dir, index)?;
+        let snapshot = Snapshot(build, build.Load()?)?;
+        guards.Append(snapshot);
+        if (snapshot != row.Get("snapshot").Text || row.Get("compiler").Text != batch.Compiler ||
+            row.Get("generation").Text != summary.Generation) {
+            throw Fault.Invalid($"inputs changed for {build.Target}");
+        }
+        let gc = row.Get("config").Get("gc").Text == "true";
+        let tools = Discover(build, gc)?;
+        if (ConfigJson(build, gc) != row.Get("config").Raw() || ToolsJson(tools, build, gc) != row.Get("toolchain").Raw()) {
+            throw Fault.Invalid($"configuration or toolchain changed for {build.Target}");
+        }
+        if (fs.FileIdentity(target)?(Fault.Read) != row.Get("directory_id").Text ||
+            ProductsJson(build.Args, target, false)? != row.Get("artifacts").Raw() ||
+            ProductsJson(build.Args, target, true)? != row.Get("sha256").Raw()) {
+            throw Fault.Invalid($"candidate changed for {build.Target}");
+        }
+        index += 1;
+    }
+    if (batch.Args.Has("--locked")) {
+        guards.Append(Digest(Join(batch.Builds[0].Root, "lite.toolchain.lock")?)?);
+    }
+    if (Hash(string.From(move guards))? != summary.Snapshot) { throw Fault.Invalid("source or lock changed"); }
+    if (batch.External()) {
+        let job = Executor(batch)?;
+        if (job.Digest != (Decode(summary.Executor)?).Get("sha256").Text) {
+            throw Fault.Invalid("scheduler changed");
+        }
+    }
+}
+
+void Unchanged(mut Summary summary, Batch batch) throws Fault {
+    if (fs.Generation(batch.Pointer)?(Fault.Read) != batch.Previous) {
+        summary.Publication = "superseded";
+        summary.Status = "superseded";
+        throw Fault.Invalid("a newer build changed the publication entry");
+    }
+}
+
+void CommitBatch(mut Summary summary, Batch batch, path.Path dir, string identity, string document) throws Fault {
+    summary.Stage = "recheck";
+    Unchanged(mut summary, batch)?;
+    CheckPrevious(batch)?;
+    RecheckBatch(summary, batch, dir, identity)?;
+    summary.Stage = "publish";
+    let evidence = Join(dir, "build.json")?;
+    if (Read(evidence)? != document) { throw Fault.Invalid("staged manifest changed"); }
+    var expected = Hash(document)?;
+    var writer = fs.BeginWrite(batch.Pointer, fs.WriteMode.CreateOrReplace)?(Fault.Write);
+    if (batch.Args.Legacy()) {
+        let exe = Join(TargetDir(dir, 0)?, "program.exe")?;
+        expected = summary.Rows[0].Get("sha256").Get("exe").Text;
+        let data = fs.ReadBytes(exe, 134217728)?(Fault.Read);
+        writer.WriteBytes(data[0..data.Count])?(Fault.Write);
+        if (Digest(exe)? != expected) { throw Fault.Invalid("executable changed before commit"); }
+    } else {
+        writer.WriteUtf8(document)?(Fault.Write);
+    }
+    if (batch.Args.Legacy()) {
+        let build = batch.Builds[0];
+        let base = LegacyDirectory(build)?;
+        let files = LegacyFiles(build, TargetDir(dir, 0)?, summary.Rows[0])?;
+        var applied = ListBuilder<string>();
+        var failure: Fault? = None;
+        match (ApplyFiles(base, files, mut applied)) {
+            Err(e) => { failure = Some(e); }
+            Ok => {
+                match (CommitPointer(mut summary, batch, dir, identity, expected, move writer)) {
+                    Err(e) => { failure = Some(e); }
+                    Ok => { return; }
+                }
+            }
+        }
+        if (!summary.Keep) {
+            match (RestoreFiles(base, files, applied)) {
+                Ok => {}
+                Err(e) => { summary.Cleanup = $"legacy rollback: {Describe(e)}"; }
+            }
+        }
+        if (let problem = failure) { throw problem; }
+        return;
+    }
+    CommitPointer(mut summary, batch, dir, identity, expected, move writer)?;
+}
+
+void CommitPointer(mut Summary summary, Batch batch, path.Path dir, string identity,
+                   string expected, move fs.FileWriter writer) throws Fault {
+    Unchanged(mut summary, batch)?;
+    match (fs.Commit(move writer)) {
+        Err(e) => {
+            match (e) {
+                fs.WriteError.Failed(f) => {
+                    if (f.State == 1) { summary.Publication = "published"; }
+                    if (f.State == 2) { summary.Publication = "needs_review"; }
+                    summary.Keep = f.State != 0;
+                    throw Fault.Write(e);
+                }
+            }
+        }
+        Ok => {
+            summary.Keep = true;
+            summary.Publication = "needs_review";
+            if (Digest(batch.Pointer)? != expected || fs.FileIdentity(dir)?(Fault.Read) != identity) {
+                throw Fault.Invalid("cannot confirm publication");
+            }
+            summary.Publication = "published";
+        }
+    }
+}
+
+void Install(mut Summary summary, Batch batch, path.Path dir, string identity) throws Fault {
+    summary.Stage = "manifest";
+    let rows = summary.Outputs("staged");
+    let head = $"{{\"version\":2,\"backend\":\"selfhost\",\"generation\":\"{summary.Generation}\"";
+    let canonical = json.Canonical($"{head},\"snapshot\":\"{summary.Snapshot}\",\"configuration\":{batch.Config},\"outputs\":{rows}}}");
+    if (canonical == "") { throw Fault.Invalid("invalid publication manifest"); }
+    let document = canonical + "\n";
+    WriteNew(dir, "build.json", document)?;
+    if (batch.Args.Legacy() && batch.Args.Target != "") {
+        fs.EnsureDirectory(Parent(batch.Pointer)?)?(Fault.Write);
+    }
+    summary.Stage = "lock";
+    let lock = fs.Lock(batch.Pointer)?(Fault.Write);
+    var failure: Fault? = None;
+    match (CommitBatch(mut summary, batch, dir, identity, document)) {
+        Ok => {
+            if (CacheEnabled(batch.Args)) {
+                match (IndexPublished(batch, summary.Rows)) {
+                    Ok(cache) => { summary.Cache = cache; }
+                    Err(e) => { summary.Cache = $"{{\"enabled\":false,\"reason\":{Quote(Describe(e))}}}"; }
+                }
+            }
+        }
+        Err(e) => { failure = Some(e); }
+    }
+    match (fs.Unlock(move lock)) {
+        Ok => {}
+        Err(e) => {
+            summary.Cleanup = Describe(Fault.Write(e));
+            if (let prior = failure) { throw prior; }
+            throw Fault.Write(e);
+        }
+    }
+    if (let problem = failure) { throw problem; }
+}
+
+void BuildBatch(mut Summary summary, Batch batch, List<string> args, path.Path dir, move check.World analysis) throws Fault {
+    let identity = fs.FileIdentity(dir)?(Fault.Read);
+    summary.Stage = "work";
+    Gather(mut summary, batch, args, dir, move analysis)?;
+    if (summary.Code != 0) { return; }
+    Install(mut summary, batch, dir, identity)?;
+    summary.Stage = "complete";
+    summary.Status = "built";
+}
+
+void Coordinate(mut Summary summary, Batch initial, List<string> args) throws Fault {
+    summary.Config = initial.Config;
+    summary.Jobs = initial.Jobs;
+    summary.Stage = "source";
+    let first = initial.Builds[0];
+    var previous = "";
+    if (!initial.Args.Has("--plan")) { previous = fs.Generation(initial.Pointer)?(Fault.Read); }
+    var selection = first.Args.Inputs();
+    if (initial.Args.Has("--all-targets")) {
+        selection = ["--project", initial.Args.Entry, "--all-targets"];
+    }
+    // Check the entire selection before allocating a generation or starting
+    // even the first worker. Diagnostics and references use check's exact
+    // snapshot, before the legacy native event projection loses information.
+    let snap = workspace.Open(selection, inspect.Options(first.Config.NoGc))?(Fault.Source);
+    if (snap.ManifestText != first.Manifest || snap.Tool != initial.Compiler) {
+        throw Fault.Invalid("manifest or executable changed before analysis");
+    }
+    if (initial.Args.Legacy()) {
+        summary.Inventory = LegacyInventory(snap);
+        summary.ViewId = snap.Fingerprint;
+    }
+    let analysis = check.Analyze(snap.Project, first.Config.NoGc, false);
+    if (!check.ViewValid(analysis)) { throw Fault.Invalid("inconsistent semantic identities"); }
+    if (check.ViewIssueCount(analysis) > 0 || check.ViewTruncated(analysis)) {
+        summary.Code = 1;
+        summary.Status = "source_error";
+        summary.Message = "source rejected";
+        summary.Snapshot = snap.Fingerprint;
+        summary.Diagnostics = inspect.Diagnostics(snap, analysis, first.Config.NoGc);
+        summary.Truncated = inspect.Truncated(analysis);
+        if (initial.Builds.Count == 1) {
+            // A diagnostic row represents the rejected target. It has no
+            // generation, tool plan, completed commands or output paths.
+            var rejected = NewReport();
+            rejected.Target = first.Target;
+            rejected.Snapshot = snap.Fingerprint;
+            rejected.Code = 1;
+            rejected.Status = summary.Status;
+            rejected.Stage = summary.Stage;
+            rejected.Message = summary.Message;
+            rejected.Diagnostics = summary.Diagnostics;
+            summary.Rows = [Decode(rejected.Json())?];
+        }
+        return;
+    }
+    summary.Pointer = path.ToString(initial.Pointer);
+    summary.Code = 0;
+    summary.Stage = "toolchain";
+    if (initial.Args.Has("--locked")) { ReadLock(initial.Builds[0])?; }
+    if (initial.External() && initial.Args.Has("--plan")) {
+        match (Executor(initial)) {
+            Ok(tool) => {
+                summary.Executor = $"{{\"file\":{Quote(path.ToString(tool.File))},\"sha256\":\"{tool.Digest}\",\"status\":\"planned\"}}";
+            }
+            Err(e) => {
+                if (initial.Args.Has("--locked")) { throw e; }
+                summary.Executor = $"{{\"status\":\"unknown\",\"reason\":{Quote(Describe(e))}}}";
+            }
+        }
+    }
+    summary.Stage = "source";
+    if (initial.Args.Has("--plan")) {
+        summary.Status = "planned";
+        summary.Snapshot = Guard(initial, snap)?;
+        summary.Cache = $"{{\"enabled\":{CacheEnabled(initial.Args)},\"result\":\"unknown\"}}";
+        Gather(mut summary, initial, args, initial.Directory, move analysis)?;
+        if (summary.Code == 0) { summary.Stage = "complete"; }
+        return;
+    }
+    let batch = initial with { Previous = previous };
+    CheckPrevious(batch)?;
+    summary.Snapshot = Guard(batch, snap)?;
+    summary.Stage = "stage";
+    fs.EnsureDirectory(batch.Directory)?(Fault.Write);
+    if (CacheEnabled(batch.Args)) {
+        // Serialize identical producers only. A different snapshot can still
+        // finish first and invalidate our previous-generation observation.
+        let key = Hash(JsonArgs([summary.Snapshot, batch.Config, batch.Compiler]))?;
+        let producer = fs.Lock(Join(batch.Directory, $"producer-{key}")?)?(Fault.Write);
+        StageBatch(mut summary, batch, args, move analysis)?;
+        match (fs.Unlock(move producer)) {
+            Ok => {}
+            Err(e) => { summary.Cleanup = Describe(Fault.Write(e)); throw Fault.Write(e); }
+        }
+        return;
+    }
+    StageBatch(mut summary, batch, args, move analysis)?;
+}
+
+void StageBatch(mut Summary summary, Batch batch, List<string> args, move check.World analysis) throws Fault {
+    let work = fs.CreateTempDirIn(batch.Directory, "v-")?(Fault.Temp);
+    let dir = work.Path();
+    summary.Generation = path.FileName(dir);
+    var failure: Fault? = None;
+    match (BuildBatch(mut summary, batch, args, dir, move analysis)) {
+        Ok => {}
+        Err(e) => { failure = Some(e); }
+    }
+    if (summary.Keep) {
+        match (fs.KeepTempDir(move work)) {
+            Ok(_) => { if (summary.Cleanup == "none") { summary.Cleanup = "kept"; } }
+            Err(e) => { summary.Cleanup = Describe(Fault.Temp(e)); throw Fault.Temp(e); }
+        }
+    } else {
+        match (fs.CloseTempDir(move work)) {
+            Ok => { if (summary.Cleanup == "none") { summary.Cleanup = "closed"; } }
+            Err(e) => { summary.Cleanup = Describe(Fault.Temp(e)); throw Fault.Temp(e); }
+        }
+    }
+    if (let problem = failure) { throw problem; }
+}

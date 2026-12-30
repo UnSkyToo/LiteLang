@@ -1,0 +1,100 @@
+import std.fs;
+import std.path;
+import semantics.merge;
+
+bool LockBefore(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+List<string> OrderedKeys(move ListBuilder<string> keys) {
+    var names = move keys;
+    var scratch = ListBuilder<string>();
+    let count = names.Count;
+    merge.Sort(mut names, mut scratch, 0, count, LockBefore);
+    return List<string>.From(move names);
+}
+
+string EncodeLock(Dictionary<string, string> fields) {
+    var keys = ListBuilder<string>();
+    foreach (let item in fields) { keys.Add(item.Key); }
+    var text = StringBuilder();
+    foreach (let k in OrderedKeys(move keys)) { text.Append($"{k}={fields[k]}\n"); }
+    return string.From(move text);
+}
+
+Dictionary<string, string> LockFields(Tools tools, string linker) throws Fault {
+    var values = DictionaryBuilder<string, string>();
+    foreach (let item in LockHeader(linker)?) { values.Add(item.Key, item.Value); }
+    foreach (let item in tools.Files) { values.Add(item.Key, item.Value.Digest); }
+    return Dictionary<string, string>.From(move values);
+}
+
+type PriorLock {
+    string Digest;
+    string Text;
+    Dictionary<string, string> Fields;
+}
+
+PriorLock ExistingLock(path.Path file) throws Fault {
+    if (!Exists(file)?) { return PriorLock("", "", Dictionary<string, string>()); }
+    let text = ReadLimited(file, 65536)?;
+    let fields = ParseRecords(text, path.FileName(file))?;
+    let format = fields.TryGet("format") ?? "";
+    if (format != "1" && format != "2") { throw Fault.Invalid("unsupported lock format"); }
+    return PriorLock(Hash(text)?, text, fields);
+}
+
+string LockChanges(PriorLock old, Dictionary<string, string> fields) {
+    var keys = ListBuilder<string>();
+    if (old.Digest != "") {
+        foreach (let item in old.Fields) {
+            if (!fields.ContainsKey(item.Key)) { keys.Add(item.Key); }
+        }
+        foreach (let item in fields) {
+            if ((old.Fields.TryGet(item.Key) ?? "") != item.Value) { keys.Add(item.Key); }
+        }
+    }
+    return JsonArgs(OrderedKeys(move keys));
+}
+
+string WriteToolchain(path.Path file, PriorLock old, string text) throws Fault {
+    if (old.Digest != "") {
+        let backup = Join(Parent(file)?, $"lite.toolchain.lock.{old.Digest}.bak")?;
+        if (!Exists(backup)?) { fs.WriteUtf8(backup, old.Text, fs.WriteMode.CreateNew)?(Fault.Write); }
+        if (Digest(backup)? != old.Digest) { throw Fault.Invalid("lock backup mismatch"); }
+        if (Digest(file)? != old.Digest) { throw Fault.Invalid("lock changed during upgrade"); }
+        fs.WriteUtf8(file, text, fs.WriteMode.CreateOrReplace)?(Fault.Write);
+        return path.ToString(backup);
+    }
+    fs.WriteUtf8(file, text, fs.WriteMode.CreateNew)?(Fault.Write);
+    return "";
+}
+
+string PublishLock(path.Path file, PriorLock old, string text, bool upgrade) throws Fault {
+    if (old.Text == text) {
+        if (Digest(file)? != old.Digest) { throw Fault.Invalid("lock changed during discovery"); }
+        return "";
+    }
+    if (old.Digest != "" && !upgrade) { throw Fault.Invalid("explicit lock upgrade required"); }
+    let guard = fs.Lock(file)?(Fault.Write);
+    var failure: Fault? = None;
+    var result = "";
+    match (WriteToolchain(file, old, text)) {
+        Ok(pathName) => { result = pathName; }
+        Err(e) => { failure = Some(e); }
+    }
+    match (fs.Unlock(move guard)) {
+        Ok => {}
+        Err(e) => {
+            if (let reason = failure) { throw reason; }
+            throw Fault.Invalid($"lock published, unlock failed: {Describe(Fault.Write(e))}");
+        }
+    }
+    if (let reason = failure) { throw reason; }
+    return result;
+}

@@ -1,0 +1,217 @@
+import std.path;
+import std.fs;
+import std.process;
+import json;
+
+// Legacy clients read these names directly. All bytes come from the
+// validated generation or from the exact archive passed to the linker.
+type Sidecar {
+    string Name;
+    string Previous;
+    List<byte> Backup;
+    List<byte> Data;
+    string Expected;
+}
+
+path.Path LegacyDirectory(Build build) throws Fault {
+    return Join(Join(build.Root, ".lite")?, build.Target)?;
+}
+
+string LegacyOutput(Build build, path.Path pointer) {
+    if (build.Args.Target != "") { return path.ToString(pointer); }
+    let file = build.Args.Entry;
+    return file.SliceBytes(0, file.ByteLength - 5) + ".exe";
+}
+
+List<string> MemberNames() {
+    return ["core.obj", "io.obj", "list.obj", "table.obj", "fs.obj", "args.obj", "gc.obj"];
+}
+
+// Match v0.6 native/compat.rs on the real undefined symbols, never on
+// source spelling, comments, or an IR substring. ValidateObject has already
+// checked the COFF header, section table, auxiliary records and strings.
+List<bool> MemberSelection(path.Path object, bool gc) throws Fault {
+    let data = fs.ReadBytes(object, 134217728)?(Fault.Read);
+    let table = Dword(data, 8)?;
+    let count = Dword(data, 12)?;
+    if (table < 20 || count < 1 || count > (data.Count - table) / 18) {
+        throw Fault.Invalid("bad COFF symbol table");
+    }
+    let strings = table + count * 18;
+    var io = false;
+    var lists = false;
+    var tables = false;
+    var files = false;
+    var args = false;
+    var i = 0;
+    while (i < count) {
+        let row = table + i * 18;
+        if (data[row + 16] == 2 && Word(data, row + 12)? == 0 && Dword(data, row)? == 0) {
+            let index = Dword(data, row + 4)?;
+            if (index < 4 || index >= data.Count - strings) { throw Fault.Invalid("bad COFF name"); }
+            let start = strings + index;
+            if (At(data, start, "lite_io_") || At(data, start, "lite_print")) { io = true; }
+            if (At(data, start, "lite_list_")) { lists = true; }
+            if (At(data, start, "lite_table_") || At(data, start, "lite_hash_string")) { tables = true; }
+            if (At(data, start, "lite_fs_")) { files = true; }
+            if (At(data, start, "lite_args")) { args = true; }
+        }
+        i += 1 + data[row + 17];
+    }
+    return [true, io, files || args || lists, tables, files, args, gc];
+}
+
+List<byte> ArchiveObject(Tool archive, string name) throws Fault {
+    let data = fs.ReadBytes(archive.File, 67108864)?(Fault.Read);
+    if (Digest(archive.File)? != archive.Digest || !At(data, 0, "!<arch>\n")) {
+        throw Fault.Invalid("changed runtime archive");
+    }
+    var offset = 8;
+    while (offset <= data.Count - 60) {
+        var n = 0;
+        var i = offset + 48;
+        while (i < offset + 58 && data[i] != 32) {
+            if (data[i] < 48 || data[i] > 57 || n > data.Count) { throw Fault.Invalid("invalid archive size"); }
+            n = n * 10 + (data[i] - 48);
+            i += 1;
+        }
+        let start = offset + 60;
+        if (n <= 0 || n > data.Count - start) { throw Fault.Invalid("invalid archive member"); }
+        if (At(data, offset, name + "/ ") && n >= 20 && Word(data, start)? == 34404) {
+            var object = ListBuilder<byte>();
+            i = start;
+            while (i < start + n) { object.Add(data[i]); i += 1; }
+            return List<byte>.From(move object);
+        }
+        offset = start + n + n % 2;
+    }
+    throw Fault.Invalid($"missing {name} in selected runtime");
+}
+
+List<string> StageMembers(mut Report report, Build build, Tools tools, path.Path dir, bool gc) throws Fault {
+    let selected = MemberSelection(Join(dir, "program.obj")?, gc)?;
+    var names = ListBuilder<string>();
+    var hashes = StringBuilder();
+    hashes.Append("{");
+    var i = 0;
+    foreach (let name in MemberNames()) {
+        let use = selected[i];
+        i += 1;
+        if (!use) { continue; }
+        var part = "rt";
+        if (name == "gc.obj") { part = "gc"; }
+        let data = ArchiveObject(tools.Files[part + Suffix(build.Args)], name)?;
+        let file = Join(dir, name)?;
+        fs.WriteBytes(file, data[0..data.Count], fs.WriteMode.CreateNew)?(Fault.Write);
+        if (names.Count > 0) { hashes.Append(","); }
+        hashes.Append($"{Quote(name)}:\"{Digest(file)?}\"");
+        names.Add(name);
+    }
+    hashes.Append("}");
+    report.Detail = $"{report.Detail},\"runtime_objects\":{string.From(move hashes)}";
+    return List<string>.From(move names);
+}
+
+Sidecar Replacement(path.Path base, string name, List<byte> data, string expected) throws Fault {
+    let file = Join(base, name)?;
+    let previous = fs.Generation(file)?(Fault.Read);
+    var backup = List<byte>();
+    if (previous != "") { backup = fs.ReadBytes(file, 134217728)?(Fault.Read); }
+    return Sidecar(name, previous, backup, data, expected);
+}
+
+List<Sidecar> LegacyFiles(Build build, path.Path dir, json.Value row) throws Fault {
+    let base = LegacyDirectory(build)?;
+    var items = ListBuilder<Sidecar>();
+    foreach (let item in Products(build.Args)) {
+        if (item.Key == "exe") { continue; }
+        var name = item.Name;
+        var expected = row.Get("sha256").Get(item.Key).Text;
+        if (item.Key == "instances") {
+            // Keep the native MIR manifest in its generation. The public
+            // v1 sidecar is the same instance list the client sees on stdout.
+            name = "legacy-instances.json";
+            let text = json.Canonical(row.Get("legacy").Get("instances").Raw());
+            WriteNew(dir, name, text)?;
+            expected = Hash(text)?;
+        }
+        let data = fs.ReadBytes(Join(dir, name)?, 134217728)?(Fault.Read);
+        items.Add(Replacement(base, item.Name, data, expected)?);
+    }
+    let members = row.Get("runtime_objects");
+    foreach (let name in MemberNames()) {
+        let expected = members.Get(name).Text;
+        if (expected != "") {
+            let file = Join(dir, name)?;
+            let data = fs.ReadBytes(file, 67108864)?(Fault.Read);
+            if (Digest(file)? != expected) { throw Fault.Invalid($"runtime member changed: {name}"); }
+            items.Add(Replacement(base, name, data, expected)?);
+        } else if (Exists(Join(base, name)?)?) {
+            items.Add(Replacement(base, name, List<byte>(), "")?);
+        }
+    }
+    return List<Sidecar>.From(move items);
+}
+
+string FileHelperDigest() {
+    return "ff97b567c8500fb3214bd59583ab6c940498e7bc493a1472f153062b072a74f8";
+}
+
+void Retire(path.Path base, string name, string generation) throws Fault {
+    let file = Join(base, name)?;
+    let helper = Join(Join(ToolsRoot()?, "bin")?, "lite-legacy.exe")?;
+    let key = FileHelperDigest();
+    if (Digest(helper)? != key) { throw Fault.Invalid("unverified lite-legacy.exe"); }
+    let identity = fs.FileIdentity(file)?(Fault.Read);
+    if (fs.Generation(file)?(Fault.Read) != generation) { throw Fault.Invalid("legacy file changed"); }
+    let spec = process.RunSpec(helper, [name, identity], base, process.Environment.Inherit,
+                               List<process.Variable>(), List<byte>(), 256, 256, 15000);
+    match (process.Run(spec)) {
+        Err(_) => { throw Fault.Invalid("cannot run compatibility file helper"); }
+        Ok(result) => {
+            match (result.Termination) {
+                process.Termination.TimedOut => { throw Fault.Invalid("compatibility file handoff timed out"); }
+                process.Termination.Exited(code) => {
+                    if (code != 0) { throw Fault.Invalid($"cannot retire {name} (exit {code})"); }
+                }
+            }
+        }
+    }
+    if (Exists(file)? || fs.Generation(Join(base, $"{name}.{identity}.previous")?)?(Fault.Read) != generation) {
+        throw Fault.Invalid($"cannot confirm retirement of {name}");
+    }
+}
+
+void ApplyFiles(path.Path base, List<Sidecar> files, mut ListBuilder<string> applied) throws Fault {
+    fs.EnsureDirectory(base)?(Fault.Write);
+    foreach (let item in files) {
+        let file = Join(base, item.Name)?;
+        if (fs.Generation(file)?(Fault.Read) != item.Previous) { throw Fault.Invalid("legacy output changed"); }
+        if (item.Data.Count == 0) {
+            Retire(base, item.Name, item.Previous)?;
+            applied.Add("");
+        } else {
+            let data = item.Data;
+            fs.WriteBytes(file, data[0..data.Count], fs.WriteMode.CreateOrReplace)?(Fault.Write);
+            applied.Add(fs.Generation(file)?(Fault.Read));
+            if (item.Expected != "" && Digest(file)? != item.Expected) {
+                throw Fault.Invalid($"changed legacy output {item.Name}");
+            }
+        }
+    }
+}
+
+void RestoreFiles(path.Path base, List<Sidecar> files, ListBuilder<string> applied) throws Fault {
+    var i = applied.Count;
+    while (i > 0) {
+        i -= 1;
+        let item = files[i];
+        let file = Join(base, item.Name)?;
+        if (fs.Generation(file)?(Fault.Read) != applied[i]) { throw Fault.Invalid("legacy output changed during rollback"); }
+        if (item.Previous == "") { Retire(base, item.Name, applied[i])?; }
+        else {
+            let data = item.Backup;
+            fs.WriteBytes(file, data[0..data.Count], fs.WriteMode.CreateOrReplace)?(Fault.Write);
+        }
+    }
+}

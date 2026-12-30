@@ -1,0 +1,116 @@
+import semantics.check;
+import syntax.ast;
+
+MPlace MCLocal(mut check.CoreInput w, mut MBuilder b, ast.Node name, string mode) {
+    let at = check.At(b.File, name);
+    let def = w.Lookup(at);
+    if (let local = w.Local(def)) {
+        let t = MSpecial(mut w, b, local.Type);
+        return b.Local(t, MStorage.Binding, def, mode, at);
+    }
+    b.Fail(at, "missing checked local: " + name.Data);
+    return MNone();
+}
+
+void MCBind(mut check.CoreInput w, mut MBuilder b, ast.Node node, ast.Node value) {
+    let name = check.Part(b.Tree, node, "name");
+    let at = check.At(b.File, node);
+    if (name.Data == "_") {
+        let before = b.Live.Count;
+        MExprInput(mut w, mut b, value);
+        MCFinishScope(mut b, before, at);
+        return;
+    }
+    let dest = MCLocal(mut w, mut b, name, "own");
+    let depth = b.Live.Count;
+    MCInto(mut w, mut b, dest, value, "initializer");
+    MCFinishScope(mut b, depth, at);
+    if (node.Data == "let" && w.Info(dest.Type).Name == "List") {
+        let count = MCLength(w, b, value);
+        if (count >= 0) { b.Lengths.Upsert(w.Lookup(check.At(b.File, name)), count); }
+    }
+}
+
+void MCDestructure(mut check.CoreInput w, mut MBuilder b, ast.Node node, ast.Node expr) {
+    let tree = b.Tree;
+    let at = check.At(b.File, node);
+    let t = MType(mut w, b, expr);
+    var names = DictionaryBuilder<int, ast.Node>();
+    foreach (let edge in node.Children) {
+        if (edge.Role != "field") { continue; }
+        let item = check.Child(tree, edge.Child);
+        let site = check.At(at.File, check.Part(tree, item, "name"));
+        let binding = check.Part(tree, item, "binding");
+        if (binding.Data == "_") { continue; }
+        if (let field = w.Bound(site)) { names.Add(field.Def, binding); }
+        else { b.Fail(site, "missing destructuring field"); return; }
+    }
+    // Allocate in declaration order, independently of pattern spelling.
+    // The last End of a consumed temporary disposes of ignored fields.
+    var fields = ListBuilder<int>();
+    var slots = ListBuilder<MPlace>();
+    foreach (let id in w.Get(w.Info(t).Def).Members) {
+        if (let name = names.TryGet(id)) {
+            let dest = MCLocal(mut w, mut b, name, "own");
+            if (!MPresent(dest)) { return; }
+            fields.Add(MField(w, t, id));
+            slots.Add(dest);
+        }
+    }
+    let depth = b.Live.Count;
+    let value = MExpr(mut w, mut b, expr);
+    var i = 0;
+    foreach (let dest in slots) {
+        let field = MProject(value, MProjection.Field(fields[i]), dest.Type);
+        var arg = MCopy(field);
+        if (w.IsUnique(t)) { arg = MMove(field); }
+        let site = b.Locals[dest.Root.Row].At;
+        b.Emit(MOp.Assign, dest, [arg], site, "destructure");
+        i += 1;
+    }
+    MCFinishScope(mut b, depth, at);
+}
+
+void MCIndexedStore(mut check.CoreInput w, mut MBuilder b, ast.Node target, ast.Node expr) {
+    let at = check.At(b.File, target);
+    let base = check.Part(b.Tree, target, "target");
+    let index = check.Part(b.Tree, target, "index");
+    let receiver = MLeft(mut w, mut b, base);
+    let map = w.Info(receiver.Type).Name == "DictionaryBuilder";
+    var key = MNone();
+    if (index.Kind == "FromEnd") {
+        let offset = check.Part(b.Tree, index, "value");
+        let input = MExprInput(mut w, mut b, offset);
+        key = b.Temp(w.Basic("int"), at);
+        b.Emit(MOp.Invoke(MCallee.Builtin("Offset")), key, [MRead(receiver), MRead(input)], at, "from_end");
+    } else {
+        let value = MExprInput(mut w, mut b, index);
+        let site = check.At(at.File, index);
+        key = MExprSave(mut b, value, site);
+    }
+    let rhs = MExprInput(mut w, mut b, expr);
+    var arg = MTake(b, rhs);
+    if (map) { arg = MRead(rhs); }
+    b.Emit(MOp.Invoke(MCallee.Builtin("Set")), MNone(), [MMut(receiver), MRead(key), arg], at, "indexed_store");
+}
+
+void MCAssign(mut check.CoreInput w, mut MBuilder b, ast.Node node, ast.Node expr) {
+    let target = check.Part(b.Tree, node, "target");
+    if (target.Kind == "Index") { MCIndexedStore(mut w, mut b, target, expr); return; }
+    let at = check.At(b.File, node);
+    let dest = MLeft(mut w, mut b, target);
+    var value = MNone();
+    if (node.Data == "=") {
+        value = MExprInput(mut w, mut b, expr);
+    } else {
+        // The RHS may modify the target, so read the old value now.
+        let old = MExprSave(mut b, dest, at);
+        let rhs = MExprInput(mut w, mut b, expr);
+        var op = "+";
+        if (node.Data == "-=") { op = "-"; }
+        value = b.Temp(dest.Type, at);
+        b.Emit(MOp.Binary(op), value, [MRead(old), MRead(rhs)], at, "compound");
+    }
+    let arg = MTake(b, value);
+    b.Emit(MOp.Replace, dest, [arg], at, "assignment");
+}

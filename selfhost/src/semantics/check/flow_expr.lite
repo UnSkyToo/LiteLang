@@ -41,7 +41,10 @@ void FlowCaptureLoans(World w, mut FlowGraph g, ast.Node lambda) {
         if (w.Seen.Contains(IssueKey(At(file, name), "E1702"))) { continue; }
         let place = FlowPath(w, g, name);
         var action = "borrow";
-        if (capture.Data == "mut") { action = "borrow_mut"; }
+        if (capture.Data == "mut") {
+            action = "borrow_mut";
+            g.Counts.Remove(place.Def);
+        }
         FlowAccess(mut g, place, At(file, name), action);
     }
 }
@@ -51,6 +54,7 @@ void FlowArgument(mut World w, mut FlowGraph g, ast.Node arg, string required) {
     let at = At(g.File, value);
     if (arg.Data == "mut") {
         let place = FlowPath(w, g, value);
+        g.Counts.Remove(place.Def);
         if (place.Def >= 0 || Known(w.TypeOf(at))) {
             FlowWritable(mut w, g, place, at, false, false);
         }
@@ -81,10 +85,12 @@ FlowView FlowCall(mut World w, mut FlowGraph g, ast.Node node) {
     var mode = "read";
     var modes = List<string>();
     var permitted = false;
+    var builtin = "";
     if (let call = w.Calls.TryGet(at)) {
         mode = call.Mode;
         modes = call.Modes;
         permitted = call.Valid;
+        builtin = call.Builtin;
     }
     var reserve = -1;
     var join = -1;
@@ -118,11 +124,19 @@ FlowView FlowCall(mut World w, mut FlowGraph g, ast.Node node) {
     foreach (let edge in node.Children) {
         if (edge.Role == "arg") {
             let arg = Child(tree, edge.Child);
+            if (permitted && builtin == "List.From") {
+                // Save the length before the move empties the source.
+                let n = FlowListCount(w, g, Part(tree, arg, "value"));
+                if (n >= 0) { g.Snapshots.Upsert(at, n); }
+            }
             FlowArgument(mut w, mut g, arg, modes.TryGet(i) ?? "read");
             i += 1;
         }
     }
     if (reserve >= 0 && permitted) { permitted = FlowActivate(mut g, reserve); }
+    if (permitted && builtin != "" && target.Kind == "Member") {
+        FlowListCall(mut w, mut g, node, target);
+    }
     i = args;
     while (i < g.Stack.Count) {
         let duty = g.Stack[i];
@@ -162,10 +176,11 @@ void FlowAggregate(mut World w, mut FlowGraph g, ast.Node node) {
         } else if (child.Kind == "FieldUpdate" || child.Kind == "Spread") {
             let value = Part(tree, child, "value");
             FlowExpr(mut w, mut g, value);
-            if (child.Kind == "FieldUpdate") { FlowTemporary(w, mut g, value); }
         } else {
             FlowExpr(mut w, mut g, child);
-            if (node.Kind == "With") { FlowTemporary(w, mut g, child); }
+            // With saves a fresh snapshot even for a stable base. It owns
+            // each replaced field as soon as its initializer completes.
+            if (node.Kind == "With") { g.Stack.Add(FlowDuty("temp", At(g.File, child), FlowNone())); }
         }
     }
     FlowPop(mut g, mark);
@@ -238,6 +253,7 @@ FlowView FlowExpr(mut World w, mut FlowGraph g, ast.Node node) {
         let mark = g.Stack.Count;
         let base = Part(tree, node, "target");
         let view = FlowReadLoan(mut w, mut g, base, false);
+        if (kind == "Index") { FlowCheckIndex(mut w, g, node, base); }
         foreach (let edge in node.Children) {
             if (edge.Role != "target") { FlowExpr(mut w, mut g, Child(tree, edge.Child)); }
         }

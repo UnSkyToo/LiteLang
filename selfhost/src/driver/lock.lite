@@ -4,11 +4,14 @@ import std.ascii;
 import semantics.builtin;
 
 Dictionary<string, string> Records(path.Path file) throws Fault {
-    let text = ReadLimited(file, 65536)?;
+    return ParseRecords(ReadLimited(file, 65536)?, path.FileName(file))?;
+}
+
+Dictionary<string, string> ParseRecords(string text, string name) throws Fault {
     let n = text.ByteLength;
     if (n == 0 || text.ByteAt(n - 1) != b'\n' ||
         (n >= 3 && text.ByteAt(0) == 239 && text.ByteAt(1) == 187 && text.ByteAt(2) == 191)) {
-        throw Fault.Invalid($"expected LF-terminated records in {path.FileName(file)}");
+        throw Fault.Invalid($"expected LF-terminated records in {name}");
     }
     var fields = DictionaryBuilder<string, string>();
     var start = 0;
@@ -39,74 +42,119 @@ void Require(Dictionary<string, string> records, string key, string expected) th
     if (records[key] != expected) { throw Fault.Invalid($"toolchain mismatch for {key}"); }
 }
 
-string StdDigest() throws Fault {
-    var content = StringBuilder();
-    let names = ["ascii", "binary", "env", "fs", "identity", "io", "path", "process"];
-    foreach (let name in names) {
-        if (let text = builtin.Source($"std.{name}")) { content.Append(text); }
-        else { throw Fault.Invalid($"missing embedded std.{name}"); }
-    }
-    return Hash(string.From(move content))?;
-}
-
 List<string> SystemLibraries() {
     return ["libcmt.lib", "libvcruntime.lib", "libucrt.lib", "oldnames.lib", "kernel32.lib", "bcrypt.lib", "ntdll.lib", "uuid.lib"];
 }
 
-bool Dependency(string key) {
-    if (!Starts(key, "dep.opt.") && !Starts(key, "dep.llc.") && !Starts(key, "dep.link.")) { return false; }
-    var begin = 8;
-    if (Starts(key, "dep.link.")) { begin = 9; }
-    if (key.ByteLength <= begin + 4 || key.ByteAt(begin) == b'.') { return false; }
-    var i = begin;
-    while (i < key.ByteLength) {
-        let c = key.ByteAt(i);
-        if (!ascii.IsDigit(c) && (c < b'a' || c > b'z') && c != b'_' && c != b'-' && c != b'.') {
-            return false;
-        }
-        i += 1;
-    }
-    let suffix = key.SliceBytes(i - 4, i);
-    return suffix == ".exe" || suffix == ".dll";
+List<string> LinkDependencies() {
+    return ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll",
+        "msvcp140_atomic_wait.dll", "tbbmalloc.dll", "msobj140.dll", "mspdb140.dll", "mspdbcore.dll",
+        "mspdbsrv.exe", "mspdbst.dll", "msvcdis140.dll", "pgodb140.dll"];
 }
 
-bool FileKey(string key) {
-    if (key == "native" || key == "std" || key == "seed" || key == "opt" || key == "llc" ||
-        key == "link" || key == "rt" || key == "gc" || key == "rt_test" || key == "gc_test") {
-        return true;
+// One schema for discovery, reporting and checking. Keep the original std
+// concatenation for cross-checking C0, plus the exact v2 member boundaries.
+Dictionary<string, string> LockHeader(string linker) throws Fault {
+    var fields = DictionaryBuilder<string, string>();
+    fields.Add("format", "2");
+    fields.Add("version", "0.7.0");
+    fields.Add("target", "x86_64-pc-windows-msvc");
+    fields.Add("platform", "windows-x64");
+    fields.Add("llvm", "20.1.8");
+    fields.Add("cpu", "x86-64");
+    fields.Add("abi", "lite-win64-6");
+    fields.Add("linker", linker);
+    fields.Add("profiles", "legacy:none:2,fast-build:none:0,speed:O2:2,size:Oz:2");
+    var content = StringBuilder();
+    let names = ["ascii", "binary", "env", "fs", "identity", "io", "path", "process"];
+    foreach (let name in names) {
+        if (let text = builtin.Source($"std.{name}")) {
+            content.Append(text);
+            let digest = Hash(text)?;
+            fields.Add($"std.{name}.lite", $"{text.ByteLength}:{digest}");
+        } else { throw Fault.Invalid($"missing embedded std.{name}"); }
     }
-    foreach (let lib in SystemLibraries()) {
-        if (key == $"lib.{lib}") { return true; }
+    fields.Add("std", Hash(string.From(move content))?);
+    return Dictionary<string, string>.From(move fields);
+}
+
+bool LockDigest(string value) {
+    if (value.ByteLength != 64) { return false; }
+    var i = 0;
+    while (i < value.ByteLength) {
+        let b = value.ByteAt(i);
+        if (!ascii.IsDigit(b) && (b < b'a' || b > b'f')) { return false; }
+        i += 1;
     }
-    return Dependency(key);
+    return true;
+}
+
+path.Path NativeFile(path.Path lite) throws Fault {
+    if (let name = env.Get("LITE_NATIVE")?(Fault.Environment)) {
+        return Configured("LITE_NATIVE", name)?;
+    }
+    return Join(Parent(lite)?, "native.exe")?;
 }
 
 Dictionary<string, string> ReadLock(Build build) throws Fault {
     if (!build.Args.Has("--locked")) { return Dictionary<string, string>(); }
-    let values = Records(Join(build.Root, "lite.toolchain.lock")?)?;
-    Require(values, "format", "1")?;
+    let file = Join(build.Root, "lite.toolchain.lock")?;
+    if (!Exists(file)?) { throw Fault.Invalid("missing lite.toolchain.lock"); }
+    let values = Records(file)?;
+    if ((values.TryGet("format") ?? "") == "1") {
+        throw Fault.Invalid("format 1 seed lock incompatible with format 2 lite/native; review toolchain show before toolchain lock --upgrade");
+    }
+    let linker = build.Args.Value("--linker", "msvc");
+    let header = LockHeader(linker)?;
+    foreach (let field in header) { Require(values, field.Key, field.Value)?; }
     Require(values, "platform", build.Config.Platform)?;
-    Require(values, "abi", "lite-win64-6")?;
-    Require(values, "cpu", "x86-64")?;
-    Require(values, "profiles", "legacy:none:2,fast-build:none:0,speed:O2:2,size:Oz:2")?;
-    Require(values, "linker", build.Args.Value("--linker", "msvc"))?;
+    var keys = SetBuilder<string>();
+    let required = ["lite", "native", "opt", "llc", "link", "rt", "gc", "rt_test", "gc_test"];
+    foreach (let key in required) { keys.Add(key); }
+    foreach (let name in SystemLibraries()) { keys.Add($"lib.{name}"); }
+    let mandatory = Set<string>.From(move keys);
+    foreach (let key in mandatory) {
+        if (!values.ContainsKey(key)) { throw Fault.Invalid($"missing toolchain key {key}"); }
+    }
     foreach (let item in values) {
         let k = item.Key;
-        if (k != "format" && k != "platform" && k != "abi" && k != "cpu" && k != "profiles" && k != "linker") {
-            if (!FileKey(k)) { throw Fault.Invalid($"unknown lock key {k}"); }
-            let v = item.Value;
-            if (v.ByteLength != 64) { throw Fault.Invalid($"invalid lock digest {k}"); }
-            var i = 0;
-            while (i < v.ByteLength) {
-                let b = v.ByteAt(i);
-                if (!ascii.IsDigit(b) && (b < b'a' || b > b'f')) {
-                    throw Fault.Invalid($"invalid lock digest {k}");
-                }
-                i += 1;
+        if (header.ContainsKey(k)) { continue; }
+        var known = mandatory.Contains(k) || k == "jobs";
+        if (!known && linker == "msvc") {
+            foreach (let leaf in LinkDependencies()) {
+                if (k == $"dep.link.{leaf}") { known = true; }
             }
         }
+        if (!known) { throw Fault.Invalid($"unknown lock key {k}"); }
+        if (!LockDigest(item.Value)) { throw Fault.Invalid($"invalid lock digest {k}"); }
     }
-    Require(values, "native", Digest(env.ExecutablePath()?(Fault.Environment))?)?;
-    Require(values, "std", StdDigest()?)?;
+    let running = env.ExecutablePath()?(Fault.Environment);
+    let digest = Digest(running)?;
+    if (digest == values["native"] || path.FileName(running) == "native.exe") {
+        Require(values, "native", digest)?;
+        Require(values, "lite", Digest(Join(Parent(running)?, "lite.exe")?)?)?;
+    } else {
+        Require(values, "lite", digest)?;
+        Require(values, "native", Digest(NativeFile(running)?)?)?;
+    }
+    if (values["lite"] == values["native"]) { throw Fault.Invalid("identical lite and native"); }
     return values;
+}
+
+// The caller resolves and hashes the selected executable before any version
+// probe. Only a single-target locked build can authorize this handoff.
+void DelegateLock(List<string> args, string expected) throws Fault {
+    let r = Parse(args)?;
+    if (r.Query || !r.Has("--locked")) { throw Fault.Invalid("expected build --locked"); }
+    let build = Configure(r)?;
+    let values = ReadLock(build)?;
+    Require(values, "lite", Digest(env.ExecutablePath()?(Fault.Environment))?)?;
+    Require(values, "native", expected)?;
+}
+
+pub string VerifyNativeLock(List<string> args, string expected) {
+    return match (DelegateLock(args, expected)) {
+        Ok => "",
+        Err(e) => Describe(e)
+    };
 }

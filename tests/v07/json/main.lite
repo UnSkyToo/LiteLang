@@ -1,0 +1,30 @@
+import json;
+import std.io;
+
+int Main() {
+    match (io.ReadStdinUtf8()) {
+        Err(_) => { return 2; }
+        Ok(text) => {
+            match (json.Parse(text)) {
+                Err(error) => {
+                    return match (error) {
+                        json.Error.Invalid(pos) => match (io.WriteLine($"{pos}")) { Ok => 1, Err(_) => 2 }
+                    };
+                }
+                Ok(value) => {
+                    let a = value.Get("a");
+                    let lo = a.At(0).Integer() ?? 0;
+                    let hi = a.At(1).Integer() ?? 0;
+                    let rest = a.At(2).Integer() ?? 123;
+                    let textValue = json.Quote(a.At(3).Text);
+                    let names = json.Strings(value.Keys());
+                    let tail = value.Get("b").Raw();
+                    let kind = a.At(4).Kind;
+                    if (a.At(-1).Kind != "" || value.Get("no").Kind != "") { return 3; }
+                    let row = $"[{lo},{hi},{rest},{textValue},{names},{tail},{json.Quote(kind)},{a.Count()}]";
+                    return match (io.WriteLine(row)) { Ok => 0, Err(_) => 2 };
+                }
+            }
+        }
+    }
+}

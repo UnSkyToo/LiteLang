@@ -1,0 +1,124 @@
+import std.env;
+import std.path;
+import std.fs;
+import std.ascii;
+
+// Explicit values win. Only auto-discovery inspects the installed VS/SDK trees.
+// A broken selected installation must not turn into a different choice.
+List<path.Path> InstalledChildren(path.Path dir) throws Fault {
+    var names = ListBuilder<string>();
+    if (Exists(dir)?) {
+        foreach (let entry in fs.ReadDir(dir)?(Fault.Read)) {
+            match (entry.Kind) {
+                fs.EntryKind.Directory => { names.Add(entry.Name); }
+                fs.EntryKind.File => {}
+                fs.EntryKind.ReparsePoint => {}
+                fs.EntryKind.Other => {}
+            }
+        }
+    }
+    var result = ListBuilder<path.Path>();
+    foreach (let name in OrderedKeys(move names)) { result.Add(Join(dir, name)?); }
+    return List<path.Path>.From(move result);
+}
+
+List<int> InstalledVersion(string text) throws Fault {
+    var numbers = ListBuilder<int>();
+    var start = 0;
+    var i = 0;
+    while (i <= text.ByteLength) {
+        if (i == text.ByteLength || text.ByteAt(i) == b'.') {
+            if (start == i || i - start > 9) { return List<int>(); }
+            numbers.Add(Number(text.SliceBytes(start, i))?);
+            start = i + 1;
+        } else if (!ascii.IsDigit(text.ByteAt(i))) { return List<int>(); }
+        i += 1;
+    }
+    return List<int>.From(move numbers);
+}
+
+bool NewerInstallation(List<int> a, List<int> b) {
+    var i = 0;
+    while (i < a.Count && i < b.Count) {
+        if (a[i] != b[i]) { return a[i] > b[i]; }
+        i += 1;
+    }
+    return a.Count > b.Count;
+}
+
+path.Path InstalledRoot(bool sdk) throws Fault {
+    if (!sdk) {
+        if (let vc = env.Get("VCToolsInstallDir")?(Fault.Environment)) {
+            return Configured("VCToolsInstallDir", vc)?;
+        }
+    }
+    var best = List<int>();
+    var selected: path.Path? = None;
+    let bases = ["ProgramFiles", "ProgramFiles(x86)"];
+    foreach (let key in bases) {
+        if (let value = env.Get(key)?(Fault.Environment)) {
+            let root = Configured(key, value)?;
+            var candidates = ListBuilder<path.Path>();
+            if (sdk) {
+                foreach (let dir in InstalledChildren(Resolve(root, "Windows Kits/10/Lib")?)?) {
+                    candidates.Add(dir);
+                }
+            } else {
+                foreach (let year in InstalledChildren(Join(root, "Microsoft Visual Studio")?)?) {
+                    foreach (let edition in InstalledChildren(year)?) {
+                        foreach (let dir in InstalledChildren(Resolve(edition, "VC/Tools/MSVC")?)?) {
+                            candidates.Add(dir);
+                        }
+                    }
+                }
+            }
+            foreach (let item in List<path.Path>.From(move candidates)) {
+                let version = InstalledVersion(path.FileName(item))?;
+                if (!NewerInstallation(version, best)) { continue; }
+                if (sdk) {
+                    if (!Exists(Resolve(item, "um/x64/kernel32.lib")?)? ||
+                        !Exists(Resolve(item, "ucrt/x64/libucrt.lib")?)?) { continue; }
+                } else if (!Exists(Resolve(item, "bin/Hostx64/x64/link.exe")?)?) { continue; }
+                best = version;
+                selected = Some(item);
+            }
+        }
+    }
+    if (let item = selected) { return item; }
+    if (sdk) { throw Fault.Invalid("Windows SDK not found; configure LIB"); }
+    throw Fault.Invalid("MSVC not found; configure LITE_LINK and LIB");
+}
+
+path.Path MsvcLink() throws Fault {
+    if (let vc = env.Get("VCToolsInstallDir")?(Fault.Environment)) {
+        return Resolve(Configured("VCToolsInstallDir", vc)?, "bin/Hostx64/x64/link.exe")?;
+    }
+    if (let libs = env.Get("LIB")?(Fault.Environment)) {
+        if (libs != "") {
+            let dirs = env.Get("PATH")?(Fault.Environment) ?? "";
+            if (let file = SearchFile("PATH", dirs, "link.exe")?) { return file; }
+        }
+    }
+    return Resolve(InstalledRoot(false)?, "bin/Hostx64/x64/link.exe")?;
+}
+
+string LibrarySearch() throws Fault {
+    if (let dirs = env.Get("LIB")?(Fault.Environment)) {
+        // Validate even unused trailing entries before handing LIB to link.exe.
+        var start = 0;
+        var i = 0;
+        while (i <= dirs.ByteLength) {
+            if (i == dirs.ByteLength || dirs.ByteAt(i) == b';') {
+                if (i > start) { Configured("LIB", dirs.SliceBytes(start, i))?; }
+                start = i + 1;
+            }
+            i += 1;
+        }
+        return dirs;
+    }
+    let vc = path.ToString(Resolve(InstalledRoot(false)?, "lib/x64")?);
+    let sdk = InstalledRoot(true)?;
+    let crt = path.ToString(Resolve(sdk, "ucrt/x64")?);
+    let um = path.ToString(Resolve(sdk, "um/x64")?);
+    return $"{vc};{crt};{um}";
+}

@@ -1,0 +1,148 @@
+// Public rule names and descriptions follow the v1/v2 offline catalogue.
+string RuleName(string code) {
+    if (code == "E0000") { return "invalid_utf8"; }
+    if (code == "E0001") { return "invalid_character"; }
+    if (code == "E0002") { return "unterminated_string"; }
+    if (code == "E0003") { return "invalid_interpolation"; }
+    if (code == "E0004") { return "invalid_escape"; }
+    if (code == "E0005") { return "syntax_error"; }
+    if (code == "E0006") { return "syntax_depth_limit"; }
+    if (code == "E0007") { return "integer_literal_overflow"; }
+    if (code == "E0008") { return "text_index"; }
+    if (code == "E0009") { return "invalid_character_literal"; }
+    if (code == "E0010") { return "non_ascii_byte"; }
+    if (code == "E0101") { return "duplicate_declaration"; }
+    if (code == "E0102") { return "invalid_entry_point"; }
+    if (code == "E0103") { return "unresolved_name"; }
+    if (code == "E0104") { return "type_mismatch"; }
+    if (code == "E0105") { return "recursive_layout"; }
+    if (code == "E0106") { return "mutable_storage"; }
+    if (code == "E0107") { return "invalid_return"; }
+    if (code == "E0108") { return "invalid_member"; }
+    if (code == "E0109") { return "argument_count"; }
+    if (code == "E0201") { return "write_permission"; }
+    if (code == "E0202") { return "readonly_path"; }
+    if (code == "E0203") { return "invalid_move"; }
+    if (code == "E0204") { return "borrow_conflict"; }
+    if (code == "E0205") { return "use_after_move"; }
+    if (code == "E0206") { return "argument_mode"; }
+    if (code == "E0301") { return "integer_overflow"; }
+    if (code == "E0302") { return "division_by_zero"; }
+    if (code == "E0401") { return "invalid_handle_type"; }
+    if (code == "E0402") { return "invalid_shared_construction"; }
+    if (code == "E0403") { return "nullable_handle_access"; }
+    if (code == "E0404") { return "readonly_handle"; }
+    if (code == "E0405") { return "shared_path_borrow"; }
+    if (code == "E0501") { return "gc_dependency"; }
+    if (code == "E0601") { return "unresolved_module"; }
+    if (code == "E0602") { return "import_conflict"; }
+    if (code == "E0603") { return "import_cycle"; }
+    if (code == "E0604") { return "private_declaration"; }
+    if (code == "E0701") { return "non_exhaustive_match"; }
+    if (code == "E0702") { return "invalid_pattern"; }
+    if (code == "E0703") { return "incompatible_results"; }
+    if (code == "E0704") { return "invalid_yield"; }
+    if (code == "E0801") { return "unhandled_error"; }
+    if (code == "E0802") { return "error_contract"; }
+    if (code == "E0803") { return "invalid_error_mapping"; }
+    if (code == "E0901") { return "unstable_view_source"; }
+    if (code == "E0902") { return "view_escape"; }
+    if (code == "E0903") { return "text_boundary"; }
+    if (code == "E1001") { return "invalid_type_argument"; }
+    if (code == "E1002") { return "type_argument_inference"; }
+    if (code == "E1003") { return "type_expansion_limit"; }
+    if (code == "E1101") { return "optional_type"; }
+    if (code == "E1102") { return "propagation_member_access"; }
+    if (code == "E1201") { return "duplicate_constructor"; }
+    if (code == "E1202") { return "invalid_destructure"; }
+    if (code == "E1301") { return "invalid_list_operation"; }
+    if (code == "E1302") { return "list_bounds"; }
+    if (code == "E1303") { return "loop_target"; }
+    if (code == "E1401") { return "shadowed_binding"; }
+    if (code == "E1501") { return "missing_capability"; }
+    if (code == "E1502") { return "interface_contract"; }
+    if (code == "E1503") { return "borrow_parameter"; }
+    if (code == "E1601") { return "collection_operation"; }
+    if (code == "E1602") { return "duplicate_key"; }
+    if (code == "E1701") { return "function_signature"; }
+    if (code == "E1702") { return "invalid_capture"; }
+    if (code == "E1703") { return "callback_escape"; }
+    if (code == "E9001") { return "tool_failure"; }
+    if (code == "E9002") { return "fix_failure"; }
+    return "unknown";
+}
+
+string Message(string code, string reason) {
+    if (reason == "missing_token") { return "缺少必要的语法标记。"; }
+    if (reason == "missing_capture") { return "闭包需要显式捕获外部变量。"; }
+    if (code == "E0000") { return "源码必须是有效的 UTF-8，位置按原始字节计。"; }
+    if (code == "E0001") { return "源码含无法识别的字符。检查运算符、空白和引号。"; }
+    if (code == "E0002") { return "字符串需要在同一行用双引号闭合。"; }
+    if (code == "E0003") { return "插值表达式需要成对花括号。字面花括号写两次。"; }
+    if (code == "E0004") { return "转义序列必须符合当前字面量的种类和长度。"; }
+    if (code == "E0005") { return "当前词不能完成语法结构。结合预期词和恢复区间检查分隔符。"; }
+    if (code == "E0006") { return "语法嵌套超过解析器的深度上限。"; }
+    if (code == "E0007") { return "整数文字过大，无法解析为受支持的整数。"; }
+    if (code == "E0008") { return "字符串没有下标操作。明确选择字节、标量或字节区间。"; }
+    if (code == "E0009") { return "单引号内须恰有一个字符或一个字节，并在本行闭合。"; }
+    if (code == "E0010") { return "字节字面量只允许直接书写可打印 ASCII，其余字节用转义。"; }
+    if (code == "E0101") { return "同一作用域内的声明名称必须唯一。"; }
+    if (code == "E0102") { return "可执行目标需要一个非泛型 int Main() 或 int Main(List<string> args)。"; }
+    if (code == "E0103") { return "名称必须已声明、可见，并可在此位置用作相应的值或类型。"; }
+    if (code == "E0104") { return "实际类型必须符合当前位置的要求。普通值允许 byte 提升为 int，bool 不能隐式转为 string。"; }
+    if (code == "E0105") { return "按值保存的字段不能形成无限递归布局。"; }
+    if (code == "E0106") { return "不可变类型不能直接或间接包含可变状态。"; }
+    if (code == "E0107") { return "非 void 函数的正常退出路径必须提供返回值。"; }
+    if (code == "E0108") { return "成员必须属于接收者且支持当前读取、调用或更新操作。"; }
+    if (code == "E0109") { return "调用的实参数量须与函数、方法、构造或枚举分支的签名一致。"; }
+    if (code == "E0201") { return "显式可写借用需要可写的绑定和调用方授权。设 Put 接受 mut int。"; }
+    if (code == "E0202") { return "写入目标、接收者和所经字段必须允许写入。"; }
+    if (code == "E0203") { return "独占值不能按值复制。移交要满足类型、所有者和保存位置的限制。"; }
+    if (code == "E0204") { return "重叠路径不能同时持有冲突借用。隐式可写接收者在激活前可读取独立值，显式 mut 实参立即独占。设 Put 接受 mut int 和 int。"; }
+    if (code == "E0205") { return "到达使用点的每条可达路径都必须持有该值。上一轮移交后，循环回边可把失效状态带到本轮。"; }
+    if (code == "E0206") { return "实参的普通读取、mut 或 move 模式须与形参一致。设 Put 接受 mut int。"; }
+    if (code == "E0301") { return "整数常量和常量运算结果须在有符号 32 位范围内。"; }
+    if (code == "E0302") { return "除法和取余的除数不能为零。"; }
+    if (code == "E0401") { return "共享句柄的目标类型和可空性须匹配，null 需要可空句柄上下文。"; }
+    if (code == "E0402") { return "共享对象要满足可共享的类型要求。含共享字段的记录须通过 shared 构造。"; }
+    if (code == "E0403") { return "可空共享句柄必须先用 if let 取得非空只读视图。设 link 是可空句柄。"; }
+    if (code == "E0404") { return "复制或重新绑定只读共享句柄不能恢复写权限。设 a 是可写句柄。"; }
+    if (code == "E0405") { return "共享路径不能作为普通独占借用或方法接收者。设 t 是共享句柄。"; }
+    if (code == "E0501") { return "使用 --no-gc 时，入口的可达调用和所需代码必须能证明不依赖追踪 GC。"; }
+    if (code == "E0601") { return "导入路径和限定访问须指向可加载的直接依赖模块。"; }
+    if (code == "E0602") { return "导入限定名和别名不得重复或与所在作用域的声明冲突。"; }
+    if (code == "E0603") { return "直接和间接模块依赖必须无环。"; }
+    if (code == "E0604") { return "跨模块访问须有公开授权，公开签名不能泄露私有类型或约束。"; }
+    if (code == "E0701") { return "match 必须逐一处理所有分支。设 K 有 A 和 B 两项。"; }
+    if (code == "E0702") { return "匹配对象和模式必须对应，每个分支只能出现一次，载荷绑定须与声明一致。"; }
+    if (code == "E0703") { return "match 分支和 yield 出口须能产生共同的非 void 结果。"; }
+    if (code == "E0704") { return "yield 只退出最近的块表达式，所有正常出口都要给出结果。"; }
+    if (code == "E0801") { return "可失败调用需就地匹配或显式传播。设 Read() 的错误类型与当前 throws 一致。"; }
+    if (code == "E0802") { return "throw 或 ? 的错误类型须与当前 throws 一致，Main 须就地处理错误。"; }
+    if (code == "E0803") { return "跨错误类型传播需用目标错误分支包装源错误，载荷类型须精确匹配。"; }
+    if (code == "E0901") { return "借用视图需要稳定的只读来源和只读绑定。"; }
+    if (code == "E0902") { return "视图不能超出来源的有效范围，不能作为返回值逃逸。"; }
+    if (code == "E0903") { return "文本区间和字符读取须满足字节范围与 UTF-8 标量边界。"; }
+    if (code == "E1001") { return "类型参数及实参数量、位置和存储能力须符合声明。"; }
+    if (code == "E1002") { return "先从已知实参精确推导类型参数。证据冲突或不足时需显式给全类型实参，不能只靠返回目标或 where 反推。设 T Pick<T>(T a, T b) 返回 a。"; }
+    if (code == "E1003") { return "泛型替换、实例和具体布局须能在编译器限制内完成展开。"; }
+    if (code == "E1101") { return "普通可选值须显式包装或解包。None 需要足够的类型依据。"; }
+    if (code == "E1102") { return "要在错误传播成功后访问成员，请先用括号确定传播边界。"; }
+    if (code == "E1201") { return "同一记录只能声明一次公开顺序构造。"; }
+    if (code == "E1202") { return "解构必须逐一列出全部字段，字段与绑定都不可重复。"; }
+    if (code == "E1301") { return "列表操作需要匹配的接收者和元素类型，空列表需要上下文。"; }
+    if (code == "E1302") { return "下标、区间、容量及移除操作必须满足已知的列表边界。"; }
+    if (code == "E1303") { return "break 和 continue 只能作用于当前函数或 Lambda 内部的循环。"; }
+    if (code == "E1401") { return "局部声明不得遮蔽已有外层绑定。"; }
+    if (code == "E1501") { return "结构相等须沿字段和载荷证明。Key 蕴含 Equatable，反向不成立。"; }
+    if (code == "E1502") { return "接口要求显式实现，类型实参、接收者、参数模式、返回及 throws 须精确匹配。设 S 仅实现 Sink<int>。"; }
+    if (code == "E1503") { return "借用类型参数只能在允许的借用位置使用，不能假设可复制或保存。"; }
+    if (code == "E1601") { return "集合的元素、键值、展开来源和读写操作须与集合种类一致。"; }
+    if (code == "E1602") { return "字典初始化中不能重复指定同一个已知键。"; }
+    if (code == "E1701") { return "Lambda 需要明确的目标函数类型。参数模式、返回类型和 throws 须匹配。泛型函数值须显式实例化。"; }
+    if (code == "E1702") { return "外层局部变量和参数须显式捕获。只读捕获不能写入，写入需要可写来源、mut 捕获及 borrow mut fn 目标。设 Count 接受只读借用谓词。"; }
+    if (code == "E1703") { return "借用回调只能在借用期内同步调用或转借，不能保存、返回或转为普通函数值。"; }
+    if (code == "E9001") { return "参数、清单、文件读写或工具链故障。按具体消息核对输入和命令。"; }
+    if (code == "E9002") { return "修复计划或写入复核失败。核对快照、权限、计划和回滚状态。"; }
+    return reason;
+}

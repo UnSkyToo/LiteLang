@@ -1,11 +1,16 @@
-# LiteLang 0.6.0 for Windows x64
+# LiteLang 0.7.0 for Windows x64
 
-完整解压开发包 `lite-0.6.0-windows-x64.zip`。在含 `lite.exe`、`native.exe`、`toolchain/`、`examples/` 和 `selfhost/` 的根目录打开 PowerShell 7。下列命令无需联网、Python、Rust 或 Cargo。`SHA256SUMS` 列出包内文件的 SHA-256。另一个包 `lite-samples-0.6.0-windows-x64.zip` 含九个原生程序，包含第五个自举工具 `native.exe`。样例包能直接运行程序，编译源码还需要开发包的工具和运行库。
+完整解压开发包 `lite-0.7.0-windows-x64.zip`。在含 `lite.exe`、`native.exe`、`toolchain/`、`examples/` 和 `selfhost/` 的根目录打开 PowerShell 7。下列命令无需联网、Python、Rust 或 Cargo。`SHA256SUMS` 列出包内文件的 SHA-256。另一个包 `lite-samples-0.7.0-windows-x64.zip` 含九个原生程序，包含第五个自举工具 `native.exe`。样例包能直接运行程序，编译源码还需要开发包的工具和运行库。
+
+使用安装切换脚本登记的目录保持只读。要重建包中的程序，请复制整包到可写的临时工作区操作。开发包中的 `builders.txt` 将完整入口与最小入口配对。安装、显式升级用户锁及整版回退见[迁移手册](../docs/design/v0.7.0/migration.md)。
+
+[六目标复建步骤](../docs/design/v0.7.0/rebuild.md)给出上一版输入、两个 C 平台辅助程序、每代的锁和命令。比较基线固定为 release、speed、LLD，禁用缓存、追踪 GC 和调试信息。
 
 ## 先查一次调用
 
 ```powershell
 .\lite.exe --version
+.\lite.exe query --batch examples/questions.json --json --json-version 2 --max-bytes 4096
 .\lite.exe check examples/batch.lite --no-gc --json
 .\lite.exe type examples/batch.lite --span 596..648 --why --max-bytes 4096 --json
 .\lite.exe ownership examples/batch.lite --offset 615 --json
@@ -72,9 +77,9 @@ try {
 .\lite.exe rename --project selfhost/lite.toml --all-targets --symbol syntax.scanner.Next --to Advance --json
 ```
 
-`Next` 改名预览要覆盖五个目标、1 处声明和 4 处调用。只选 lexer 仅有 1 个调用点。项目写入前复核全部目标、完整编辑及外部调用者。`rename` 应用时在原命令上追加 `--apply --plan-id` 及同版预览标识，公开函数还需 `--allow-public`。`fix` 默认预览，`--apply` 只应用重新验证过的自动修复。分页和外部候选不能授权写入。见[变更流程](../docs/design/v0.4.0/context.md)和[修复与回滚](../docs/design/v0.3.0/fix.md)。
+`Next` 改名预览要覆盖六个目标、声明和所有调用，留意新增的名称查询、类型查询和改名模块。只选 lexer 仅有 1 个调用点。项目写入前复核全部目标、完整编辑及外部调用者。`rename` 应用时在原命令上追加 `--apply --plan-id` 及同版预览标识，公开函数还需 `--allow-public`。`fix` 默认预览，`--apply` 只应用重新验证过的自动修复。分页和外部候选不能授权写入。见[变更流程](../docs/design/v0.4.0/context.md)和[修复与回滚](../docs/design/v0.3.0/fix.md)。
 
-## 从源工程重建词法器
+## 从源工程重建与复验
 
 原生构建需要 MSVC x64 Build Tools、CRT 和 Windows SDK。在 x64 开发者 PowerShell 中执行，确保 `link.exe` 和 `LIB` 对应同一安装。`toolchain/bin` 提供固定的 LLVM 20.1.8 和备用 LLD。`toolchain/lib` 包含预编译的普通库、探针库和单独的追踪 GC 库。检查与类型查询无需上述工具。日常构建不调用 Python，也不编译 C 文件。
 
@@ -90,7 +95,7 @@ $result.output
 .\lite.exe verify --mir --json
 ```
 
-`toolchain lock` 写入清单旁的 `lite.toolchain.lock`。`--locked` 在执行前核对所选端及其需要的工具、库和 SDK。工具版本或内容有变更时，先核对来源再更新锁。`--backend selfhost` 委托同版 `native.exe` 处理单目标。遇到不支持的能力会报告失败。新端支持[通用能力组](../docs/design/v0.6.0/integration.md)，完整语言构建和多入口调度仍由默认种子承担。
+`toolchain lock` 写入清单旁的 `lite.toolchain.lock`。`--locked` 在执行前核对所选端及其需要的工具、库和 SDK。工具版本或内容有变更时，先核对来源再更新锁。`--backend selfhost` 委托同版 `native.exe` 处理单目标。遇到不支持的能力会报告失败。不带此选项的完整 `lite` 支持单目标与工程构建。旧 `--backend seed` 在新入口退出 2。默认路径不会回退。
 
 ```powershell
 .\lite.exe build --project selfhost/lite.toml --all-targets --jobs 2 --profile dev --plan --why --json
@@ -98,14 +103,23 @@ $result.output
 .\lite.exe build --backend selfhost examples/add.lite --emit mir --no-gc --json
 ```
 
-`--plan` 只读。显式配置的构建在 `.lite` 下分代发布，请取本次成功报告的 `output` 或 `outputs`。`--emit llvm-ir` 和 `--emit obj` 在相应阶段停止。`dev` 默认不加模块优化，机器等级 0。`release` 使用 O2 和机器等级 2，`size` 改用 Oz。`--debug lines` 另产出匹配的 PDB。`--no-cache` 禁止产物缓存读写，`--reproducible` 要求可复现的链接。写入失败后先查 `publication` 和 `cleanup`，避免误用旧代。开发用的差分、随机、缩减、复建和隔离命令需在源码仓库配合 Python 验证工具运行。
+`--plan` 只读。显式配置的构建在 `.lite` 下分代发布，请取本次成功报告的 `output` 或 `outputs`。`--emit llvm-ir` 和 `--emit obj` 在相应阶段停止。`dev` 默认不加模块优化，机器等级 0。`release` 使用 O2 和机器等级 2，`size` 改用 Oz。`--debug lines` 另产出匹配的 PDB。`--no-cache` 禁止产物缓存读写，`--reproducible` 要求可复现的链接。写入失败后先查 `publication` 和 `cleanup`，避免误用旧代。开发用的差分、随机、缩减及外部审计需要单独的验证环境。正常重建由 `lite` 调度。
 
-## 构建与运行五个自举工具
+若要在独立的工作区副本用 LLD 验证全部目标，先查看原锁并明确选择链接器。下列命令在没有项目锁的干净副本中执行。已有不同锁时按迁移手册处理。
+
+```powershell
+.\lite.exe toolchain lock --project selfhost/lite.toml --linker lld --json
+if ($LASTEXITCODE) { throw "lock failed" }
+.\lite.exe verify --repro --project selfhost/lite.toml --all-targets --locked --json
+.\lite.exe verify --bootstrap --stage full --project selfhost/lite.toml --locked --json
+```
+
+## 构建与运行六个自举工具
 
 沿用不带新配置的兼容调用时，单文件在源文件旁生成同名 exe，项目在清单旁的 `.lite/<目标名>/` 生成 exe。构建失败时不要运行上次留下的旧产物。
 
 ```powershell
-foreach ($name in "lexer","parser","resolver","checker","native") {
+foreach ($name in "lexer","parser","resolver","checker","native","lite") {
     .\lite.exe build --project selfhost/lite.toml --target $name --no-gc
     if ($LASTEXITCODE) { throw "$name build failed" }
 }
@@ -125,7 +139,7 @@ Get-Content lexer.jsonl -Tail 1
 
 `resolver` 和 `checker` 从文件或项目清单读取源码。前者输出[名称事件 v1](../docs/design/v0.4.0/events.md)，损坏字节所在文件不提供绑定，依赖类型的成员保留 `deferred`。后者输出[类型事件 v1](../docs/design/v0.5.0/checker.md)，检查类型、权限、控制流与实例。两者默认输出 UTF-8 JSON Lines，`--count-only` 仅输出最后的 `Summary`。工具故障时丢弃未完成的输出。
 
-四个前端程序运行时无需编译器、Python、LLVM、其他前端或预生成的结果。`checker` 使用同版内嵌标准库。文件模式可加 `--library` 检查没有 `Main` 的公开库，项目模式不接受此选项。构建检查器时禁用 GC，运行它时仍可检查使用 GC 的程序。运行时指定 `--no-gc` 才限制被检查的程序。默认 `lite check`、查询、重构和原生构建仍由 Rust 种子完成。开发对照用的 `checker-reference.exe` 不随包提供。
+四个前端程序运行时无需编译器、Python、LLVM、其他前端或预生成的结果。`checker` 使用同版内嵌标准库。文件模式可加 `--library` 检查没有 `Main` 的公开库，项目模式不接受此选项。构建检查器时禁用 GC，运行它时仍可检查使用 GC 的程序。运行时指定 `--no-gc` 才限制被检查的程序。完整 `lite` 使用 LiteLang 编写的检查与构建模块，查询不启动其他前端。开发对照用的 `checker-reference.exe` 不随包提供。
 
 ## 泛型方法、键与静态接口
 
@@ -174,4 +188,4 @@ if ($LASTEXITCODE) { throw "cycle build failed" }
 
 玩家示例输出 `阿青 100 -> 90`。环示例静默退出。给环示例加上 `--no-gc` 应得到 E0501，它指出从入口到共享分配的路径。`--test-runtime` 仅供测试，强制回收并在标准错误输出存活数和分配次数。
 
-语言规则见[接口与键](../docs/design/v0.4.0/language.md)、[集合](../docs/design/v0.4.0/collections.md)、[模块](../docs/design/v0.4.0/modules.md)和[迁移清单](../docs/design/v0.4.0/migration.md)。跨函数返回视图或传递共享句柄、其他平台与完整编译器自举仍在本版范围之外。
+语言规则见[接口与键](../docs/design/v0.4.0/language.md)、[集合](../docs/design/v0.4.0/collections.md)、[模块](../docs/design/v0.4.0/modules.md)和[迁移清单](../docs/design/v0.4.0/migration.md)。跨函数返回视图或传递共享句柄以及其他平台仍在本版范围之外。

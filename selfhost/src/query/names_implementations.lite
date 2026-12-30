@@ -1,0 +1,441 @@
+import json;
+import semantics.check;
+import semantics.merge;
+import semantics.source;
+import syntax.ast;
+
+// An implements clause must contain a resolved use of this exact interface.
+// Neither matching method names nor a where clause creates such an edge.
+string NameMethods(check.World w, int owner, int method, check.Decl record) {
+    var rows = ListBuilder<string>();
+    foreach (let member in record.Members) {
+        if (check.ViewKind(w, member) != "method") { continue; }
+        let required = check.ViewMember(w, owner, check.ViewName(w, member));
+        if (required >= 0 && (method < 0 || method == required)) {
+            rows.Add(NameSymbol(w, member));
+        }
+    }
+    return NameArray(rows);
+}
+
+// The implements record displays the declared spelling, including aliases
+// inside arguments. Only the separate instance list uses canonical types.
+void NameWrittenType(ast.Tree tree, ast.Node node, mut StringBuilder text) {
+    if (node.Kind == "OptionalType") {
+        foreach (let edge in node.Children) {
+            if (let inner = tree.Get(edge.Child)) {
+                let sharedType = inner.Data == "Shared";
+                if (!sharedType) { text.Append("Option<"); }
+                NameWrittenType(tree, inner, mut text);
+                if (sharedType) { text.Append("?"); } else { text.Append(">"); }
+            }
+        }
+        return;
+    }
+    let function = node.Kind == "FunctionType";
+    if (function) {
+        if (node.Data == "borrow") { text.Append("borrow "); }
+        if (node.Data == "borrow_mut") { text.Append("borrow mut "); }
+        text.Append("fn(");
+    } else { text.Append(node.Data); }
+    var first = true;
+    foreach (let edge in node.Children) {
+        if (let part = tree.Get(edge.Child)) {
+            if (edge.Role == "arg" || edge.Role == "param") {
+                if (!first) { text.Append(", "); }
+                else if (!function) { text.Append("<"); }
+                first = false;
+            }
+            if (edge.Role == "param") {
+                if (part.Data == "mut" || part.Data == "move") { text.Append(part.Data); text.Append(" "); }
+                foreach (let arg in part.Children) {
+                    if (let ty = tree.Get(arg.Child)) { NameWrittenType(tree, ty, mut text); }
+                }
+            } else {
+                if (edge.Role == "return") { text.Append(") -> "); }
+                if (edge.Role == "throws") { text.Append(" throws "); }
+                NameWrittenType(tree, part, mut text);
+            }
+        }
+    }
+    if (!function && !first) { text.Append(">"); }
+}
+
+string NameBoundArgs(ast.Tree tree, ast.Node clause) {
+    if (clause.Children.Count == 0) { return ""; }
+    var text = StringBuilder();
+    NameWrittenType(tree, clause, mut text);
+    return ",\"interface\":" + json.Quote(string.From(move text));
+}
+
+string NameImplementations(check.World w, int owner, int method) {
+    let p = check.ViewProject(w);
+    let refs = NameReferences(w, owner, "");
+    var results = ListBuilder<string>();
+    var i = 0;
+    // Top-level headers are registered in module, file and source order.
+    while (i < check.ViewSymbolCount(w)) {
+        let def = i;
+        i += 1;
+        if (check.ViewKind(w, def) != "type") { continue; }
+        let record = check.ViewDeclAt(w, def);
+        let file = check.ViewLocation(w, def).File;
+        let tree = p.Files[file].Tree;
+        foreach (let edge in record.Node.Children) {
+            if (edge.Role != "implements") { continue; }
+            if (let clause = tree.Get(edge.Child)) {
+                foreach (let row in refs) {
+                    let u = check.ViewUseAt(w, row);
+                    if (u.File != file || u.Start < clause.Location.Start || u.End > clause.Location.End) { continue; }
+                    let ty = NameSymbolFields(w, def);
+                    let site = NameSite(w, row);
+                    let bound = NameBoundArgs(tree, clause);
+                    let methods = NameMethods(w, owner, method, record);
+                    results.Add($"{{{ty},\"site\":{site}{bound},\"methods\":{methods}}}");
+                    break;
+                }
+            }
+        }
+    }
+    return NameArray(results);
+}
+
+string NameModulePrefix(source.Project p, int file, string target, string separator) {
+    let unit = p.Files[file].Module;
+    var root = p.Entries[0];
+    var i = 0;
+    foreach (let name in p.Targets) {
+        if (name == target) { root = p.Entries[i]; }
+        i += 1;
+    }
+    if (root == unit) { return ""; }
+    var start = 0;
+    if (separator == "." && unit.ByteLength > 4 && unit.ViewBytes(0, 4).Equals("std.")) { start = 4; }
+    var text = StringBuilder();
+    i = start;
+    while (i <= unit.ByteLength) {
+        if (i == unit.ByteLength || unit.ByteAt(i) == b'.') {
+            text.Append(unit.SliceBytes(start, i));
+            text.Append(separator);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return string.From(move text);
+}
+
+// A project-level type view retains every module. In a v1 instance label
+// the root of this concrete target is unqualified, even if the call lives
+// in a shared dependency. Apply that rule recursively to type arguments.
+string NameArgument(check.World w, check.Ty ty, string target) {
+    if (let info = check.ViewType(w, ty)) {
+        if (info.Mode != "") { return check.ViewDisplay(w, ty); }
+        var name = info.Name;
+        if (info.Def >= 0 && check.ViewKind(w, info.Def) != "type_parameter") {
+            let file = check.ViewLocation(w, info.Def).File;
+            let prefix = NameModulePrefix(check.ViewProject(w), file, target, ".");
+            name = prefix + check.ViewName(w, info.Def);
+        }
+        if (info.Args.Count == 0) { return name; }
+        if (name == "Shared?") { name = "Shared"; }
+        var text = StringBuilder();
+        text.Append(name);
+        text.Append("<");
+        var first = true;
+        foreach (let arg in info.Args) {
+            if (!first) { text.Append(", "); }
+            text.Append(NameArgument(w, arg, target));
+            first = false;
+        }
+        text.Append(">");
+        if (info.Name == "Shared?") { text.Append("?"); }
+        return string.From(move text);
+    }
+    return "";
+}
+
+string NameInstanceArgs(check.World w, check.Instance item) {
+    var args = ListBuilder<string>();
+    foreach (let t in item.OwnerArgs) { args.Add(NameArgument(w, t, item.Target)); }
+    foreach (let t in item.Args) { args.Add(NameArgument(w, t, item.Target)); }
+    return json.Strings(List<string>.From(move args));
+}
+
+// Presentation labels are local to the target. Identity and dispatch are
+// taken from the graph even when two rendered names would compare equal.
+key type NamePrefix { int Parent; check.Ty Arg; }
+key type NameLayout { int Owner; int Args; }
+
+// The numerical suffix of a generic receiver also counts earlier layouts
+// that never received a method call. Walk expression types in source order
+// within each requested body, without allocating types in the checker's pool.
+unique mutable type NameLayouts {
+    mut DictionaryBuilder<NamePrefix, int> Prefixes;
+    mut DictionaryBuilder<NameLayout, int> Layouts;
+    mut DictionaryBuilder<int, int> Starts;
+    mut ListBuilder<NameOrder> Order;
+    List<check.Site> Sites;
+
+    mut int Register(int owner, List<check.Ty> args) {
+        var prefix = 0;
+        foreach (let arg in args) {
+            let key = NamePrefix(prefix, arg);
+            let next = this.Prefixes.Count + 1;
+            this.Prefixes.TryAdd(key, next);
+            prefix = this.Prefixes[key];
+        }
+        let key = NameLayout(owner, prefix);
+        let next = this.Layouts.Count;
+        this.Layouts.TryAdd(key, next);
+        return this.Layouts[key];
+    }
+
+    mut void Visit(check.World w, check.Ty ty, DictionaryBuilder<int, check.Ty> substitutions) {
+        if (let t = check.ViewType(w, ty)) {
+            if (t.Def >= 0 && check.ViewKind(w, t.Def) == "type_parameter") {
+                if (let actual = substitutions.TryGet(t.Def)) {
+                    if (actual != ty) { this.Visit(w, actual, substitutions); }
+                }
+                return;
+            }
+            if (t.Def >= 0 || t.Name == "Option" || t.Name == "KeyValuePair" || t.Name == "InsertResult") {
+                var args = ListBuilder<check.Ty>();
+                foreach (let arg in t.Args) {
+                    var value = arg;
+                    if (let part = check.ViewType(w, arg)) { value = substitutions.TryGet(part.Def) ?? arg; }
+                    args.Add(value);
+                }
+                var owner = t.Def;
+                if (t.Name == "KeyValuePair") { owner = -2; }
+                if (t.Name == "InsertResult") { owner = -3; }
+                this.Register(owner, List<check.Ty>.From(move args));
+            } else {
+                foreach (let arg in t.Args) { this.Visit(w, arg, substitutions); }
+                if ((t.Name == "Dictionary" || t.Name == "DictionaryBuilder") && t.Args.Count == 2) {
+                    this.Register(-2, t.Args);
+                }
+            }
+        }
+    }
+
+    mut void BodyTypes(check.World w, check.Instance item) {
+        let body = check.ViewBodyAt(w, item.Body);
+        var params = DictionaryBuilder<int, check.Ty>();
+        if (body.Def >= 0) {
+            let d = check.ViewDeclAt(w, body.Def);
+            var i = 0;
+            if (d.Owner >= 0) {
+                foreach (let param in check.ViewDeclAt(w, d.Owner).Params) {
+                    if (item.OwnerArgs.IsValidIndex(i)) { params.Add(param, item.OwnerArgs[i]); }
+                    i += 1;
+                }
+            }
+            i = 0;
+            foreach (let param in d.Params) {
+                if (item.Args.IsValidIndex(i)) { params.Add(param, item.Args[i]); }
+                i += 1;
+            }
+            this.Visit(w, body.Result, params);
+            foreach (let input in d.Inputs) { this.Visit(w, input.Type, params); }
+            this.Visit(w, body.Throws, params);
+        }
+        if (let start = this.Starts.TryGet(item.Body)) {
+            var i = start;
+            while (i < this.Order.Count && this.Order[i].File == item.Body) {
+                let at = this.Sites[this.Order[i].Row];
+                if (let expr = check.ViewExpr(w, at)) {
+                    this.Visit(w, expr.Type, params);
+                    this.Visit(w, expr.Expected, params);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+NameLayouts NamePrepareLayouts(check.World w) {
+    let sites = check.ViewExprSites(w);
+    var rows = ListBuilder<NameOrder>();
+    var i = 0;
+    foreach (let at in sites) {
+        if (let expr = check.ViewExpr(w, at)) {
+            rows.Add(NameOrder(expr.Body, at.Start, -at.End, "", "", i));
+        }
+        i += 1;
+    }
+    var scratch = ListBuilder<NameOrder>();
+    let count = rows.Count;
+    merge.Sort(mut rows, mut scratch, 0, count, NameEarlier);
+    var starts = DictionaryBuilder<int, int>();
+    i = 0;
+    foreach (let row in rows) {
+        starts.TryAdd(row.File, i);
+        i += 1;
+    }
+    return NameLayouts(DictionaryBuilder<NamePrefix, int>(), DictionaryBuilder<NameLayout, int>(),
+                       move starts, move rows, sites);
+}
+
+// v1 numbers requested callees before their arguments, then visits the
+// requested bodies in queue order. The checker evaluates arguments first.
+// Reorder the projection only, including address-taken callbacks.
+List<int> NameRequests(check.World w) {
+    var edges = ListBuilder<NameOrder>();
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        if (edge.Callee >= 0 && edge.Kind != "indirect") {
+            edges.Add(NameOrder(edge.Caller, edge.At.Start, -edge.At.End, "", "", edge.Callee));
+        }
+        i += 1;
+    }
+    var left = ListBuilder<NameOrder>();
+    let count = edges.Count;
+    merge.Sort(mut edges, mut left, 0, count, NameEarlier);
+    var starts = DictionaryBuilder<int, int>();
+    i = 0;
+    foreach (let edge in edges) {
+        starts.TryAdd(edge.File, i);
+        i += 1;
+    }
+    var queue = ListBuilder<int>();
+    var seen = SetBuilder<int>();
+    i = 0;
+    var next = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        if (seen.Add(i)) { queue.Add(i); }
+        i += 1;
+        while (next < queue.Count) {
+            let caller = queue[next];
+            next += 1;
+            if (let start = starts.TryGet(caller)) {
+                var j = start;
+                while (j < count && edges[j].File == caller) {
+                    let child = edges[j].Row;
+                    if (seen.Add(child)) { queue.Add(child); }
+                    j += 1;
+                }
+            }
+        }
+    }
+    return List<int>.From(move queue);
+}
+
+List<string> NameLabels(check.World w) {
+    let p = check.ViewProject(w);
+    var labels = ListBuilder<string>();
+    var target = "";
+    var first = 0;
+    var layouts = NamePrepareLayouts(w);
+    var i = 0;
+    let order = NameRequests(w);
+    foreach (let row in order) { labels.Add(""); }
+    foreach (let row in order) {
+        let item = check.ViewInstanceAt(w, row);
+        if (item.Target != target) {
+            target = item.Target;
+            first = i;
+            layouts.Prefixes.Clear();
+            layouts.Layouts.Clear();
+        }
+        let body = check.ViewBodyAt(w, item.Body);
+        let def = body.Def;
+        var name = "";
+        if (def < 0) {
+            name = "$lambda$" + $"{body.At.File}" + "$" + $"{body.At.Start}";
+        } else {
+            name = NameModulePrefix(p, body.At.File, item.Target, "$");
+            let owner = NameOwner(w, def);
+            if (owner >= 0) {
+                name = name + check.ViewName(w, owner);
+                let index = layouts.Register(owner, item.OwnerArgs);
+                if (item.OwnerArgs.Count != 0) { name = name + "$T" + $"{index}"; }
+                name = name + ".";
+            }
+            name = name + check.ViewName(w, def);
+        }
+        if (item.Args.Count > 0) { name = name + "$F" + $"{i - first}"; }
+        labels[row] = name;
+        layouts.BodyTypes(w, item);
+        i += 1;
+    }
+    return List<string>.From(move labels);
+}
+
+bool NameContract(check.World w, check.Site at, int owner, int method) {
+    if (let call = check.ViewCall(w, at)) {
+        foreach (let def in call.Contracts) {
+            if (NameOwner(w, def) == owner && (method < 0 || method == def)) { return true; }
+        }
+    }
+    return false;
+}
+
+// v1 exposes concrete edges only for successful targets. A failed target
+// can still supply a valid explicit declaration and shared body bindings.
+Set<string> NameFailedTargets(check.World w) {
+    let p = check.ViewProject(w);
+    var failed = SetBuilder<string>();
+    if (check.ViewIssueCount(w) == 0) { return Set<string>.From(move failed); }
+    let details = check.ViewDiagnostics(w);
+    var i = 0;
+    while (i < check.ViewIssueCount(w)) {
+        let issue = check.ViewIssueAt(w, i);
+        i += 1;
+        var specific = false;
+        foreach (let detail in details) {
+            if (detail.At == issue.At && detail.Code == issue.Code && detail.Target != "") {
+                specific = true;
+                failed.Add(detail.Target);
+            }
+        }
+        if (!specific) {
+            var targets = p.Targets;
+            if (p.Files.IsValidIndex(issue.At.File)) { targets = p.Files[issue.At.File].Targets; }
+            foreach (let target in targets) { failed.Add(target); }
+        }
+    }
+    return Set<string>.From(move failed);
+}
+
+string NameDispatches(check.World w, int owner, int method) {
+    let p = check.ViewProject(w);
+    if (check.ViewTruncated(w) || (!p.Manifest && check.ViewIssueCount(w) > 0)) { return "[]"; }
+    let failed = NameFailedTargets(w);
+    var labels = List<string>();
+    var order = ListBuilder<NameOrder>();
+    var items = ListBuilder<string>();
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        i += 1;
+        if (edge.Kind != "dispatch" || edge.Callee < 0 || !NameContract(w, edge.At, owner, method)) { continue; }
+        let caller = check.ViewInstanceAt(w, edge.Caller);
+        if (failed.Contains(caller.Target)) { continue; }
+        if (labels.Count == 0) { labels = NameLabels(w); }
+        let callee = check.ViewInstanceAt(w, edge.Callee);
+        let def = check.ViewBodyAt(w, callee.Body).Def;
+        let at = check.ViewLocation(w, def);
+        let name = check.ViewName(w, def);
+        let record = check.ViewName(w, NameOwner(w, def));
+        let prefix = NameModulePrefix(p, at.File, caller.Target, ".");
+        let declaration = json.Quote(prefix + record + "." + name);
+        let definition = NamePlace(p, at.File, at.Start, at.End);
+        let site = NamePlace(p, edge.At.File, edge.At.Start, edge.At.End);
+        var target = caller.Target;
+        if (!p.Manifest) { target = NameEntry(p); }
+        let targetName = json.Quote(target);
+        let from = json.Quote(labels[edge.Caller]);
+        let to = json.Quote(labels[edge.Callee]);
+        let args = NameInstanceArgs(w, callee);
+        let callerArgs = NameInstanceArgs(w, caller);
+        let label = labels[edge.Caller] + "\n" + labels[edge.Callee];
+        order.Add(NameOrder(edge.At.File, edge.At.Start, edge.At.End, target, label, items.Count));
+        items.Add($"{{\"target\":{targetName},\"site\":{site},\"method\":\"{name}\",\"caller_instance\":{from}," +
+                  $"\"caller_type_arguments\":{callerArgs},\"instance\":{to},\"declaration\":{declaration}," +
+                  $"\"definition\":{definition},\"type_arguments\":{args}}}");
+    }
+    var rows = ListBuilder<string>();
+    foreach (let row in NameOrdered(move order)) { rows.Add(items[row]); }
+    return NameArray(rows);
+}

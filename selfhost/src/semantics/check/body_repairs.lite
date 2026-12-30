@@ -1,0 +1,74 @@
+import semantics.source;
+import syntax.ast;
+
+pub type Delimiter { pub int Position; pub string Text; }
+
+bool FixStatement(string kind) {
+    return kind == "Bind" || kind == "Destructure" || kind == "Assign" || kind == "ExprStmt" ||
+           kind == "Return" || kind == "Throw" || kind == "Yield" || kind == "Break" || kind == "Continue";
+}
+
+// A parser recovery point alone cannot authorize a write. A missing ')'
+// needs a single non-nested call ending before the statement terminator.
+bool FixBoundary(ast.Tree tree, ast.Node node, int pos, bool semi, bool nested) {
+    if (node.Location.End < pos || node.Location.Start >= pos) { return false; }
+    let kind = node.Kind;
+    if (node.Location.End == pos) {
+        foreach (let other in tree.Diagnostics) {
+            // A missing delimiter on the previous statement is reported
+            // at the first token of this one. Its insertion belongs before it.
+            if (other.Recovery == "insert_missing_token" && other.Detail.Start < node.Location.Start) { continue; }
+            if (other.Location.Start >= node.Location.Start && other.Location.Start < pos) { return false; }
+        }
+        if (semi && FixStatement(kind)) { return true; }
+        if (!semi && kind == "Call" && !nested) {
+            foreach (let edge in node.Children) {
+                if (edge.Role != "arg") { continue; }
+                let arg = Child(tree, edge.Child);
+                if (FixNested(tree, arg)) { return false; }
+            }
+            return true;
+        }
+    }
+    let inner = nested || kind == "Call" || kind == "List" || kind == "Index" ||
+                kind == "Slice" || kind == "Interpolate" || kind == "Collection";
+    foreach (let edge in node.Children) {
+        if (FixBoundary(tree, Child(tree,edge.Child),pos,semi,inner)) { return true; }
+    }
+    return false;
+}
+
+bool FixNested(ast.Tree tree, ast.Node node) {
+    if (node.Kind == "Call" || node.Kind == "ErrorExpr") { return true; }
+    foreach (let edge in node.Children) {
+        if (FixNested(tree,Child(tree,edge.Child))) { return true; }
+    }
+    return false;
+}
+
+pub Delimiter? FixDelimiter(source.File file, Site at) {
+    let tree = file.Tree;
+    foreach (let d in tree.Diagnostics) {
+        if (d.Code != "E0005" || d.Location.Start != at.Start || d.Location.End != at.End ||
+            d.Recovery != "insert_missing_token" || d.Detail.Start != d.Detail.End) { continue; }
+        let pos = d.Detail.Start;
+        let semi = d.Expected == ";";
+        if (pos > at.Start || (!semi && (d.Expected != ")" || d.Found != ";"))) { return None; }
+        if (semi && d.Found != "}" && d.Found != "let" && d.Found != "var" &&
+            d.Found != "return" && d.Found != "if" && d.Found != "while" && d.Found != "foreach" &&
+            d.Found != "break" && d.Found != "continue" && d.Found != "throw" &&
+            d.Found != "yield" && d.Found != "match") { return None; }
+        foreach (let other in tree.Diagnostics) {
+            if (other.Code == "E0000" || other.Code == "E0001" || other.Code == "E0002" ||
+                other.Code == "E0003" || other.Code == "E0004" || other.Code == "E0009" ||
+                other.Code == "E0010" || other.Recovery == "stop" ||
+                (other.Location.Start == at.Start && other.Expected != d.Expected)) { return None; }
+        }
+        if (let root = tree.Get(tree.Root)) {
+            if (FixBoundary(tree,root,pos,semi,false)) {
+                return Some(Delimiter(pos,d.Expected));
+            }
+        }
+    }
+    return None;
+}

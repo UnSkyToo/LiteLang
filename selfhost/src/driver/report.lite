@@ -38,6 +38,10 @@ string JsonArgs(List<string> args) {
 }
 
 string ConfigJson(Build build, bool gc) {
+    return $"{{{ConfigFields(build)},\"gc\":{gc}}}";
+}
+
+string ConfigFields(Build build) {
     let c = build.Config;
     let r = build.Args;
     let linker = r.Value("--linker", "msvc");
@@ -47,8 +51,8 @@ string ConfigJson(Build build, bool gc) {
     let mir = r.Value("--mir-opt", "on");
     let locked = r.Has("--locked");
     let config = $"\"profile\":\"{c.Profile}\",\"optimize\":\"{c.Optimize}\",\"platform\":\"{c.Platform}\"";
-    let modes = $"\"no_gc\":{c.NoGc},\"gc\":{gc},\"test_runtime\":{probe},\"reproducible\":{repro}";
-    return $"{{{config},{modes},\"debug\":\"{debug}\",\"mir_opt\":\"{mir}\",\"linker\":\"{linker}\",\"locked\":{locked},\"emit\":\"{r.Emit()}\"}}";
+    let modes = $"\"no_gc\":{c.NoGc},\"test_runtime\":{probe},\"reproducible\":{repro}";
+    return $"{config},{modes},\"debug\":\"{debug}\",\"mir_opt\":\"{mir}\",\"linker\":\"{linker}\",\"locked\":{locked},\"emit\":\"{r.Emit()}\"";
 }
 
 unique mutable type Report {
@@ -71,6 +75,9 @@ unique mutable type Report {
     mut string Tools;
     mut string Phases;
     mut bool Keep;
+    mut string Detail;
+    mut string Actions;
+    mut string Cache;
 
     mut void Phase(string detail) {
         if (this.Phases == "") { this.Phases = detail; }
@@ -81,7 +88,13 @@ unique mutable type Report {
         let item = $"\"target\":{Quote(this.Target)},\"snapshot\":{Quote(this.Snapshot)},\"config\":{this.Config}";
         let files = $"\"output\":{Quote(this.Output)},\"artifacts\":{this.Artifacts},\"sha256\":{this.Hashes}";
         let id = $"\"generation\":{Quote(this.Generation)},\"manifest\":{Quote(this.Pointer)}";
-        return $"{item},{files},{id},\"cache\":\"disabled\",\"toolchain\":{this.Tools},\"phases\":[{this.Phases}]";
+        var stages = $"[{this.Phases}]";
+        var extra = this.Detail;
+        if (this.Actions != "") {
+            extra = $"{extra},\"commands\":{stages}";
+            stages = this.Actions;
+        }
+        return $"{item},{files},{id},\"cache\":\"{this.Cache}\",\"toolchain\":{this.Tools},\"phases\":{stages}{extra}";
     }
 
     string Json() {
@@ -100,7 +113,7 @@ unique mutable type Report {
 
 Report NewReport() {
     return Report(2, "failed", "arguments", "", "", "{}", "", "", "", "{}", "{}",
-        "not_published", "none", "[]", "", "", "{}", "", false);
+        "not_published", "none", "[]", "", "", "{}", "", false, "", "", "disabled");
 }
 
 int Print(string text, int status) {

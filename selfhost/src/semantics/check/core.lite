@@ -1,0 +1,92 @@
+import semantics.source;
+import syntax.ast;
+
+pub int CoreBodyChecks(World w) { return w.BodyChecks; }
+
+// A backend takes exclusive ownership of a completed analysis. Queries may
+// still borrow a World before handoff. No operation returns a mutable table
+// or allows a caller to install its own diagnostics, instances or edges.
+pub unique mutable type CoreInput {
+    mut World Data;
+    List<CallEdge> Edges;
+    List<Capture> Captures;
+
+    pub int Owner() { return this.Data.Owner; }
+    pub source.Project Project() { return this.Data.Project; }
+    pub bool Truncated() { return this.Data.Truncated; }
+    pub int ErrorCount() { return this.Data.Errors.Count; }
+    pub int Lookup(Site at) { return this.Data.Lookup(at); }
+    pub Site Location(int def) { return this.Data.Location(def); }
+    pub string Name(int def) { return this.Data.Name(def); }
+    pub string Kind(int def) { return this.Data.Kind(def); }
+    pub Decl Get(int def) { return this.Data.Get(def); }
+    pub Ty TypeOf(Site at) { return this.Data.TypeOf(at); }
+    pub bool? Truth(int file, ast.Node expr) { return ConstantTruth(this.Data, file, expr); }
+    pub TypeInfo Info(Ty t) { return this.Data.Types.Get(t); }
+    pub bool Valid(Ty t) { return this.Data.Types.Valid(t); }
+    pub int BodyCount() { return this.Data.Bodies.Count; }
+    pub Body BodyAt(int i) { return this.Data.Bodies[i]; }
+    pub int InstanceCount() { return this.Data.Instances.Count; }
+    pub Instance InstanceAt(int i) { return this.Data.Instances[i]; }
+    pub int EffectCount() { return this.Data.Effects.Count; }
+    pub Effect EffectAt(int i) { return this.Data.Effects[i]; }
+    pub List<CallEdge> CallsBetweenInstances() { return this.Edges; }
+    pub List<Capture> ClosureCaptures() { return this.Captures; }
+    pub ValueInfo? Local(int def) { return this.Data.Locals.TryGet(def); }
+    pub bool RebindHandle(int def) { return this.Data.RebindHandle(def); }
+    pub int DeclCount() { return this.Data.Decls.Count; }
+    pub Binding? Bound(Site at) { return this.Data.Bindings.TryGet(at); }
+    pub Invocation? Call(Site at) { return this.Data.Calls.TryGet(at); }
+    pub bool HasCall(Site at) { return this.Data.Calls.ContainsKey(at); }
+    pub Invocation CallAt(Site at) { return this.Data.Calls[at]; }
+    pub ExprInfo? Expression(Site at) { return this.Data.Expressions.TryGet(at); }
+    pub int AccessCount() { return this.Data.Accesses.Count; }
+    pub Access AccessAt(int i) { return this.Data.Accesses[i]; }
+
+    pub bool IsSite(Site at) { return ReportSite(this.Data, at); }
+    pub bool InBody(int row, Site at) { return ReportInBody(this.Data, row, at); }
+    pub ast.Node ValueNode(ExprInfo item) { return ReportValueNode(this.Data, item); }
+    pub string Describe(Ty t) { return Display(this.Data, t); }
+    pub int DeclaringFunction(int row) { return InstOwner(this.Data, row); }
+    pub bool IsUnique(Ty t) { return Unique(this.Data, t); }
+    pub bool IsView(Ty t) { return FlowIsView(this.Data, t); }
+    pub bool Assignable(Ty src, Ty dest) { return CanAssign(this.Data, src, dest); }
+    pub Site Word(int file, ast.Node node) { return CallWord(this.Data, file, node); }
+    pub bool IsPlatform(int file) { return PlatformSource(this.Data, file); }
+    pub string Symbol(int def) { return PlatformSymbol(this.Data, def); }
+    pub string DropSymbol(Ty t) { return PlatformDrop(this.Data, t); }
+
+    // Only the specialization pool grows. The target and original rows
+    // keep their identities; invalid substitutions still yield Unknown.
+    pub mut Ty Basic(string name) { return this.Data.Types.Basic(name); }
+    pub mut Ty Make(string name, int def, List<Ty> args) { return this.Data.Types.Make(name, def, args); }
+    pub mut Ty Sub(Ty t, List<int> params, List<Ty> args) { return this.Data.Types.Sub(t, params, args); }
+    pub mut Ty Substitute(CoreMap map, Ty t) { return InstSub(mut this.Data, InstMap(map.Params, map.Args), t); }
+    pub mut CoreSignature Specialize(int row) {
+        let item = this.Data.Instances[row];
+        let sig = InstSpecialize(mut this.Data, item);
+        return CoreSignature(sig.Receiver, sig.Inputs, sig.Result, sig.Throws, CoreMap(sig.Map.Params, sig.Map.Args));
+    }
+    pub mut Ty BuiltinResult(Ty receiver, string name, string id) {
+        let info = this.Info(receiver);
+        return CallBuiltinSignature(mut this.Data, receiver, info, name, id).Result;
+    }
+}
+
+pub type CoreMap { pub constructor; pub List<int> Params; pub List<Ty> Args; }
+pub type CoreSignature {
+    pub constructor;
+    pub Ty Receiver;
+    pub List<ParamInfo> Inputs;
+    pub Ty Result;
+    pub Ty Throws;
+    pub CoreMap Map;
+}
+
+// Snapshot only small rows iterated repeatedly by lowering. In particular
+// never copy the edge list per call, or the expression table per query.
+pub CoreInput CoreTake(move World world) {
+    let edges = world.Edges.ToList();
+    let captures = world.Captures.ToList();
+    return CoreInput(move world, edges, captures);
+}

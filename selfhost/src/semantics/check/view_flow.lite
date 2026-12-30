@@ -1,0 +1,75 @@
+// Request these projections once per batch when protocol ordinals and
+// late flow evidence are needed. ViewAccessAt and ViewCleanupAt expose
+// individual underlying rows without allocation.
+pub type ViewCleanup {
+    pub int Body;
+    pub Site At;
+    pub Site Origin;
+    pub string Exit;
+    pub string Path;
+    pub string Owner;
+    pub string Action;
+    pub int Ordinal;
+}
+
+pub List<ViewCleanup> ViewCleanups(World w) {
+    var result = ListBuilder<ViewCleanup>();
+    var next = DictionaryBuilder<ReportPoint, int>();
+    foreach (let item in CleanupRows(w)) {
+        let ordinal = ReportOrdinal(mut next, item.Body, item.At);
+        var exit = item.Exit;
+        if (exit != "return" && exit != "throw" && exit != "propagate" &&
+            exit != "break" && exit != "continue" && exit != "yield") { exit = "scope"; }
+        var path = item.Path;
+        if (path == "") { path = $"$temp[{item.Origin.Start}..{item.Origin.End}]"; }
+        result.Add(ViewCleanup(item.Body, item.At, item.Origin, exit, path, item.Owner, item.Action, ordinal));
+    }
+    return List<ViewCleanup>.From(move result);
+}
+
+pub type ViewAccess {
+    pub Access Item;
+    pub int Ordinal;
+    pub bool Backedge;
+}
+
+pub List<ViewAccess> ViewAccesses(World w) {
+    var backedges = SetBuilder<Site>();
+    var conflicts = DictionaryBuilder<Site, Site>();
+    var blocked = SetBuilder<Site>();
+    foreach (let issue in w.Errors) {
+        if (issue.Code == "E0205" && issue.Reason == "moved_on_backedge") {
+            backedges.Add(issue.At);
+        }
+        if (issue.Code == "E0204" && issue.Related.File >= 0) {
+            conflicts.TryAdd(issue.At, issue.Related);
+            blocked.Add(issue.Related);
+        }
+    }
+    // A later argument can invalidate a previously recorded reservation.
+    var rejected = DictionaryBuilder<Site, Site>();
+    if (blocked.Count > 0) {
+        foreach (let item in w.Accesses) {
+            if (item.Action != "release" || !blocked.Contains(item.Related)) { continue; }
+            if (let call = w.Calls.TryGet(item.At)) {
+                if (!call.Valid) { rejected.Upsert(item.Related, item.At); }
+            }
+        }
+    }
+    var next = DictionaryBuilder<ReportPoint, int>();
+    var result = ListBuilder<ViewAccess>();
+    foreach (let item in w.Accesses) {
+        let ordinal = ReportOrdinal(mut next, item.Body, item.At);
+        var row = item;
+        if (item.Action == "activate") {
+            if (let call = rejected.TryGet(item.At)) {
+                row = item with { Action = "cancel", Related = call };
+            }
+        } else if (item.Action != "release" && item.Action != "cancel" && item.Related.File < 0) {
+            if (let related = conflicts.TryGet(item.At)) { row = item with { Related = related }; }
+        }
+        let backedge = item.Action == "move" && item.Related.File >= 0 && backedges.Contains(item.At);
+        result.Add(ViewAccess(row, ordinal, backedge));
+    }
+    return List<ViewAccess>.From(move result);
+}

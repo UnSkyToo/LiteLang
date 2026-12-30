@@ -286,10 +286,10 @@ def main():
     files = source_files()
     result = {"repository": check_sources(files)}
     if args.packages:
-        check_final_docs(files)
-        result["release"] = check_packages(files)
-        assert read_json(member(DIST / RECORDS, "delivery.json")) == receipt(DIST, result["release"]), (
-            "release receipt differs from the verified packages and evidence")
+        # Keep the historical v0.6 helpers above for their frozen fixtures.
+        # A previous release in dist must never satisfy the current gate.
+        from release07.seal import verify
+        result["release"] = verify(files)
     print(json.dumps(result, ensure_ascii=False))
 
 

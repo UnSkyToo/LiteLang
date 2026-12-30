@@ -1,0 +1,105 @@
+import std.env;
+import std.path;
+import std.io;
+import semantics.source;
+
+Request ChainOptions(List<string> args) throws Fault {
+    if (args.Count < 2 || args[0] != "toolchain" || (args[1] != "show" && args[1] != "lock")) {
+        throw Fault.Invalid("expected toolchain show|lock");
+    }
+    var flags = DictionaryBuilder<string, string>();
+    var i = 2;
+    while (i < args.Count) {
+        let key = args[i];
+        i += 1;
+        var value = "true";
+        if (key == "--project" || key == "--linker" || key == "--json-version" ||
+            key == "--cursor" || key == "--max-bytes") {
+            if (i == args.Count || args[i] == "" || Starts(args[i], "--")) {
+                throw Fault.Invalid($"missing {key} value");
+            }
+            value = args[i];
+            i += 1;
+        } else if (key != "--json" && !(key == "--upgrade" && args[1] == "lock")) {
+            throw Fault.Invalid($"unexpected argument {key}");
+        }
+        if (!flags.TryAdd(key, value)) { throw Fault.Invalid($"duplicate {key}"); }
+    }
+    let r = Request(false, "", "", Dictionary<string, string>.From(move flags));
+    if (r.Has("--json-version") && (!r.Has("--json") || r.Value("--json-version", "") != "2")) {
+        throw Fault.Invalid("expected --json --json-version 2");
+    }
+    if ((r.Has("--cursor") || r.Has("--max-bytes")) && (!r.Has("--json") || args[1] != "show")) {
+        throw Fault.Invalid("paging requires toolchain show --json");
+    }
+    let linker = r.Value("--linker", "msvc");
+    if (linker != "msvc" && linker != "lld") { throw Fault.Invalid("expected --linker msvc|lld"); }
+    return r;
+}
+
+type ChainInfo {
+    path.Path File;
+    source.BuildOptions Options;
+    string Manifest;
+    Tools Inputs;
+    Dictionary<string, string> Fields;
+    string Text;
+    string Identity;
+    PriorLock Before;
+}
+
+ChainInfo Inventory(Request r) throws Fault {
+    var root = env.CurrentDirectory()?(Fault.Environment);
+    var options = source.DefaultBuildOptions();
+    var text = "";
+    if (r.Has("--project")) {
+        let manifest = Resolve(root, r.Value("--project", ""))?;
+        if (!Exists(manifest)?) { throw Fault.Invalid("missing manifest"); }
+        text = Read(manifest)?;
+        let selection = source.ParseManifest(path.FileName(manifest), text)?(Fault.Source);
+        options = selection.Build;
+        root = Parent(manifest)?;
+    }
+    let file = Join(root, "lite.toolchain.lock")?;
+    let prior = ExistingLock(file)?;
+    let tools = DiscoverInputs(r, true, Dictionary<string, string>(), true)?;
+    let fields = LockFields(tools, r.Value("--linker", "msvc"))?;
+    let encoded = EncodeLock(fields);
+    return ChainInfo(file, options, text, tools, fields, encoded, Hash(encoded)?, prior);
+}
+
+string ChainCommand(List<string> args) throws Fault {
+    let r = ChainOptions(args)?;
+    let info = Inventory(r)?;
+    if (args[1] == "show") { return ChainPage(info, r)?; }
+    let old = info.Before;
+    if (old.Digest != "" && old.Text != info.Text && !r.Has("--upgrade")) {
+        let keys = LockChanges(old, info.Fields);
+        throw Fault.Invalid($"lock differs {keys}; review toolchain show then toolchain lock --upgrade");
+    }
+    let backup = PublishLock(info.File, old, info.Text, r.Has("--upgrade"))?;
+    let name = Quote(path.ToString(info.File));
+    let data = $"\"lock\":{name},\"sha256\":\"{info.Identity}\",\"format\":2,\"backup\":{Quote(backup)}";
+    let fields = info.Fields;
+    let linker = fields["linker"];
+    let lite = fields["lite"];
+    let native = fields["native"];
+    let ids = $"\"linker\":\"{linker}\",\"lite\":\"{lite}\",\"native\":\"{native}\"";
+    return $"{{\"version\":2,\"ok\":true,\"status\":\"locked\",\"diagnostics\":[],{data},{ids}}}";
+}
+
+pub int Toolchain(List<string> args) {
+    match (ChainCommand(args)) {
+        Ok(result) => { return Print(result, 0); }
+        Err(e) => {
+            let message = Describe(e);
+            foreach (let arg in args) {
+                if (arg == "--json") {
+                    let item = $"{{\"code\":\"E9001\",\"severity\":\"error\",\"message\":{Quote(message)},\"primary\":null,\"related\":[]}}";
+                    return Print($"{{\"version\":2,\"ok\":false,\"status\":\"error\",\"diagnostics\":[{item}]}}", 2);
+                }
+            }
+            return match (io.WriteErrorLine($"toolchain: {message}")) { Ok => 2, Err(_) => 2 };
+        }
+    }
+}

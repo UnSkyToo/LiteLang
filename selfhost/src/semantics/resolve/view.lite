@@ -1,0 +1,63 @@
+// Immutable projections. Rows have the same lifetime as SymbolAt and UseAt.
+// Module, file and member scopes are retained alongside lexical blocks.
+pub type ScopeInfo {
+    pub int File;
+    pub int Start;
+    pub int End;
+    pub string Kind;
+    pub int Parent;
+    pub int Owner;
+}
+
+pub type ImportInfo {
+    pub int File;
+    pub int Start;
+    pub int End;
+    pub string Path;
+    pub string Alias;
+    pub string State;
+}
+
+pub int ScopeCount(Index index) { return index.Frames.Count; }
+
+pub ScopeInfo ScopeAt(Index index, int i) {
+    let frame = index.Frames[i];
+    let at = frame.At;
+    var parent = -1;
+    if (let scope = frame.Parent) { parent = index.Pool.ScopeIndex(scope); }
+    return ScopeInfo(index.Pool.FileIndex(at.File), at.Start, at.End, frame.Kind,
+                     parent, index.DefinitionIndex(frame.Owner));
+}
+
+pub int SymbolScope(Index index, int def) {
+    return index.Pool.ScopeIndex(index.Declarations[def].Scope);
+}
+
+pub int UseScope(Index index, int i) {
+    return index.Pool.ScopeIndex(index.Uses[i].Scope);
+}
+
+pub string UseName(Index index, int i) {
+    return index.Pool.Text(index.Uses[i].Name) ?? "";
+}
+
+pub int ImportCount(Index index) { return index.Imports.Count; }
+
+pub ImportInfo ImportAt(Index index, int i) {
+    let edge = index.Imports[i];
+    let at = edge.At;
+    return ImportInfo(index.Pool.FileIndex(at.File), at.Start, at.End,
+                      edge.Path, edge.Alias, edge.State);
+}
+
+pub int AliasImport(Index index, int def) {
+    return index.Aliases.TryGet(index.Pool.Symbol(def)) ?? -1;
+}
+
+pub int RelatedCount(Index index, int i) { return index.Problems[i].Related.Count; }
+
+pub ProblemInfo RelatedAt(Index index, int i, int position) {
+    let problem = index.Problems[i];
+    let at = problem.Related[position];
+    return ProblemInfo(index.Pool.FileIndex(at.File), at.Start, at.End, problem.Code);
+}

@@ -140,12 +140,22 @@ void FlowWritable(mut World w, FlowGraph g, FlowPlace place, Site at, bool recei
     }
     let def = place.Def;
     let origin = w.Location(def);
+    if (assign && place.Fields.Count == 0 && (place.ReadOnly.File >= 0 ||
+        w.Kind(def) == "parameter" || def == g.Function)) {
+        if (w.RebindHandle(def)) { return; }
+        w.Error(at, "E0201", "fixed_binding", origin);
+        return;
+    }
     if (place.ReadOnly.File >= 0) {
+        if (assign && place.ThroughShared) {
+            var source = place.ReadOnly;
+            if (let limit = w.HandleLimits.TryGet(def)) { source = limit.Origin; }
+            w.Error(at, "E0404", "readonly_handle", source);
+            return;
+        }
         var code = "E0201";
         if (receiver) { code = "E0202"; }
         w.Error(at, code, "readonly_access", place.ReadOnly);
-    } else if (assign && place.Fields.Count == 0 && (w.Kind(def) == "parameter" || def == g.Function)) {
-        w.Error(at, "E0201", "replace_borrowed_binding", origin);
     }
 }
 
@@ -162,6 +172,7 @@ bool FlowMove(mut World w, mut FlowGraph g, ast.Node source) {
     let at = At(g.File, source);
     let place = FlowPath(w, g, source);
     if (FlowOwns(w, g, place)) {
+        g.Counts.Remove(place.Def);
         return FlowAccess(mut g, place, at, "move");
     }
     let origin = w.Location(place.Def);

@@ -22,7 +22,7 @@ fn lookup_example_and_selfhost_manifest_match_the_documented_bytes() {
     );
     assert_eq!(
         format!(
-            "{}checker = \"cmd.checker\"\nnative = \"cmd.native\"\n",
+            "{}checker = \"cmd.checker\"\nnative = \"cmd.native\"\nlite = \"cmd.lite\"\n",
             blocks(layout, "toml")[0]
         ),
         include_str!("../selfhost/lite.toml")

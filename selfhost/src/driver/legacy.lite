@@ -1,0 +1,103 @@
+import semantics.check;
+import semantics.source;
+
+string OldSite(source.Project project, check.Site at) {
+    let name = Quote(project.Files[at.File].Path);
+    return $"{{\"file\":{name},\"start\":{at.Start},\"end\":{at.End}}}";
+}
+
+string OldEffects(check.Effect effect) {
+    var streams = ListBuilder<string>();
+    var effects = ListBuilder<string>();
+    foreach (let op in effect.Operations) {
+        if (op == "stdin" || op == "stdout" || op == "stderr") { streams.Add(op); }
+        else { effects.Add(op); }
+    }
+    let io = JsonArgs(List<string>.From(move streams));
+    let other = JsonArgs(List<string>.From(move effects));
+    var conditional = "[]";
+    if (effect.Unknown) { conditional = "[\"indirect\"]"; }
+    return $"\"io\":{io},\"effects\":{other},\"requires_gc\":{effect.Gc},\"conditional_effects\":{conditional}";
+}
+
+string OldTypes(check.World w, List<check.Ty> args) {
+    var names = ListBuilder<string>();
+    foreach (let value in args) { names.Add(check.ViewDisplay(w, value)); }
+    return JsonArgs(List<string>.From(move names));
+}
+
+// Preserve the v1 call-site and generic argument fields. Concrete symbol
+// names belong to the selected backend and are never cross-snapshot IDs.
+string LegacyFacts(check.World w, source.Project project) {
+    let root = check.ViewEffectAt(w, 0);
+    var path = StringBuilder();
+    path.Append("[");
+    var first = true;
+    foreach (let at in root.Path) {
+        if (!first) { path.Append(","); }
+        first = false;
+        var name = "indirect";
+        if (let call = check.ViewCall(w, at)) {
+            if (call.Def >= 0) { name = check.ViewName(w, call.Def); }
+            else if (call.Builtin != "") { name = call.Builtin; }
+        }
+        path.Append($"{{\"name\":{Quote(name)},\"site\":{OldSite(project, at)}}}");
+    }
+    path.Append("]");
+    let fields = $"{OldEffects(root)},\"gc_path\":{string.From(move path)}";
+    var origins = DictionaryBuilder<int, check.Site>();
+    var called = SetBuilder<int>();
+    called.Add(0);
+    var i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        origins.TryAdd(edge.Callee, edge.At);
+        i += 1;
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        i = 0;
+        while (i < check.ViewEdgeCount(w)) {
+            let edge = check.ViewEdgeAt(w, i);
+            if (edge.Kind != "address" && called.Contains(edge.Caller) && called.Add(edge.Callee)) {
+                changed = true;
+            }
+            i += 1;
+        }
+    }
+    var data = StringBuilder();
+    data.Append($"{{{fields},\"instances\":[");
+    i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        let item = check.ViewInstanceAt(w, i);
+        let body = check.ViewBodyAt(w, item.Body);
+        var at = origins.TryGet(i) ?? body.At;
+        var name = $".lambda.{body.At.File}.{body.At.Start}";
+        var symbol = $"F.{i}";
+        if (body.Def >= 0) {
+            name = check.ViewName(w, body.Def);
+            if (i == 0) { at = check.ViewLocation(w, body.Def); }
+            if (check.ViewKind(w, body.Def) == "method") {
+                let owner = check.ViewDeclAt(w, body.Def).Owner;
+                if (owner >= 0) { name = $"{check.ViewName(w, owner)}.{name}"; }
+            }
+            // A use may spell an import alias. The instance describes the
+            // declaration's owning module, independent of that spelling.
+            let module = project.Files[body.At.File].Module;
+            if (module != project.Entries[0]) { name = $"{module}.{name}"; }
+            if (body.Node.Kind == "External") { symbol = name; }
+        }
+        let owners = OldTypes(w, item.OwnerArgs);
+        let args = OldTypes(w, item.Args);
+        let all = OldTypes(w, [..item.OwnerArgs, ..item.Args]);
+        let active = called.Contains(i);
+        if (i > 0) { data.Append(","); }
+        data.Append($"{{\"symbol\":{Quote(symbol)},\"declaration\":{Quote(name)},\"site\":{OldSite(project, at)},");
+        data.Append($"\"owner_type_arguments\":{owners},\"function_type_arguments\":{args},\"type_arguments\":{all},");
+        data.Append($"\"called\":{active},{OldEffects(check.ViewEffectAt(w, i))}}}");
+        i += 1;
+    }
+    data.Append("]}");
+    return string.From(move data);
+}

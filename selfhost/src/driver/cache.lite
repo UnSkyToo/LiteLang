@@ -1,0 +1,243 @@
+import backend;
+import std.path;
+import std.fs;
+import json;
+
+// The local cache indexes immutable, successfully published generations.
+// It owns no second copy of those files. Eviction therefore removes only
+// references, never a file still named by a user or by a previous manifest.
+path.Path Catalog(Batch batch) throws Fault {
+    return Join(Parent(batch.Directory)?, "cache.json")?;
+}
+
+json.Value EmptyRecord() throws Fault { return Decode("{}")?; }
+
+json.Value ReadCatalog(Batch batch) throws Fault {
+    let index = Catalog(batch)?;
+    if (!Exists(index)?) { return EmptyRecord()?; }
+    let data = Decode(ReadLimited(index, 16777216)?)?;
+    let entries = data.Get("entries");
+    if (entries.Kind != "object" || Hash(entries.Raw())? != data.Get("checksum").Text) {
+        throw Fault.Invalid("invalid index checksum");
+    }
+    return entries;
+}
+
+string Action(string name, string dependency, string key, string reason) {
+    var result = "rebuilt";
+    if (reason == "unchanged_inputs") { result = "hit"; }
+    let input = $"\"phase\":\"{name}\",\"key\":\"{key}\",\"depends_on\":[\"{dependency}\"]";
+    return $"{{{input},\"result\":\"{result}\",\"reason\":\"{reason}\"}}";
+}
+
+List<Artifact> LinkProducts(Request r) {
+    var products = ListBuilder<Artifact>();
+    foreach (let product in Products(r)) {
+        if (product.Key == "exe" || product.Key == "map" || product.Key == "pdb") {
+            products.Add(product);
+        }
+    }
+    return List<Artifact>.From(move products);
+}
+
+path.Path CachedDirectory(Batch batch, json.Value entry) throws Fault {
+    let channel = entry.Get("channel").Text;
+    let generation = entry.Get("generation").Text;
+    let index = entry.Get("index").Integer() ?? -1;
+    if (channel.ByteLength != 32 || generation.ByteLength != 34 || !Starts(generation, "v-") || index < 0) {
+        throw Fault.Invalid("invalid cache directory");
+    }
+    let base = Join(Parent(batch.Directory)?, channel)?;
+    let folder = Join(base, generation)?;
+    let dir = TargetDir(folder, index)?;
+    if (!Exists(base)? || !Exists(folder)? || !Exists(dir)? ||
+        fs.FileIdentity(dir)?(Fault.Read) != entry.Get("directory_id").Text) {
+        throw Fault.Invalid("cache generation changed");
+    }
+    let document = Read(Join(folder, "build.json")?)?;
+    let row = (Decode(document)?).Get("outputs").At(index);
+    let phases = row.Get("phases");
+    if (Hash(document)? != entry.Get("manifest").Text ||
+        row.Get("sha256").Raw() != json.Canonical(entry.Get("sha256").Raw()) ||
+        row.Get("toolchain").Get("identity").Text != entry.Get("tools").Text ||
+        phases.At(0).Get("key").Text != entry.Get("emit").Text ||
+        phases.At(1).Get("key").Text != entry.Get("object").Text ||
+        phases.At(2).Get("key").Text != entry.Get("link").Text) {
+        throw Fault.Invalid("cache metadata disagrees with published generation");
+    }
+    return dir;
+}
+
+bool ValidBlobs(path.Path dir, json.Value hashes, List<Artifact> products) throws Fault {
+    foreach (let file in products) {
+        let source = Join(dir, file.Name)?;
+        if (!Exists(source)? || Digest(source)? != hashes.Get(file.Key).Text) { return false; }
+    }
+    return true;
+}
+
+string Restore(Batch batch, json.Value entry, path.Path dir, string phase, string key,
+               List<Artifact> products, string reason) throws Fault {
+    if (entry.Kind != "object") { return reason; }
+    if (entry.Get(phase).Text != key) { return "inputs_changed"; }
+    let hashes = entry.Get("sha256");
+    match (CachedDirectory(batch, entry)) {
+        Err(_) => { return "invalid_index"; }
+        Ok(previous) => {
+            match (ValidBlobs(previous, hashes, products)) {
+                Err(_) => { return "invalid_blob"; }
+                Ok(valid) => { if (!valid) { return "invalid_blob"; } }
+            }
+            foreach (let product in products) {
+                let data = fs.ReadBytes(Join(previous, product.Name)?, 134217728)?(Fault.Read);
+                let copy = Join(dir, product.Name)?;
+                fs.WriteBytes(copy, data[0..data.Count], fs.WriteMode.CreateNew)?(Fault.Write);
+                if (Digest(copy)? != hashes.Get(product.Key).Text) {
+                    throw Fault.Invalid("cache content changed during copy");
+                }
+            }
+            return "unchanged_inputs";
+        }
+    }
+}
+
+string CacheSlot(Build build) throws Fault {
+    let file = path.FileName(path.Parse(build.Args.Entry)?(Fault.Path));
+    return Hash(JsonArgs([file, build.Target, build.Args.Emit()]))?;
+}
+
+bool CacheEnabled(Request r) {
+    return !r.Has("--no-cache") && !r.Legacy() && r.Emit() == "exe";
+}
+
+// Only called after fresh checking and MIR validation. Never deserialize
+// a compiler object or derive semantic permission from the local catalog.
+bool RestoreTarget(mut Report report, Batch batch, Build build, path.Path dir,
+                   Tools tools, bool gc, string emitKey) throws Fault {
+    let r = build.Args;
+    if (!CacheEnabled(r)) { return false; }
+    var catalog = EmptyRecord()?;
+    match (ReadCatalog(batch)) {
+        Err(_) => { return false; }
+        Ok(index) => { catalog = index; }
+    }
+    let entry = catalog.Get(CacheSlot(build)?);
+    if (entry.Get("tools").Text != tools.Identity) { return false; }
+    let status = Restore(batch, entry, dir, "emit", emitKey, Products(r), "not_found")?;
+    if (status != "unchanged_inputs") { return false; }
+    let lines = r.Value("--debug", "") == "lines";
+    ValidateObject(Join(dir, "program.obj")?, gc, lines)?;
+    ValidateLink(dir, gc, lines)?;
+    let emit = Action("emit", "check", emitKey, status);
+    let obj = Action("object", "emit", entry.Get("object").Text, status);
+    let link = Action("link", "object", entry.Get("link").Text, status);
+    report.Actions = $"[{emit},{obj},{link}]";
+    report.Cache = "hit";
+    return true;
+}
+
+// A source edit preserving IR may still reuse its object. Link keys
+// include the exact archives and object bytes.
+void CompileTarget(mut Report report, Batch batch, Build build, path.Path dir,
+                   Tools tools, backend.NativeResult result, string emitKey) throws Fault {
+    let r = build.Args;
+    var reason = "disabled";
+    var entry = (EmptyRecord()?).Get("absent");
+    if (CacheEnabled(r)) {
+        reason = "not_found";
+        report.Cache = "miss";
+        match (ReadCatalog(batch)) {
+            Err(_) => { reason = "invalid_index"; }
+            Ok(index) => { entry = index.Get(CacheSlot(build)?); }
+        }
+    }
+    EmitFile(mut report, build, dir, result)?;
+    let emit = Action("emit", "check", emitKey, "fresh_analysis");
+    report.Actions = $"[{emit}]";
+    if (r.Emit() == "mir") { return; }
+    let ir = Hash(result.Ir)?;
+    let commands = [JsonArgs(OptArgs(build)), JsonArgs(ObjectArgs(build))];
+    var toolIds = StringBuilder();
+    foreach (let tool in tools.Files) {
+        if (tool.Key == "opt" || tool.Key == "llc" || Starts(tool.Key, "dep.opt.") || Starts(tool.Key, "dep.llc.")) {
+            toolIds.Append($"{tool.Key}:{tool.Value.Digest}\n");
+        }
+    }
+    let objKey = Hash(JsonArgs([batch.Compiler, ir, JsonArgs(commands), string.From(move toolIds)]))?;
+    let objectStatus = Restore(batch, entry, dir, "object", objKey, [Artifact("object", "program.obj")], reason)?;
+    let lines = r.Value("--debug", "") == "lines";
+    if (objectStatus == "unchanged_inputs") {
+        ValidateObject(Join(dir, "program.obj")?, result.Gc, lines)?;
+        report.Cache = "partial";
+    } else {
+        MakeObject(mut report, build, dir, tools, result)?;
+    }
+    var objectPhase = "object";
+    if (r.Emit() == "llvm-ir") { objectPhase = "verify"; }
+    let obj = Action(objectPhase, "emit", objKey, objectStatus);
+    report.Actions = $"[{emit},{obj}]";
+    if (r.Emit() != "exe") { return; }
+    let object = Digest(Join(dir, "program.obj")?)?;
+    var members = List<string>();
+    if (r.Legacy()) {
+        report.Stage = "runtime";
+        members = StageMembers(mut report, build, tools, dir, result.Gc)?;
+    }
+    let linkKey = Hash(JsonArgs([batch.Compiler, object, tools.Identity, report.Config,
+                                 JsonArgs(LinkMembers(r, tools, result.Gc, members))]))?;
+    let status = Restore(batch, entry, dir, "link", linkKey, LinkProducts(r), reason)?;
+    if (status == "unchanged_inputs") {
+        ValidateLink(dir, result.Gc, lines)?;
+        report.Cache = "partial";
+    } else {
+        MakeExecutable(mut report, build, dir, tools, result, members)?;
+    }
+    let link = Action("link", "object", linkKey, status);
+    report.Actions = $"[{emit},{obj},{link}]";
+    report.Stage = "instances";
+    WriteNew(dir, "instances.json", result.Instances)?;
+}
+
+string IndexPublished(Batch batch, List<json.Value> rows) throws Fault {
+    let budget = Number(batch.Args.Value("--cache-bytes", "1073741824"))?;
+    var bytes = 0;
+    var index = 0;
+    var count = 0;
+    var entries = StringBuilder();
+    entries.Append("{");
+    foreach (let row in rows) {
+        let build = batch.Builds[index];
+        let dir = TargetDir(Join(batch.Directory, row.Get("generation").Text)?, index)?;
+        var total = 0;
+        foreach (let file in Products(build.Args)) {
+            total += (fs.ReadBytes(Join(dir, file.Name)?, 134217728)?(Fault.Read)).Count;
+        }
+        if (total <= budget - bytes) {
+            let key = CacheSlot(build)?;
+            let phases = row.Get("phases");
+            let emit = phases.At(0).Get("key").Raw();
+            let tools = row.Get("toolchain").Get("identity").Raw();
+            let manifest = Digest(Join(Parent(dir)?, "build.json")?)?;
+            let obj = phases.At(1).Get("key").Raw();
+            let link = phases.At(2).Get("key").Raw();
+            let generation = row.Get("generation").Raw();
+            let folder = row.Get("directory_id").Raw();
+            let hashes = row.Get("sha256").Raw();
+            if (count > 0) { entries.Append(","); }
+            entries.Append($"\"{key}\":{{\"channel\":\"{path.FileName(batch.Directory)}\",\"index\":{index},");
+            entries.Append($"\"emit\":{emit},\"tools\":{tools},\"manifest\":\"{manifest}\",");
+            entries.Append($"\"generation\":{generation},\"directory_id\":{folder},\"object\":{obj},\"link\":{link},\"sha256\":{hashes}}}");
+            bytes += total;
+            count += 1;
+        }
+        index += 1;
+    }
+    entries.Append("}");
+    let text = string.From(move entries);
+    let digest = Hash(text)?;
+    let file = Catalog(batch)?;
+    let lock = fs.Lock(file)?(Fault.Write);
+    fs.WriteUtf8(file, $"{{\"entries\":{text},\"checksum\":\"{digest}\"}}\n", fs.WriteMode.CreateOrReplace)?(Fault.Write);
+    fs.Unlock(move lock)?(Fault.Write);
+    return $"{{\"enabled\":true,\"bytes\":{bytes},\"entries\":{count}}}";
+}

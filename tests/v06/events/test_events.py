@@ -14,7 +14,7 @@ checker = runpy.run_path(str(TOOLS / "checker_conformance.py"))
 resolver = runpy.run_path(str(TOOLS / "resolver_conformance.py"))
 history = runpy.run_path(str(TOOLS / "history_v04.py"))
 PROJECT = ROOT / "selfhost/lite.toml"
-TARGETS = ["checker", "lexer", "native", "parser", "resolver"]
+TARGETS = ["checker", "lexer", "lite", "native", "parser", "resolver"]
 GROUP = {"checker", "native"}
 SITE = dict(file="src/common/value.lite", start=10, end=14, role="read", targets=sorted(GROUP))
 USE = dict(SITE, event="Use", state="deferred", reason="receiver_type")
@@ -45,6 +45,13 @@ class Events(unittest.TestCase):
             self.assertIn(f"src/cmd/{target}/main.lite", case.inputs.targets[target])
         self.assertIn("src/driver/main.lite", merged.inputs.targets["native"])
         self.assertNotIn("src/driver/main.lite", merged.inputs.targets["checker"])
+        self.assertIn("src/driver/main.lite", merged.inputs.targets["lite"])
+        self.assertIn("src/query/run.lite", merged.inputs.targets["lite"])
+        self.assertNotIn("src/query/run.lite", merged.inputs.targets["native"])
+        for name in ("checker", "resolver"):
+            self.assertNotIn("src/backend/mir_emit.lite", merged.inputs.targets[name])
+        for name in ("lite", "native"):
+            self.assertIn("src/backend/mir_emit.lite", merged.inputs.targets[name])
 
     def test_missing_or_retargeted_native(self):
         raw = PROJECT.read_bytes()

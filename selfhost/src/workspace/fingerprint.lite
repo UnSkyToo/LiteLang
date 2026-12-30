@@ -1,0 +1,99 @@
+import semantics.source;
+import std.env;
+import std.fs;
+import std.path;
+
+path.Path Executable() throws source.SourceError {
+    match (env.ExecutablePath()) {
+        Ok(file) => { return file; }
+        Err(_) => { throw source.SourceError.Failure("cannot locate workspace executable"); }
+    }
+}
+
+string Digest(string text) throws source.SourceError {
+    match (fs.TextDigest(text)) {
+        Ok(value) => { return value; }
+        Err(error) => { throw source.Failure("workspace digest", error); }
+    }
+}
+
+string FileDigest(path.Path file) throws source.SourceError {
+    match (fs.FileDigest(file)) {
+        Ok(value) => { return value; }
+        Err(error) => { throw source.Failure(path.ToString(file), error); }
+    }
+}
+
+string Id(path.Path file) throws source.SourceError {
+    match (fs.FileIdentity(file)) {
+        Ok(value) => { return value; }
+        Err(error) => { throw source.Failure(path.ToString(file), error); }
+    }
+}
+
+void Field(mut StringBuilder key, string text) {
+    key.Append($"{text.ByteLength}:");
+    key.Append(text);
+}
+
+void Strings(mut StringBuilder key, List<string> items) {
+    key.Append($"{items.Count}:");
+    foreach (let item in items) { Field(mut key, item); }
+}
+
+// Keep the full listing for overlays, but bind only the visited directories,
+// missing imports and actual members. Saving a patch.json or other unrelated
+// file next to a source must not invalidate a cursor. File order is canonical.
+string ContentKey(source.Inputs data, string entry, string options, string tool,
+                  Dictionary<string, string> digests) throws source.SourceError {
+    var key = StringBuilder();
+    key.Append("workspace-inputs-v1:");
+    Field(mut key, entry);
+    Field(mut key, options);
+    Field(mut key, tool);
+    Field(mut key, Digest(data.ManifestText)?);
+    Strings(mut key, data.Available);
+    Strings(mut key, data.Project.Targets);
+    Strings(mut key, data.Project.Entries);
+    Strings(mut key, data.Missing);
+    key.Append($"{data.Directories.Count}:");
+    foreach (let directory in data.Directories) { Field(mut key, directory.Key); }
+    key.Append($"{data.Project.Files.Count}:");
+    foreach (let file in data.Project.Files) {
+        Field(mut key, file.Path);
+        Field(mut key, file.Module);
+        Strings(mut key, file.Targets);
+        if (let at = file.Invalid) {
+            key.Append($"invalid:{at.Start}:{at.End}:{at.InputLength}:");
+        } else {
+            key.Append("text:");
+        }
+        Field(mut key, digests[file.Path]);
+    }
+    return Digest(string.From(move key))?;
+}
+
+string Physical(source.DiskInputs disk, Dictionary<string,string> directories) throws source.SourceError {
+    var key = StringBuilder();
+    key.Append("workspace-objects-v1:");
+    Field(mut key, path.ToString(disk.Root));
+    key.Append($"{directories.Count}:");
+    foreach (let directory in directories) {
+        Field(mut key, directory.Key);
+        Field(mut key, directory.Value);
+    }
+    key.Append($"{disk.Identities.Count}:");
+    foreach (let file in disk.Identities) {
+        Field(mut key, file.Key);
+        Field(mut key, file.Value);
+    }
+    return Digest(string.From(move key))?;
+}
+
+string Executor(path.Path executable) throws source.SourceError {
+    var key = StringBuilder();
+    key.Append("workspace-executor-v1:");
+    Field(mut key, path.ToString(executable));
+    Field(mut key, Id(executable)?);
+    return Digest(string.From(move key))?;
+}

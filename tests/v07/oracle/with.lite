@@ -1,0 +1,9 @@
+enum Error { Bad }
+type Sample { string Name; }
+string Fail() throws Error { throw Error.Bad; }
+Sample Change(Sample base) throws Error {
+    return base with { Name = Fail()? };
+}
+int Main() {
+    return match (Change(Sample("x"))) { Ok(_) => 1, Err(_) => 42 };
+}

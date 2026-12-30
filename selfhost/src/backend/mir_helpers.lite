@@ -1,0 +1,163 @@
+import semantics.check;
+import syntax.ast;
+
+MPlace MFind(MBuilder b, int def) {
+    return b.Bindings.TryGet(def) ?? MNone();
+}
+
+check.Ty MSpecial(mut check.CoreInput w, MBuilder b, check.Ty t) {
+    return w.Substitute(b.Sig.Map, t);
+}
+
+check.Ty MType(mut check.CoreInput w, MBuilder b, ast.Node node) {
+    let raw = w.TypeOf(check.At(b.File, node));
+    return MSpecial(mut w, b, raw);
+}
+
+// A call through a function value may have several executable targets.
+// Only static calls and address expressions have a single target here.
+int MTarget(check.CoreInput w, MBuilder b, check.Site at, bool address) {
+    var found = -1;
+    foreach (let edge in w.CallsBetweenInstances()) {
+        if (edge.Caller != b.Instance || edge.At != at || edge.Kind == "indirect") { continue; }
+        if ((edge.Kind == "address") != address) { continue; }
+        if (found >= 0 && found != edge.Callee) { return -1; }
+        found = edge.Callee;
+    }
+    return found;
+}
+
+int MTag(check.CoreInput w, check.Ty t, string name) {
+    let info = w.Info(t);
+    if (info.Def < 0) {
+        if (info.Name == "Option" || info.Name == "Shared?") {
+            if (name == "None" || name == "null") { return 0; }
+            if (name == "Some") { return 1; }
+        }
+        if (info.Name == "InsertResult") {
+            if (name == "Inserted") { return 0; }
+            if (name == "Existing") { return 1; }
+        }
+        return -1;
+    }
+    var index = 0;
+    foreach (let id in w.Get(info.Def).Members) {
+        if (w.Kind(id) != "variant") { continue; }
+        if (w.Name(id) == name) { return index; }
+        index += 1;
+    }
+    return -1;
+}
+
+int MField(check.CoreInput w, check.Ty t, int def) {
+    let info = w.Info(t);
+    if (info.Def < 0 || def < 0) { return -1; }
+    var index = 0;
+    foreach (let id in w.Get(info.Def).Members) {
+        if (w.Kind(id) != "field") { continue; }
+        if (id == def) { return index; }
+        index += 1;
+    }
+    return -1;
+}
+
+void MInputs(mut check.CoreInput w, mut MBuilder b) {
+    let body = w.BodyAt(b.Body);
+    var index = 0;
+    if (w.Kind(body.Def) == "method") {
+        let mode = w.Get(body.Def).Mode;
+        let at = w.Location(body.Def);
+        let receiver = b.Sig.Receiver;
+        let slot = b.Local(receiver, MStorage.Input(0), body.Def, mode, at);
+        b.Bindings.Add(-1, slot);
+        index = 1;
+    }
+    let inputs = b.Sig.Inputs;
+    foreach (let p in inputs) {
+        var at = w.Location(p.Def);
+        if (at.File < 0) { at = body.At; }
+        b.Local(p.Type, MStorage.Input(index), p.Def, p.Mode, at);
+        index += 1;
+    }
+    if (body.Parent < 0) { return; }
+    var position = 0;
+    let captures = w.ClosureCaptures();
+    foreach (let capture in captures) {
+        if (capture.Body != b.Body) { continue; }
+        var raw = check.Unknown();
+        if (let local = w.Local(capture.Def)) { raw = local.Type; }
+        else { b.Fail(capture.At, "missing capture"); return; }
+        let t = MSpecial(mut w, b, raw);
+        b.Local(t, MStorage.Capture(position), capture.Def, capture.Mode, capture.At);
+        position += 1;
+    }
+}
+
+// A ListBuilder is unique. Moving the builder once into this operation
+// makes it impossible for later lowering to change a published table.
+MirBody MFreeze(check.CoreInput w, move MBuilder builder) {
+    var b = move builder;
+    let locals = b.Locals.ToList();
+    let blocks = b.Blocks.ToList();
+    let code = b.Code.ToList();
+    return MirBody(b.Owner, BodyId(w.Owner(), b.Body), b.Instance, b.Sig, MStage.Built,
+                   MBlockId(b.Owner, 0), locals, blocks, code);
+}
+
+// The serialized spelling of source evidence must preserve control bytes,
+// non-BMP characters, and offsets in the original unnormalized UTF-8.
+string MJson(string s) {
+    var b = StringBuilder();
+    b.AppendChar('"');
+    var i = 0;
+    var start = 0;
+    while (i < s.ByteLength) {
+        let ch = s.ByteAt(i);
+        if (ch == b'"' || ch == b'\\' || ch < 32) {
+            if (start < i) { b.Append(s.SliceBytes(start, i)); }
+            b.AppendChar('\\');
+            if (ch == b'"') { b.AppendChar('"'); }
+            else if (ch == b'\\') { b.AppendChar('\\'); }
+            else {
+                let digits = "0123456789abcdef";
+                b.Append("u00");
+                b.AppendChar(digits.CharAtByte(ch / 16));
+                b.AppendChar(digits.CharAtByte(ch % 16));
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (start == 0) { b.Append(s); }
+    else if (start < i) { b.Append(s.SliceBytes(start, i)); }
+    b.AppendChar('"');
+    return string.From(move b);
+}
+
+string MSource(check.CoreInput w, check.Site at) {
+    if (!w.Project().Files.IsValidIndex(at.File)) { return "null"; }
+    let path = MJson(w.Project().Files[at.File].Path);
+    return $"{{\"file\":{path},\"start\":{at.Start},\"end\":{at.End}}}";
+}
+
+string MDiagnostics(check.CoreInput w, List<check.CoreDiagnostic> issues) {
+    var b = StringBuilder();
+    b.Append("[");
+    var first = true;
+    foreach (let issue in issues) {
+        if (!first) { b.Append(","); }
+        first = false;
+        let at = MSource(w, issue.At);
+        let reason = MJson(issue.Reason);
+        b.Append($"{{\"code\":\"{issue.Code}\",\"severity\":\"error\",\"message\":{reason},\"primary\":{at},\"related\":[");
+        var i = 0;
+        foreach (let prior in issue.Related) {
+            if (i > 0) { b.Append(","); }
+            b.Append(MSource(w, prior));
+            i += 1;
+        }
+        b.Append("]}");
+    }
+    b.Append("]");
+    return string.From(move b);
+}

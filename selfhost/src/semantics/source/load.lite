@@ -15,6 +15,24 @@ unique mutable type Snapshot {
     mut DictionaryBuilder<string, Set<string>> Directories;
     mut DictionaryBuilder<string, Module> Modules;
     mut ListBuilder<string> Names;
+    mut ListBuilder<string> Missing;
+    mut int Reads;
+    mut int Listings;
+    mut int Parses;
+}
+
+// Observations belong to the exact traversal that produced Project, including
+// unsuccessful imports and the original bytes consumed by Select.
+pub type Inputs {
+    pub Project Project;
+    pub string ManifestText;
+    pub List<string> Available;
+    pub BuildOptions Build;
+    pub Dictionary<string, Set<string>> Directories;
+    pub List<string> Missing;
+    pub int Reads;
+    pub int Listings;
+    pub int Parses;
 }
 
 Set<string> Index<borrow P>(P provider, mut Snapshot state, string directory)
@@ -22,6 +40,7 @@ Set<string> Index<borrow P>(P provider, mut Snapshot state, string directory)
 {
     if (let cached = state.Directories.TryGet(directory)) { return cached; }
     var names = SetBuilder<string>();
+    state.Listings += 1;
     let listing = provider.ListFiles(directory)?;
     if (let entries = listing) {
         foreach (let entry in entries) {
@@ -68,22 +87,24 @@ List<string> Members<borrow P>(P provider, mut Snapshot state, string sourceRoot
     return Sorted(move paths);
 }
 
-File Parsed(mut ast.Session session, string name, string module, string text, io.ByteRange? invalid) {
-    let tree = parse.Parse(text, mut session);
+File Parsed(mut Snapshot state, string name, string module, string text, io.ByteRange? invalid) {
+    state.Parses += 1;
+    let tree = parse.Parse(text, mut state.Session);
     return File(name, module, text, tree, List<string>(), invalid);
 }
 
-File Read<borrow P>(P provider, mut ast.Session session, string name, string module)
+File Read<borrow P>(P provider, mut Snapshot state, string name, string module)
     throws SourceError where P : SourceProvider
 {
+    state.Reads += 1;
     match (provider.ReadSource(name)) {
         Ok(result) => {
-            if (let text = result) { return Parsed(mut session, name, module, text, None); }
+            if (let text = result) { return Parsed(mut state, name, module, text, None); }
             throw SourceError.Failure($"source disappeared {name}");
         }
         Err(error) => {
             match (error) {
-                SourceError.InvalidUtf8(at) => { return Parsed(mut session, name, module, "", Some(at)); }
+                SourceError.InvalidUtf8(at) => { return Parsed(mut state, name, module, "", Some(at)); }
                 SourceError.Failure(_) => { throw error; }
             }
         }
@@ -116,17 +137,18 @@ Module Discover<borrow P>(P provider, mut Snapshot state, string sourceRoot, str
     var files = ListBuilder<File>();
     if (Standard(module)) {
         if (let text = builtin.Source(module)) {
-            files.Add(Parsed(mut state.Session, module, module, text, None));
+            files.Add(Parsed(mut state, module, module, text, None));
         }
     } else {
         let members = Members(provider, mut state, sourceRoot, module)?;
         foreach (let name in members) {
-            files.Add(Read(provider, mut state.Session, name, module)?);
+            files.Add(Read(provider, mut state, name, module)?);
         }
     }
     let loaded = Collect(List<File>.From(move files), sourceRoot != "");
     state.Modules.Add(module, loaded);
     if (loaded.Files.Count > 0) { state.Names.Add(module); }
+    else { state.Missing.Add(module); }
     return loaded;
 }
 
@@ -152,10 +174,10 @@ Set<string> Reach<borrow P>(P provider, mut Snapshot state, string sourceRoot, s
     return Set<string>.From(move seen);
 }
 
-Selection Configuration<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
+string Configuration<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
     match (provider.ReadSource(command.Entry)) {
         Ok(result) => {
-            if (let text = result) { return Select(command, text)?; }
+            if (let text = result) { return text; }
             throw SourceError.Failure("missing manifest");
         }
         Err(error) => {
@@ -169,16 +191,39 @@ Selection Configuration<borrow P>(P provider, Command command) throws SourceErro
     }
 }
 
-Project SnapshotOf<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
-    var state = Snapshot(ast.NewSession(), DictionaryBuilder<string, Set<string>>(),
-                         DictionaryBuilder<string, Module>(), ListBuilder<string>());
+Snapshot Begin() {
+    return Snapshot(ast.NewSession(), DictionaryBuilder<string, Set<string>>(),
+                    DictionaryBuilder<string, Module>(), ListBuilder<string>(), ListBuilder<string>(), 0, 0, 0);
+}
+
+// API queries can start at a builtin. Its imports are discovered normally,
+// without a synthetic on-disk entry or an extra unobservable source file.
+pub DiskInputs Embedded(string module) throws SourceError {
+    if (!Standard(module)) { throw SourceError.Failure("expected standard module"); }
+    var state = Begin();
+    let provider = Memory(Dictionary<string, string>());
+    Reach(provider, mut state, "", module)?;
+    let data = Finish(move state, "", List<string>(), DefaultBuildOptions(),
+                      List<string>(), [module], List<Set<string>>());
+    return DiskInputs(Current()?, module, data, Dictionary<string, string>());
+}
+
+Inputs SnapshotOf<borrow P>(P provider, Command command) throws SourceError where P : SourceProvider {
+    var state = Begin();
     let root = Index(provider, mut state, "")?;
     if (!root.Contains(command.Entry)) { throw SourceError.Failure($"missing entry {command.Entry}"); }
     var targets = List<string>();
+    var manifest = "";
+    var available = ListBuilder<string>();
+    var build = DefaultBuildOptions();
     var entries = ListBuilder<string>();
     var closures = ListBuilder<Set<string>>();
     if (command.Manifest) {
-        let selection = Configuration(provider, command)?;
+        state.Reads += 1;
+        manifest = Configuration(provider, command)?;
+        let selection = Select(command, manifest)?;
+        foreach (let item in selection.Entries) { available.Add(item.Key); }
+        build = selection.Build;
         targets = selection.Targets;
         foreach (let target in targets) {
             entries.Add(selection.Entries[target]);
@@ -191,12 +236,19 @@ Project SnapshotOf<borrow P>(P provider, Command command) throws SourceError whe
         // A user file named std.io.lite cannot satisfy import std.io.
         if (let reserved = builtin.Source(stem)) { entry = command.Entry; }
         entries.Add(entry);
-        let first = Read(provider, mut state.Session, command.Entry, entry)?;
+        let first = Read(provider, mut state, command.Entry, entry)?;
         state.Modules.Add(entry, Collect([first], false));
         state.Names.Add(entry);
         Reach(provider, mut state, "", entry)?;
     }
-    let Snapshot { Session: _, Directories: _, Modules: modules, Names: names } = move state;
+    return Finish(move state, manifest, Sorted(move available), build, targets,
+                  List<string>.From(move entries), List<Set<string>>.From(move closures));
+}
+
+Inputs Finish(move Snapshot state, string manifest, List<string> available, BuildOptions build,
+              List<string> targets, List<string> entries, List<Set<string>> closures) {
+    let Snapshot { Session: _, Directories: dirs, Modules: modules, Names: names,
+                   Missing: missing, Reads: reads, Listings: listings, Parses: parses } = move state;
     let ordered = Sorted(move names);
     var files = ListBuilder<File>();
     foreach (let name in ordered) {
@@ -212,5 +264,7 @@ Project SnapshotOf<borrow P>(P provider, Command command) throws SourceError whe
             files.Add(file with { Targets = membership });
         }
     }
-    return Project(List<File>.From(move files), targets, List<string>.From(move entries), command.Manifest);
+    let project = Project(List<File>.From(move files), targets, entries, targets.Count > 0);
+    return Inputs(project, manifest, available, build,
+                  Dictionary<string, Set<string>>.From(move dirs), Sorted(move missing), reads, listings, parses);
 }

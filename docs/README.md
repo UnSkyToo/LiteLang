@@ -2,6 +2,68 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.7.0 · 完整自举与默认工具链（已实现，Windows x64）
+
+**[先看六目标工具链](design/v0.7.0/README.md)。** [决策 0078](decisions/0078-self-hosting-release-scope.md)选定方案 B，汇总 0051–0077 的[交付与分期](design/v0.7.0/scope.md)。见[Windows x64 交接记录](experiments/v0.7.0-windows-x64.md)、[离线复建](design/v0.7.0/rebuild.md)和[迁移与回退](design/v0.7.0/migration.md)。
+
+| 评审问题 | 入口 |
+| --- | --- |
+| 第一次怎样启动，旧命令和锁怎样迁移 | [整合契约与交接](design/v0.7.0/integration.md) · [前版启动锁演练](experiments/kickoff-v0.6.0.md) |
+| 哪些工作可以并行，谁负责合入 | [M0–M5 实施与分工](design/v0.7.0/implementation.md) |
+| 怎样证明能自举、能接管、能回退 | [A01–A36 放行清单和三条验证支线](design/v0.7.0/acceptance.md) · [五目标前测](experiments/scope-v0.6.0.md) |
+
+[决策 0051](decisions/0051-self-hosted-toolchain.md)已选定由 LiteLang 接管完整日常工具链，Rust 留作独立参考和灾备。[决策 0052](decisions/0052-bootstrap-handoff-and-default.md)确定[双入口、种子交接、默认切换和持续升级](design/v0.7.0/bootstrap.md)六项方向。[v0.6.0 换代实验](experiments/seed-handoff-v0.6.0.md)记录原锁拒绝下一代、重新制锁和改变编译器比较指令后的行为。
+
+[决策 0053](decisions/0053-compiler-core-and-views.md)确定[编译器核心、工作区、会话、语义视图与公共接口](design/v0.7.0/compiler-core.md)六项方向。[模块边界和语义复用实验](experiments/compiler-core-v0.6.0.md)对照后端错误影响、三种查询与内存中的只读原型。
+
+[决策 0054](decisions/0054-typed-incremental-queries.md)确定[按需查询、依赖验证、快照间有限复用和可选常驻服务](design/v0.7.0/incremental-queries.md)六项方向。[同一批问题的四种执行方式](experiments/query-session-v0.6.0.md)对照进程、加载和分析成本，并验证接口不变时 GC 依赖仍可能变化。
+
+[决策 0055](decisions/0055-compiler-database-and-identities.md)确定[编译器数据库、稳定声明键、语义指纹与跨版本匹配](design/v0.7.0/compiler-database.md)六项方向。[两个 LiteLang 原型](experiments/compiler-database-v0.6.0.md)对照移动、重名、依赖切换和过期结果。
+
+[决策 0056](decisions/0056-data-processing-and-iteration.md)确定[标准库数据处理与迭代](design/v0.7.0/data-processing.md)七项方向。[数据处理实验](experiments/data-processing-v0.6.0.md)对比真实 MIR 表交接、集合成本、字段边界与短路遍历。
+
+[决策 0057](decisions/0057-explicit-extension-calls.md)确定[显式扩展、受限统一调用、确定性绑定与链式求值](design/v0.7.0/call-syntax.md)七项方向，管道暂缓。[上版调用对照](experiments/call-chains-v0.6.0.md)核对泛型推导、回调顺序、同名成员及借用差异。
+
+[决策 0058](decisions/0058-local-lambda-and-generic-inference.md)确定[Lambda 输出、部分类型实参与局部推导](design/v0.7.0/lambda-inference.md)七项方向。[旧版推导实验](experiments/lambda-inference-v0.6.0.md)核对具名函数、Lambda、数值提升位置与下划线兼容性。
+
+[决策 0059](decisions/0059-closures-and-escape.md)确定[显式 Lambda、函数值、捕获、逃逸与挂起边界](design/v0.7.0/closures.md)七项方向。[回调与环境对照](experiments/closure-captures-v0.6.0.md)验证同步回调、手写环境、重复读取和一次消费。
+
+[决策 0060](decisions/0060-structured-concurrency-and-scheduling.md)确定[跨线程所有权、任务调度、并行编译与语义查询](design/v0.7.0/concurrency.md)七项方向。[五目标并行实验](experiments/parallel-work-v0.6.0.md)对照构建并行预算、产物与批量查询。
+
+[决策 0061](decisions/0061-thread-memory-and-runtime-selection.md)确定[原子计数、Shared、精确根、追踪堆隔离与运行库选择](design/v0.7.0/thread-memory.md)七项方向。[引用计数与根交接实验](experiments/thread-memory-v0.6.0.md)核对单线程计数、原生产物、根栈交错与收集时机。
+
+[决策 0062](decisions/0062-tasks-and-synchronization.md)确定[Task、TaskGroup、Channel、Mutex、Atomic、取消与错误传播](design/v0.7.0/tasks.md)七项方向。[任务契约实验](experiments/task-contracts-v0.6.0.md)复核有序批处理、泛型错误、移交与原子更新。
+
+[决策 0063](decisions/0063-unique-generics-and-borrowed-returns.md)确定[独占泛型、资源容器与受限借用返回](design/v0.7.0/unique-generics.md)七项方向。[资源与视图实验](experiments/resource-owners-v0.6.0.md)对照构建器移交、文件发布、只读回调与视图限制。
+
+[决策 0064](decisions/0064-ownership-enums-and-results.md)确定[独占枚举、OwnedOption、资源返还、Result 与 throws](design/v0.7.0/owned-enums.md)七项方向。[枚举和错误出口实验](experiments/enum-outcomes-v0.6.0.md)验证保存结果、提前传播、活动载荷清理和文件发布。
+
+[决策 0065](decisions/0065-static-capabilities-and-usage.md)确定[接口、泛型约束、Copy、Move、Drop、Send、Sync 与 MustUse](design/v0.7.0/capabilities.md)七项方向。[能力与同名接口实验](experiments/capabilities-v0.6.0.md)核对契约来源、具体调用、借用权限和清理。
+
+[决策 0066](decisions/0066-function-effects-and-guarantees.md)确定[纯度、追踪 GC、分配、阻塞、外部操作、跨线程调用与自动推导](design/v0.7.0/effects.md)八项方向。[函数效果实验](experiments/function-effects-v0.6.0.md)对照静态摘要、链接依赖、原生执行和退出清理。
+
+[决策 0067](decisions/0067-contracts-and-independent-checks.md)确定[前后条件、类型不变量、断言、静态证明与运行时检查](design/v0.7.0/contracts.md)八项方向。[诊断定位和契约实验](experiments/contracts-v0.6.0.md)对照查找边界、独立期望、故意改错的实现及失败路径。
+
+[决策 0068](decisions/0068-native-testing-and-replay.md)确定[原生测试、参数化、属性、模糊、变异、缩减与 AI 验证协议](design/v0.7.0/testing.md)八项方向。[测试强度与重放实验](experiments/testing-pipeline-v0.6.0.md)对照有序诊断查询、比较器性质、四个变异体和缩减后的独立重放。
+
+[决策 0069](decisions/0069-coverage-impact-and-quality.md)确定[代码、语义与契约覆盖、测试影响、结果复用、基准与质量评价](design/v0.7.0/quality.md)八项方向。[覆盖与性能实验](experiments/quality-v0.6.0.md)对照同覆盖不同检出能力、输入失效、配对计时与同版波动。
+
+[决策 0070](decisions/0070-maintenance-and-architecture.md)确定[格式化、Lint、静态分析、修复、语义差异、API 兼容与架构约束](design/v0.7.0/maintenance.md)八项方向。[扫描器变更与修复对照](experiments/maintenance-v0.6.0.md)复核五目标依赖、接口与行为、跨模块改绑和写入边界。
+
+[决策 0071](decisions/0071-packages-and-offline-builds.md)确定[包管理、依赖身份、版本解析、锁文件、供应链、离线重建和官方生态](design/v0.7.0/packages.md)八项方向。[锁边界与版本解析实验](experiments/packages-v0.6.0.md)对照两个编译入口与本地 NuGet、Cargo 样例。
+
+[决策 0072](decisions/0072-native-interop-and-safety.md)确定[原生互操作、C ABI、静态库和 DLL、指针、受限 unsafe、资源与 C++ 适配](design/v0.7.0/ffi.md)八项方向。[原生库边界实验](experiments/ffi-v0.6.0.md)经临时 IR 和外部适配层对照两个编译入口、两种链接方式及失败清理。
+
+[决策 0073](decisions/0073-numeric-types-and-operations.md)确定[固定与平台宽度整数、无符号运算、浮点与十进制、字面量、转换、溢出和位操作](design/v0.7.0/numerics.md)九项方向。[数值边界实验](experiments/numerics-v0.6.0.md)对照两端的运行与诊断、旧种子读取 64 位数值的原型，以及 C# 和 Rust 的转换行为。
+
+[决策 0074](decisions/0074-operators-and-member-syntax.md)确定[运算符、泛型数学、静态接口成员、自定义数值、转换、属性、索引器与具名构造](design/v0.7.0/operators.md)八项方向。[调用与构造实验](experiments/operators-v0.6.0.md)复核泛型求和、跨树 ID、构造权限、属性绑定与求值顺序。
+
+[决策 0075](decisions/0075-metaprogramming-and-generation.md)确定[常量表达式、编译期计算、反射、注解、派生、源码生成、宏与 AI 协作](design/v0.7.0/metaprogramming.md)八项方向。[常量与生成实验](experiments/metaprogramming-v0.6.0.md)核对两端的常量诊断、标准库嵌入、枚举变化、C# 生成器与 Rust 宏。
+
+[决策 0076](decisions/0076-documentation-and-agent-learning.md)确定[文档注释、API 参考、可执行示例、文档测试、语言规范、机器可读知识与 AI 验证](design/v0.7.0/documentation.md)八项方向。[示例重放实验](experiments/documentation-v0.6.0.md)提供[可独立读取的 ReadU16LE 样例](experiments/learning-readu16le-v0.6.0.json)。
+
+[决策 0077](decisions/0077-development-service-and-adapters.md)确定[统一开发服务、编辑器、LSP、调试、MCP、补全、导航、语义高亮、实时诊断和 Agent 工作流](design/v0.7.0/development-service.md)十项方向。[编辑与符号实验](experiments/development-service-v0.6.0.md)提供[会话重放样例](experiments/development-session-v0.6.0.json)。
+
 ## v0.6.0 · 从源码独立构建词法器（已实现）
 
 **[先看完整开工方案](design/v0.6.0/README.md)。** 决策 0041–0050 及版本范围已批准。新增第五个自举入口 `cmd.native`，在隔离 Rust 种子后由 LiteLang 单独驱动 `cmd.lexer` 的原生构建。默认编译器仍由 Rust 提供。完整自举另行验收。见 [Windows x64 验收记录](experiments/v0.6.0-windows-x64.md)和[八组独立维护实操](experiments/v0.6.0-ai.md)。

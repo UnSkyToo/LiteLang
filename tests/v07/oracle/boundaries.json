@@ -1,0 +1,12 @@
+{
+  "first": {
+    "source": "int Main(List<string> args) {\n    if (args.Count < 1) { print(\"inside\"); }\n    return 42;\n}\n",
+    "normal": ["inside\n", "", ""],
+    "changed": ["inside\n", "inside\n", ""]
+  },
+  "second": {
+    "source": "int Main(List<string> args) {\n    let offset = args.Count - 2;\n    if (offset > -1) { print(\"upper\"); }\n    return 42;\n}\n",
+    "normal": ["", "", "upper\n"],
+    "changed": ["", "upper\n", "upper\n"]
+  }
+}

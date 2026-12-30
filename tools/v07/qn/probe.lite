@@ -1,0 +1,49 @@
+import semantics.check;
+import std.io;
+import workspace;
+
+// Exercise Q's real argument handling with the unpaged QN payload.
+int Probe(Request request, workspace.Snapshot snap) throws Failure {
+    let q = Locate(request, snap, request.Questions[0])?;
+    let w = check.Analyze(snap.Project, q.NoGc, false);
+    if (request.Kind == "query") { return Session(w, q); }
+    let answer = Names(w, q);
+    var status = 0;
+    if (answer.Reliability != "known" || check.ViewIssueCount(w) > 0) { status = 1; }
+    if (answer.Status == "invalid_request") { status = 2; }
+    return match (io.WriteLine(answer.Result)) { Ok => status, Err(_) => 2 };
+}
+
+int Main(List<string> args) {
+    return match (Arguments(args)) {
+        Err(_) => 2,
+        Ok(request) => match (workspace.Open(request.Inputs, "")) {
+            Err(_) => 2,
+            Ok(snap) => match (Probe(request, snap)) { Ok(code) => code, Err(_) => 2 }
+        }
+    };
+}
+
+int Session(check.World w, Question q) {
+    let before = check.ViewBodyChecks(w);
+    let a = Names(w, q with { Kind = "definition" });
+    let missing = Names(w, q with { Kind = "definition", Offset = 0 });
+    let b = Names(w, q with { Kind = "references" });
+    let again = Names(w, q with { Kind = "definition", Version = 2 });
+    let after = check.ViewBodyChecks(w);
+    if (before == 0 || before != after || a.Result != again.Result || missing.Status != "missing") { return 2; }
+    // A second owner of even the same project may not consume these IDs.
+    let other = check.Analyze(q.Snap.Project, false, false);
+    if (let ref = check.ViewReference(w, check.ViewLocation(w, 0))) {
+        if (let foreign = check.ViewDefinition(other, ref)) { return 2; }
+    } else { return 2; }
+    if (let id = check.ViewInstanceIdAt(w, 0)) {
+        if (let foreign = check.ViewInstance(other, id)) { return 2; }
+    } else { return 2; }
+    let counters = $"\"before\":{before},\"after\":{after},\"reads\":{q.Snap.Reads},\"parses\":{q.Snap.Parses}";
+    let legacy = workspace.LegacyFingerprint(q.Snap, false);
+    let noGc = workspace.LegacyFingerprint(q.Snap, true);
+    let keys = $"\"legacy\":\"{legacy}\",\"no_gc\":\"{noGc}\"";
+    let result = $"{{{counters},{keys},\"definition\":{a.Result},\"references\":{b.Result},\"missing\":{missing.Result}}}";
+    return match (io.WriteLine(result)) { Ok => 0, Err(_) => 2 };
+}

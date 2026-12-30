@@ -1,0 +1,244 @@
+import semantics.check;
+
+string VUse(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, List<MArg> args, bool invoke) {
+    var retained = 0;
+    foreach (let arg in args) {
+        let p = arg.Place;
+        let required = s.Require(p);
+        if (required != "") { return required; }
+        let conflict = s.LoanAccess(p, arg.Mode, invoke);
+        if (conflict != "") { return conflict; }
+        if (arg.Mode == MMode.Move) {
+            if (p.Path.Count == 0) { s.Clear(p); }
+            else {
+                match (p.Path[0].Kind) {
+                    MProjection.Field(field) => {
+                        if (field <= s.Last || (MPresent(s.Partial) && s.Partial.Root != p.Root)) {
+                            return "repeated or unordered destructure";
+                        }
+                        s.Last = field;
+                        s.Partial = p;
+                    }
+                    MProjection.Deref => { return "heap move"; }
+                    MProjection.Payload(_) => { return "payload move"; }
+                }
+            }
+        }
+        if (arg.Mode == MMode.Mut) { s.Invalidate(p); }
+        if (VExpanded(b) && arg.Mode == MMode.Copy && abi.Get(p.Type).Drop) {
+            if (retained >= s.Retains.Count || !VSame(p, s.Retains[retained])) {
+                return $"missing retain for local {p.Root.Row}";
+            }
+            retained += 1;
+        }
+    }
+    if (retained != s.Retains.Count) { return "unmatched retain"; }
+    while (s.Retains.Count > 0) { s.Retains.RemoveLast(); }
+    return "";
+}
+
+string VFresh(check.CoreInput w, MirBody b, AbiPlan abi, VFrame s, MPlace p) {
+    let row = p.Root.Row;
+    let local = b.Locals[row];
+    if (VParameter(local)) { return "initializing a parameter"; }
+    // Cleanup expansion erases End on trivial values. Their slots may
+    // legitimately be written again on the next execution of a loop.
+    if (s.Live[row] != 0 && local.Mode != "read" && local.Mode != "value" &&
+        (!VExpanded(b) || VDuty(w, abi, p.Type))) { return $"live destination {row}"; }
+    return "";
+}
+
+string VDrop(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, MInst inst, bool finalPass) {
+    let p = inst.Args[0].Place;
+    let r = p.Root.Row;
+    let conflict = s.LoanAccess(p, MMode.Move, false);
+    if (conflict != "") { return conflict; }
+    if (inst.Op != MOp.End) {
+        if (!VDuty(w, abi, p.Type)) { return "release of trivial slot"; }
+        if (inst.Op == MOp.Release && s.Live[r] != 1) { return $"invalid release of local {r}"; }
+        if (inst.Op == MOp.ReleaseIfLive && finalPass && s.Live[r] != 2) {
+            return $"unjustified conditional release of local {r}";
+        }
+        if (inst.Role == "overwrite") {
+            // Validate field writability at the matching Replace, whose
+            // role distinguishes a functional update from an assignment.
+            if (!VWrite(w, b, abi, p, true, true)) { return "read-only overwrite"; }
+            s.Overwrite = p;
+        }
+    }
+    if (p.Path.Count > 0) {
+        if (!MPresent(s.Overwrite)) { return "partial release"; }
+        return s.Require(p);
+    }
+    // A mutable capture points at another frame's binding. Replacing
+    // its contents is permitted, ending its owner's scope here is not.
+    if (!VOwn(b.Locals[r]) && !(MPresent(s.Overwrite) && b.Locals[r].Mode == "mut" &&
+        VParameter(b.Locals[r]))) { return "borrowed release"; }
+    s.Clear(p);
+    return "";
+}
+
+string VStep(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, MInst inst, bool finalPass) {
+    let a = inst.Args;
+    let dest = inst.Out;
+    var tag = -1;
+    var invoke = false;
+    if (MPresent(s.Overwrite) && (inst.Op != MOp.Replace || !VSame(s.Overwrite, dest))) {
+        return "release disconnected from overwrite";
+    }
+    if (MPresent(s.Partial) && inst.Role != "destructure") {
+        if ((inst.Op != MOp.Release && inst.Op != MOp.End) || a[0].Place.Root != s.Partial.Root) {
+            return "unfinished destructure";
+        }
+        s.Partial = MNone();
+        s.Last = -1;
+    }
+    match (inst.Op) {
+        MOp.Reserve(id) => {
+            let p = a[0].Place;
+            let required = s.Require(p);
+            if (required != "") { return required; }
+            var phase = "pending";
+            if (inst.Role == "borrow_read") { phase = "read"; }
+            if (inst.Role == "borrow_mut") { phase = "active"; }
+            foreach (let loan in s.Loans) {
+                if (loan.Id == id || (VOverlap(p, loan.Base) && (phase != "read" ||
+                    (loan.Phase != "read" && loan.Phase != "pending")))) { return "overlapping loans"; }
+            }
+            s.Loans.Add(VLoan(id, p, phase));
+            return "";
+        }
+        MOp.Activate(id) => { return s.Transition(id, "activate"); }
+        MOp.Cancel(id) => { return s.Transition(id, "cancel"); }
+        MOp.EndLoan(id) => { return s.Transition(id, "end"); }
+        MOp.Root => { return ""; }
+        MOp.Unroot => { return ""; }
+        MOp.Retain => {
+            let p = a[0].Place;
+            let required = s.Require(p);
+            if (required != "") { return required; }
+            s.Retains.Add(p);
+            return "";
+        }
+        MOp.Release => { return VDrop(w, b, abi, mut s, inst, finalPass); }
+        MOp.ReleaseIfLive => { return VDrop(w, b, abi, mut s, inst, finalPass); }
+        MOp.End => { return VDrop(w, b, abi, mut s, inst, finalPass); }
+        MOp.Variant(n) => { tag = n; }
+        MOp.Assign => { tag = s.Witness(a[0].Place); }
+        MOp.Replace => {
+            let conflict = s.LoanAccess(dest, MMode.Mut, false);
+            if (conflict != "") { return conflict; }
+            if (dest.Path.Count > 0) {
+                let problem = s.Require(dest);
+                if (problem != "") { return problem; }
+            }
+            if (VExpanded(b) && VDuty(w, abi, dest.Type) &&
+                (a[0].Mode != MMode.Move || (!MPresent(s.Overwrite) &&
+                 (dest.Path.Count > 0 || s.Live[dest.Root.Row] != 0)))) { return "missing overwrite cleanup"; }
+            s.Overwrite = MNone();
+        }
+        MOp.Invoke(target) => {
+            invoke = true;
+            if (target == MCallee.Builtin("EntryAt")) {
+                var protected = false;
+                foreach (let loan in s.Loans) {
+                    if (loan.Phase == "read" && VSame(loan.Base, a[0].Place)) { protected = true; }
+                }
+                if (!protected) { return "iteration outside collection borrow"; }
+            }
+        }
+        MOp.Allocate => { if (!w.EffectAt(0).Gc) { return "allocation without tracing"; } }
+        MOp.Convert => {}
+        MOp.Integer(_) => {}
+        MOp.Text(_) => {}
+        MOp.Binary(_) => {}
+        MOp.Unary(_) => {}
+        MOp.Record => {}
+        MOp.Tag => {}
+        MOp.Address(_) => {}
+    }
+    let problem = VUse(w, b, abi, mut s, a, invoke);
+    if (problem != "") { return problem; }
+    if (MPresent(dest)) {
+        if (inst.Op != MOp.Replace) {
+            let fresh = VFresh(w, b, abi, s, dest);
+            if (fresh != "") { return fresh; }
+        }
+        s.Invalidate(dest);
+        s.Live.Set(dest.Root.Row, 1);
+        if (tag >= 0) { s.Tags.Add(VTag(dest, tag)); }
+    }
+    return "";
+}
+
+string VExit(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, MPlace p) {
+    if (s.Loans.Count > 0) { return "outstanding loan at exit"; }
+    if (MPresent(p)) {
+        let problem = s.Require(p);
+        if (problem != "") { return problem; }
+        let info = w.Info(p.Type);
+        if (w.IsView(p.Type) || (info.Name == "fn" && info.Mode != "plain")) { return "escaping borrow"; }
+        if (VDuty(w, abi, p.Type) && (p.Path.Count > 0 || !VOwn(b.Locals[p.Root.Row]))) {
+            return "borrowed result handoff";
+        }
+        if (p.Path.Count == 0) { s.Clear(p); }
+    }
+    var i = 0;
+    foreach (let local in b.Locals) {
+        if (VOwn(local) && s.Live[i] != 0 && VDuty(w, abi, local.Type)) { return $"missing cleanup for local {i}"; }
+        i += 1;
+    }
+    return "";
+}
+
+string VFinish(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, MTerm term) {
+    if (MPresent(s.Overwrite) || MPresent(s.Partial) || s.Retains.Count != 0) { return "unfinished transfer"; }
+    match (term) {
+        MTerm.Open => { return "open"; }
+        MTerm.Unreachable => { return "reachable unreachable"; }
+        MTerm.Goto(_) => {}
+        MTerm.Branch(br) => { return VUse(w, b, abi, mut s, [MRead(br.Test)], false); }
+        MTerm.Switch(sw) => { return VUse(w, b, abi, mut s, [MRead(sw.Place)], false); }
+        MTerm.Return(p) => { return VExit(w, b, abi, mut s, p); }
+        MTerm.Throw(p) => { return VExit(w, b, abi, mut s, p); }
+        MTerm.TryCall(call) => {
+            let problem = VUse(w, b, abi, mut s, call.Call.Args, true);
+            if (problem != "") { return problem; }
+            foreach (let p in [call.Call.Out, call.Error]) {
+                if (MPresent(p)) {
+                    let fresh = VFresh(w, b, abi, s, p);
+                    if (fresh != "") { return fresh; }
+                    s.Clear(p);
+                }
+            }
+        }
+    }
+    return "";
+}
+
+string VRun(check.CoreInput w, MirBody b, AbiPlan abi, MBlock block, mut VFrame s, bool finalPass) {
+    let row = block.Id.Row;
+    var i = block.First;
+    var prior = -1;
+    var site = check.Absent();
+    while (i < block.End) {
+        let inst = b.Code[i];
+        // EndTo emits one reverse lexical unwind for this exit site.
+        // Expansion may elide trivial slots, but may not reorder owners.
+        if (inst.Role == "scope_exit" && (inst.Op == MOp.End || inst.Op == MOp.Release ||
+            inst.Op == MOp.ReleaseIfLive)) {
+            let current = inst.Args[0].Place.Root.Row;
+            if (prior >= 0 && site == inst.At && prior < current) {
+                return VAt(row, i, inst.At, "cleanup order");
+            }
+            prior = current;
+            site = inst.At;
+        } else { prior = -1; }
+        let problem = VStep(w, b, abi, mut s, inst, finalPass);
+        if (problem != "") { return VAt(row, i, inst.At, problem); }
+        i += 1;
+    }
+    let error = VFinish(w, b, abi, mut s, block.Term);
+    if (error != "") { return VAt(row, i, block.At, error); }
+    return "";
+}

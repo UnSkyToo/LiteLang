@@ -1,0 +1,142 @@
+import std.env;
+import std.path;
+import std.fs;
+import json;
+
+void Fields(json.Value row, List<string> names) throws Failure {
+    if (row.Kind != "object") { throw Failure.Invalid("expected JSON object"); }
+    foreach (let key in row.Keys()) {
+        var known = false;
+        foreach (let name in names) { if (key == name) { known = true; } }
+        if (!known) { throw Failure.Invalid($"unknown field {key}"); }
+    }
+}
+
+string Required(json.Value row, string name) throws Failure {
+    let field = row.Get(name);
+    if (field.Kind != "string" || field.Text == "") { throw Failure.Invalid($"expected nonempty {name}"); }
+    return field.Text;
+}
+
+// A request document cannot grant access to another root. Only the CLI
+// selects the working directory and the request document itself.
+string Relative(string text, bool disk) throws Failure {
+    let name = Slashes(text);
+    var left = 0;
+    var i = 0;
+    var here = env.CurrentDirectory()?(Failure.Environment);
+    while (i <= name.ByteLength) {
+        if (i == name.ByteLength || name.ByteAt(i) == b'/') {
+            let part = name.SliceBytes(left, i);
+            if (part == "" || part == "." || part == "..") { throw Failure.Invalid("unsafe batch path"); }
+            here = path.Join(here, part)?(Failure.Path);
+            if (disk && fs.IsReparsePoint(here)?(Failure.Read)) {
+                throw Failure.Invalid("batch inputs cannot traverse reparse points");
+            }
+            left = i + 1;
+        } else if (name.ByteAt(i) == b':' || name.ByteAt(i) == 0) {
+            throw Failure.Invalid("unsafe batch path");
+        }
+        i += 1;
+    }
+    return name;
+}
+
+int Coordinate(json.Value node) throws Failure {
+    if (let value = node.Integer()) {
+        if (value >= 0) { return value; }
+    }
+    throw Failure.Invalid("expected nonnegative byte position");
+}
+
+Ask ReadAsk(json.Value row) throws Failure {
+    Fields(row, ["id","kind","file","offset","span","why"])?;
+    let id = Required(row, "id")?;
+    let kind = Required(row, "kind")?;
+    if (kind != "type" && kind != "ownership" && kind != "definition") {
+        throw Failure.Invalid($"unsupported batch query {kind}");
+    }
+    var flags = DictionaryBuilder<string, string>();
+    var file = "";
+    if (row.Get("file").Kind != "") {
+        file = Relative(Required(row, "file")?, false)?;
+        flags.Add("--file", file);
+    }
+    let why = row.Get("why");
+    if (why.Kind != "") {
+        if (kind != "type" || why.Kind != "bool") { throw Failure.Invalid("invalid why option"); }
+        if (why.Text == "true") { flags.Add("--why", "true"); }
+    }
+    let span = row.Get("span");
+    let point = row.Get("offset");
+    var start = -1;
+    var end = -1;
+    if (span.Kind == "") {
+        start = Coordinate(point)?;
+        flags.Add("--offset", $"{start}");
+    } else {
+        if (point.Kind != "" || span.Kind != "array" || span.Count() != 2 || kind == "definition") {
+            throw Failure.Invalid("expected one offset or span");
+        }
+        start = Coordinate(span.At(0))?;
+        end = Coordinate(span.At(1))?;
+        if (start >= end) { throw Failure.Invalid("empty or reversed span"); }
+        flags.Add("--span", $"{start}..{end}");
+    }
+    return Ask(id, kind, file, start, end, Dictionary<string,string>.From(move flags));
+}
+
+Request Batch(string name, bool noGc, int budget, string cursor, string identity) throws Failure {
+    if (name == "") { throw Failure.Invalid("expected --batch request.json"); }
+    let cwd = env.CurrentDirectory()?(Failure.Environment);
+    let pathName = path.Parse(name)?(Failure.Path);
+    let file = path.Resolve(cwd, pathName)?(Failure.Path);
+    let text = fs.ReadUtf8(file, 1048576)?(Failure.Read);
+    let doc = json.Parse(text)?(Failure.Document);
+    Fields(doc, ["version","entry","project","target","targets","questions"])?;
+    if ((doc.Get("version").Integer() ?? 0) != 2) { throw Failure.Invalid("expected batch version 2"); }
+    var inputs = List<string>();
+    if (doc.Get("project").Kind == "") {
+        if (doc.Get("target").Kind != "" || doc.Get("targets").Kind != "") {
+            throw Failure.Invalid("file mode does not take targets");
+        }
+        inputs = ["--", Relative(Required(doc,"entry")?, true)?];
+    } else {
+        let project = Relative(Required(doc,"project")?, true)?;
+        if (doc.Get("entry").Kind != "") { throw Failure.Invalid("choose entry or project"); }
+        let targets = doc.Get("targets");
+        if (targets.Kind == "") {
+            inputs = ["--project", project, "--target", Required(doc, "target")?];
+        } else {
+            if (doc.Get("target").Kind != "" || targets.Kind != "array" || targets.Count() == 0) {
+                throw Failure.Invalid("expected explicit targets");
+            }
+            var names = SetBuilder<string>();
+            var i = 0;
+            while (i < targets.Count()) {
+                let item = targets.At(i);
+                if (item.Kind != "string" || item.Text == "" || !names.Add(item.Text)) {
+                    throw Failure.Invalid("invalid or repeated target");
+                }
+                i += 1;
+            }
+            inputs = ["--project", project, "--all-targets"];
+            if (targets.Count() == 1) { inputs = ["--project", project, "--target", targets.At(0).Text]; }
+        }
+    }
+    let questions = doc.Get("questions");
+    if (questions.Kind != "array" || questions.Count() == 0 || questions.Count() > 256) {
+        throw Failure.Invalid("expected 1 to 256 questions");
+    }
+    var seen = SetBuilder<string>();
+    var asks = ListBuilder<Ask>();
+    var i = 0;
+    while (i < questions.Count()) {
+        let item = ReadAsk(questions.At(i))?;
+        if (!seen.Add(item.Id)) { throw Failure.Invalid("duplicate question id"); }
+        asks.Add(item);
+        i += 1;
+    }
+    return Request("query", inputs, noGc, 2, budget, cursor, identity + text,
+                   List<Ask>.From(move asks), doc.Get("targets").Raw());
+}

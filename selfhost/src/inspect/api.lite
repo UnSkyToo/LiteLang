@@ -1,0 +1,263 @@
+import json;
+import semantics.check;
+import workspace;
+
+// The checker leaves the file root unqualified. Embedded API queries
+// name their own exported types just as an importing file would.
+string Spelling(check.World w, check.Ty ty) {
+    let project = check.ViewProject(w);
+    let root = project.Entries[0];
+    if (project.Manifest || root.ByteLength < 5 || !root.ViewBytes(0, 4).Equals("std.")) {
+        return check.ViewDisplay(w, ty);
+    }
+    if (let info = check.ViewType(w, ty)) {
+        if (info.Mode != "") { return check.ViewDisplay(w, ty); }
+        var name = info.Name;
+        if (info.Def >= 0) {
+            let file = project.Files[check.ViewLocation(w, info.Def).File];
+            if (file.Module != root || file.Path != root || check.ViewKind(w, info.Def) == "type_parameter") {
+                return check.ViewDisplay(w, ty);
+            }
+            name = $"{root.SliceBytes(4, root.ByteLength)}.{name}";
+        }
+        if (info.Args.Count == 0) { return name; }
+        var text = StringBuilder();
+        text.Append(name);
+        text.Append("<");
+        var i = 0;
+        foreach (let arg in info.Args) {
+            if (i > 0) { text.Append(", "); }
+            text.Append(Spelling(w, arg));
+            i += 1;
+        }
+        text.Append(">");
+        return string.From(move text);
+    }
+    return "";
+}
+
+string FunctionType(check.World w, check.Ty ty, string field) {
+    if (let info = check.ViewType(w, ty)) {
+        if (info.Mode == "") { return ""; }
+        var mode = "fn";
+        if (info.Mode == "borrow") { mode = "borrow fn"; }
+        if (info.Mode == "borrow_mut") { mode = "borrow mut fn"; }
+        var params = ListBuilder<string>();
+        var i = 0;
+        foreach (let access in info.Modes) {
+            let arg = info.Args[i];
+            let nested = FunctionType(w, arg, "function_type");
+            params.Add($"{{\"mode\":{Q(access)},\"type\":{Q(Spelling(w, arg))}{nested}}}");
+            i += 1;
+        }
+        let result = info.Args[i];
+        let nested = FunctionType(w, result, "return_function_type");
+        let failure = Nullable(Spelling(w, info.Args[i + 1]));
+        let args = Join(List<string>.From(move params));
+        return $",{Q(field)}:{{\"mode\":{Q(mode)},\"params\":{args},\"return_type\":{Q(Spelling(w, result))},\"throws\":{failure}{nested}}}";
+    }
+    return "";
+}
+
+string Generics(check.World w, check.Decl d) {
+    var params = ListBuilder<string>();
+    foreach (let id in d.Params) {
+        var mode = "value";
+        if (check.ViewDeclAt(w, id).Borrowed) { mode = "borrow"; }
+        params.Add($"{{\"name\":{Q(check.ViewName(w, id))},\"constraint\":{Q(mode)}}}");
+    }
+    var constraints = ListBuilder<string>();
+    var i = 0;
+    while (i < d.Bounds.Count) {
+        let id = d.Bounds[i].Param;
+        var bounds = ListBuilder<string>();
+        while (i < d.Bounds.Count && d.Bounds[i].Param == id) {
+            bounds.Add(Spelling(w, d.Bounds[i].Bound));
+            i += 1;
+        }
+        let names = json.Strings(List<string>.From(move bounds));
+        constraints.Add($"{{\"parameter\":{Q(check.ViewName(w, id))},\"bounds\":{names}}}");
+    }
+    let types = Join(List<string>.From(move params));
+    return $"\"type_parameters\":{types},\"constraints\":{Join(List<string>.From(move constraints))}";
+}
+
+string Header(workspace.Snapshot snap, check.World w, int def) {
+    let symbol = check.ViewSymbolAt(w, def);
+    let decl = check.ViewDeclAt(w, def);
+    let module = snap.Project.Files[symbol.File].Module;
+    let visible = symbol.Public && (decl.Owner < 0 || check.ViewSymbolAt(w, decl.Owner).Public);
+    let at = Location(snap, check.ViewLocation(w, def));
+    return $"\"name\":{Q(symbol.Name)},\"module\":{Q(module)},\"public\":{visible},\"definition\":{at},{Generics(w, decl)}";
+}
+
+string Signature(workspace.Snapshot snap, check.World w, int def, Summary summary) {
+    let d = check.ViewDeclAt(w, def);
+    var params = ListBuilder<string>();
+    foreach (let item in d.Inputs) {
+        let nested = FunctionType(w, item.Type, "function_type");
+        var name = check.ViewName(w, item.Def);
+        if (item.Def < 0) { name = "_"; }
+        let ty = Spelling(w, item.Type);
+        params.Add($"{{\"name\":{Q(name)},\"mode\":{Q(item.Mode)},\"type\":{Q(ty)}{nested}}}");
+    }
+    var extra = FunctionType(w, d.Type, "return_function_type");
+    if (d.Owner >= 0) { extra = $"{extra},\"receiver\":{Q(d.Mode)}"; }
+    let args = Join(List<string>.From(move params));
+    let ret = Q(Spelling(w, d.Type));
+    let failure = Nullable(Spelling(w, d.Throws));
+    return $"{{{Header(snap, w, def)},\"params\":{args},\"return_type\":{ret},\"throws\":{failure},{EffectFields(summary)}{extra}}}";
+}
+
+string Abilities(check.World w, check.Decl d) {
+    let equality = check.ViewRequirements(w, d.Type, false);
+    let key = check.ViewCapability(w, d.Type, true);
+    var params = ListBuilder<string>();
+    foreach (let param in d.Params) {
+        foreach (let required in equality.Required) {
+            if (param == required) { params.Add(check.ViewName(w, param)); }
+        }
+    }
+    let eq = equality.Possible && params.Count == 0;
+    let needs = json.Strings(List<string>.From(move params));
+    return $"\"equatable\":{eq},\"equatable_if\":{needs},\"key\":{key}";
+}
+
+string Enum(workspace.Snapshot snap, check.World w, int def) {
+    let d = check.ViewDeclAt(w, def);
+    var variants = ListBuilder<string>();
+    foreach (let member in d.Members) {
+        let name = check.ViewName(w, member);
+        let payload = Nullable(Spelling(w, check.ViewDeclAt(w, member).Type));
+        let at = Location(snap, check.ViewLocation(w, member));
+        variants.Add($"{{\"name\":{Q(name)},\"payload\":{payload},\"definition\":{at}}}");
+    }
+    let rows = Join(List<string>.From(move variants));
+    return $"{{{Header(snap, w, def)},{Abilities(w, d)},\"variants\":{rows}}}";
+}
+
+string Record(workspace.Snapshot snap, check.World w, int def, bool exports, Dictionary<int, Summary> facts) {
+    let symbol = check.ViewSymbolAt(w, def);
+    let d = check.ViewDeclAt(w, def);
+    var fields = ListBuilder<string>();
+    var methods = ListBuilder<string>();
+    var sharedOnly = false;
+    foreach (let member in d.Members) {
+        let item = check.ViewSymbolAt(w, member);
+        if (item.Kind == "method") {
+            if (item.Public || !exports) { methods.Add(Signature(snap, w, member, facts[member])); }
+            continue;
+        }
+        let field = check.ViewDeclAt(w, member);
+        if (let info = check.ViewType(w, field.Type)) {
+            if (info.Name == "Shared" || info.Name == "Shared?") { sharedOnly = true; }
+        }
+        if (!item.Public && exports) { continue; }
+        let ty = Spelling(w, field.Type);
+        let at = Location(snap, check.ViewLocation(w, member));
+        let visible = symbol.Public && item.Public;
+        fields.Add($"{{\"name\":{Q(item.Name)},\"type\":{Q(ty)},\"mutable\":{field.Mutable},\"public\":{visible},\"definition\":{at}}}");
+    }
+    let calls = Join(List<string>.From(move methods));
+    let header = $"{Header(snap, w, def)},\"methods\":{calls}";
+    if (symbol.Kind == "interface") { return $"{{{header}}}"; }
+    var constructible = false;
+    let tree = snap.Project.Files[symbol.File].Tree;
+    foreach (let edge in d.Node.Children) {
+        if (edge.Role == "member" && symbol.Public) {
+            if (let node = tree.Get(edge.Child)) {
+                if (node.Kind == "Constructor") { constructible = true; }
+            }
+        }
+    }
+    var interfaces = ListBuilder<string>();
+    foreach (let bound in d.Implements) { interfaces.Add(Spelling(w, bound)); }
+    let contracts = json.Strings(List<string>.From(move interfaces));
+    let members = Join(List<string>.From(move fields));
+    let flags = $"\"mutable\":{d.Mutable},\"unique\":{d.Unique},\"constructible\":{constructible},\"shared_only\":{sharedOnly}";
+    return $"{{{header},{flags},{Abilities(w, d)},\"fields\":{members},\"implements\":{contracts}}}";
+}
+
+Summary Exports(check.World w, string module, Dictionary<int, Summary> facts) {
+    let project = check.ViewProject(w);
+    var summary = Empty();
+    foreach (let pair in facts) {
+        let item = check.ViewSymbolAt(w, pair.Key);
+        if (!item.Public || project.Files[item.File].Module != module) { continue; }
+        let owner = check.ViewDeclAt(w, pair.Key).Owner;
+        if (owner >= 0 && (check.ViewKind(w, owner) == "interface" || !check.ViewSymbolAt(w, owner).Public)) { continue; }
+        summary = Combine(summary, pair.Value);
+    }
+    return summary;
+}
+
+string Import(workspace.Snapshot snap, check.World w, int index) {
+    let item = check.ViewImportAt(w, index);
+    let at = Location(snap, check.Site(item.File, item.Start, item.End));
+    let tree = snap.Project.Files[item.File].Tree;
+    var extra = "";
+    if (let root = tree.Get(tree.Root)) {
+        foreach (let edge in root.Children) {
+            if (edge.Role != "import") { continue; }
+            if (let node = tree.Get(edge.Child)) {
+                if (node.Location.Start > item.Start || node.Location.End < item.End) { continue; }
+                foreach (let part in node.Children) {
+                    if (part.Role != "alias") { continue; }
+                    if (let alias = tree.Get(part.Child)) {
+                        let site = check.Site(item.File, alias.Location.Start, alias.Location.End);
+                        extra = $",\"alias\":{Q(alias.Data)},\"alias_site\":{Location(snap, site)}";
+                    }
+                }
+            }
+        }
+    }
+    return $"{{\"module\":{Q(item.Path)},\"site\":{at}{extra}}}";
+}
+
+Payload Module(workspace.Snapshot snap, check.World w, string module, bool exports,
+               Dictionary<int, Summary> facts, Summary summary) {
+    let p = snap.Project;
+    var paths = ListBuilder<string>();
+    foreach (let file in p.Files) { if (file.Module == module) { paths.Add(file.Path); } }
+    var fields = $"\"ok\":true,\"module\":{Q(module)},{Status(snap, w, summary)}";
+    if (paths.Count == 1) {
+        fields = $"{fields},\"file\":{Q(paths[0])}";
+        if (paths[0] == module) { fields = $"{fields},\"stdlib_version\":\"0.7.0\""; }
+    }
+    var imports = ListBuilder<string>();
+    var i = 0;
+    while (i < check.ViewImportCount(w)) {
+        let item = check.ViewImportAt(w, i);
+        if (p.Files[item.File].Module == module) { imports.Add(Import(snap, w, i)); }
+        i += 1;
+    }
+    var functions = ListBuilder<string>();
+    var records = ListBuilder<string>();
+    var enums = ListBuilder<string>();
+    var interfaces = ListBuilder<string>();
+    i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        let def = i;
+        i += 1;
+        let item = check.ViewSymbolAt(w, def);
+        if (!item.Public && exports) { continue; }
+        if (p.Files[item.File].Module != module) { continue; }
+        if (item.Kind == "function") {
+            functions.Add(Signature(snap, w, def, facts[def]));
+        } else if (item.Kind == "enum") {
+            enums.Add(Enum(snap, w, def));
+        } else if (item.Kind == "type") {
+            records.Add(Record(snap, w, def, exports, facts));
+        } else if (item.Kind == "interface") {
+            interfaces.Add(Record(snap, w, def, exports, facts));
+        }
+    }
+    var files = ListBuilder<string>();
+    foreach (let name in paths) { files.Add(Q(name)); }
+    return Payload(fields, [Section("files", List<string>.From(move files)),
+                            Section("imports", List<string>.From(move imports)),
+                            Section("functions", List<string>.From(move functions)),
+                            Section("types", List<string>.From(move records)),
+                            Section("enums", List<string>.From(move enums)),
+                            Section("interfaces", List<string>.From(move interfaces))]);
+}

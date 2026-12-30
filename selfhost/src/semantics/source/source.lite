@@ -39,6 +39,11 @@ pub Project Load(List<string> args) throws SourceError {
 
 // The provider is rooted already, so the entry must be a single name.
 pub Project LoadFrom<borrow P>(P provider, List<string> args) throws SourceError where P : SourceProvider {
+    let inputs = ObserveFrom(provider, args)?;
+    return inputs.Project;
+}
+
+pub Inputs ObserveFrom<borrow P>(P provider, List<string> args) throws SourceError where P : SourceProvider {
     let command = Arguments(args)?;
     let entry = command.Entry;
     if (entry == "." || entry == "..") { throw SourceError.Failure("expected entry name"); }
@@ -51,4 +56,44 @@ pub Project LoadFrom<borrow P>(P provider, List<string> args) throws SourceError
         i += 1;
     }
     return SnapshotOf(provider, command)?;
+}
+
+// Preserve the traversal's deterministic module/file order, but remove the
+// other owners so target-specific effects and diagnostics stay independent.
+pub Project ForTarget(Project project, string target) throws SourceError {
+    if (!project.Manifest && target == "") { return project; }
+    var i = 0;
+    while (i < project.Targets.Count && project.Targets[i] != target) { i += 1; }
+    if (i == project.Targets.Count) { throw SourceError.Failure($"unselected target {target}"); }
+    var files = ListBuilder<File>();
+    foreach (let file in project.Files) {
+        foreach (let owner in file.Targets) {
+            if (owner == target) { files.Add(file with { Targets = [target] }); }
+        }
+    }
+    return project with {
+        Files = List<File>.From(move files), Targets = [target], Entries = [project.Entries[i]]
+    };
+}
+
+pub Project ForGroup(Project project, Set<string> wanted) throws SourceError {
+    var targets = ListBuilder<string>();
+    var entries = ListBuilder<string>();
+    var i = 0;
+    foreach (let name in project.Targets) {
+        if (wanted.Contains(name)) {
+            targets.Add(name);
+            entries.Add(project.Entries[i]);
+        }
+        i += 1;
+    }
+    if (targets.Count == 0 || targets.Count != wanted.Count) { throw SourceError.Failure("invalid target group"); }
+    var files = ListBuilder<File>();
+    foreach (let file in project.Files) {
+        var owners = ListBuilder<string>();
+        foreach (let name in file.Targets) { if (wanted.Contains(name)) { owners.Add(name); } }
+        if (owners.Count > 0) { files.Add(file with { Targets = List<string>.From(move owners) }); }
+    }
+    return project with { Files = List<File>.From(move files),
+                          Targets = List<string>.From(move targets), Entries = List<string>.From(move entries) };
 }

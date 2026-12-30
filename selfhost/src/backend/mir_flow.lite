@@ -1,0 +1,286 @@
+import semantics.check;
+
+// One entry state per reachable block. A held value and an empty slot
+// are independent possibilities, not complements at a join. Locations
+// are witnesses only and do not participate in fixed-point convergence.
+type MFlowResult { MirBody Body; string Failure; check.Site At; check.Site Related; }
+type MFSlot { bool Live; bool Empty; check.Site Loss; check.Site Edge; int Tag; int LastField; bool Literal; }
+type MFLoan { MLoanId Id; MPlace Place; string Phase; check.Site At; }
+type MFInput {
+    bool Reached;
+    bool Queued;
+    List<MFSlot> Slots;
+    List<MFLoan> Loans;
+    List<MFRelation> Relations;
+}
+
+MFSlot MFDead(check.Site at) { return MFSlot(false, true, at, check.Absent(), -1, -1, false); }
+MFSlot MFHeld() { return MFSlot(true, false, check.Absent(), check.Absent(), -1, -1, false); }
+
+bool MFParameter(MLocal local) {
+    return match (local.Kind) {
+        MStorage.Input(_) => true,
+        MStorage.Capture(_) => true,
+        MStorage.Temp => false,
+        MStorage.Binding => false,
+        MStorage.Value(_) => false
+    };
+}
+
+bool MFOwn(MLocal local) { return local.Mode == "own" || local.Mode == "move"; }
+
+unique mutable type MFPass {
+    MirBody Body;
+    AbiPlan Abi;
+    bool Gc;
+    mut ListBuilder<int> Rows;
+    mut ListBuilder<MFInput> Inputs;
+    mut ListBuilder<int> Queue;
+    mut ListBuilder<MFSlot> Slots;
+    mut ListBuilder<MFLoan> Loans;
+    mut ListBuilder<MFRelation> Relations;
+    mut ListBuilder<MLocal> Locals;
+    mut ListBuilder<MPlace> Roots;
+    mut DictionaryBuilder<int, MPlace> Scratch;
+    mut ListBuilder<MBlock> Blocks;
+    mut ListBuilder<MInst> Code;
+    mut bool Final;
+    mut int Block;
+    mut int Pc;
+    mut check.Site At;
+    mut string Failure;
+    mut check.Site Related;
+
+    mut void Fail(string reason, check.Site related) {
+        if (this.Failure != "") { return; }
+        let whereAt = $"file {this.At.File} [{this.At.Start},{this.At.End})";
+        var cause = "";
+        if (related.File >= 0) { cause = $" related file {related.File} [{related.Start},{related.End})"; }
+        this.Failure = $"MIR flow instance {this.Body.Instance} block {this.Block} instruction {this.Pc} {whereAt}{cause}: {reason}";
+        this.Related = related;
+    }
+
+    mut bool Valid(MPlace p) {
+        if (p.Root.Owner != this.Body.Owner || !this.Body.Locals.IsValidIndex(p.Root.Row) ||
+            !this.Abi.Has(p.Type)) {
+            this.Fail($"invalid place {p.Root.Row} or missing layout", check.Absent());
+            return false;
+        }
+        return true;
+    }
+
+    bool NeedsEnd(check.Ty t) {
+        let layout = this.Abi.Get(t);
+        return layout.Drop || (this.Gc && layout.Trace);
+    }
+
+    mut void Action(MOp op, MPlace p, string role) {
+        this.Code.Add(MInst(op, MNone(), [MRead(p)], this.At, role));
+    }
+
+    // Loans have lexical identities. Taking their union would permit a
+    // path to activate someone else's reservation or skip its cancellation.
+    mut void Link(MBlockId target) {
+        if (this.Final || this.Failure != "") { return; }
+        let row = target.Row;
+        if (this.Block >= 0 && target == this.Body.Entry && this.Roots.Count > 0) {
+            this.Fail("backedge would repeat entry roots", check.Absent());
+            return;
+        }
+        if (target.Owner != this.Body.Owner || row < 0 || row >= this.Inputs.Count) {
+            this.Fail($"invalid target {row}", check.Absent());
+            return;
+        }
+        let old = this.Inputs[row];
+        var changed = !old.Reached;
+        var slots = ListBuilder<MFSlot>();
+        let loans = this.Loans.ToList();
+        if (old.Reached && !MFEqualLoans(old.Loans, loans)) {
+            this.Fail($"incompatible loans at join {row}", this.Body.Blocks[this.Rows[row]].At);
+            return;
+        }
+        var i = 0;
+        while (i < this.Slots.Count) {
+            let slot = this.Slots[i];
+            var next = slot;
+            let local = this.Body.Locals[i];
+            if (slot.LastField >= 0) {
+                this.Fail($"unfinished destructure of local {i}", local.At);
+                return;
+            }
+            if (local.Mode == "value") { next = MFDead(local.At); }
+            if (old.Reached) {
+                let prior = old.Slots[i];
+                var tag = prior.Tag;
+                if (tag != next.Tag) { tag = -1; }
+                let live = prior.Live || next.Live;
+                let empty = prior.Empty || next.Empty;
+                let literal = prior.Literal && next.Literal;
+                if (live != prior.Live || empty != prior.Empty || tag != prior.Tag ||
+                    literal != prior.Literal) { changed = true; }
+                if (!prior.Empty && empty) {
+                    var via = next.Edge;
+                    if (via.File < 0) { via = this.At; }
+                    next = MFSlot(live, empty, next.Loss, via, tag, -1, literal);
+                } else {
+                    next = MFSlot(live, empty, prior.Loss, prior.Edge, tag, -1, literal);
+                }
+            }
+            slots.Add(next);
+            i += 1;
+        }
+        var relations = this.Relations.ToList();
+        if (old.Reached) {
+            let joined = MFJoinRelations(old.Relations, relations);
+            if (joined.Changed) { changed = true; }
+            relations = joined.Items;
+        }
+        if (changed) {
+            this.Inputs.Set(row, MFInput(true, true, List<MFSlot>.From(move slots), loans, relations));
+            if (!old.Queued) { this.Queue.Add(row); }
+        }
+    }
+
+    mut void Enter(int row) {
+        let input = this.Inputs[row];
+        this.Inputs.Set(row, input with { Queued = false });
+        this.Block = row;
+        this.Slots = ListBuilder<MFSlot>();
+        this.Loans = ListBuilder<MFLoan>();
+        this.Relations = ListBuilder<MFRelation>();
+        foreach (let item in input.Relations) { this.Relations.Add(item); }
+        foreach (let slot in input.Slots) { this.Slots.Add(slot); }
+        foreach (let loan in input.Loans) { this.Loans.Add(loan); }
+    }
+}
+
+void MFPrepare(mut MFPass s) {
+    let body = s.Body;
+    foreach (let block in body.Blocks) { s.Rows.Add(-1); }
+    foreach (let block in body.Blocks) {
+        if (block.Id.Owner != body.Owner || !body.Blocks.IsValidIndex(block.Id.Row) ||
+            s.Rows[block.Id.Row] >= 0 || block.First < 0 ||
+            block.End < block.First || block.End > body.Code.Count) {
+            s.At = block.At;
+            s.Fail("invalid block or instruction range", check.Absent());
+            return;
+        }
+        s.Rows.Set(block.Id.Row, s.Inputs.Count);
+        s.Inputs.Add(MFInput(false, false, [], [], []));
+    }
+    foreach (let local in body.Locals) {
+        s.At = local.At;
+        if (!s.Abi.Has(local.Type)) {
+            s.Fail($"missing layout for local {s.Locals.Count}", check.Absent());
+            return;
+        }
+        if (local.Mode == "value" && s.NeedsEnd(local.Type)) {
+            s.Fail("block value cannot own a resource", check.Absent());
+            return;
+        }
+        s.Locals.Add(local);
+        if (MFParameter(local)) { s.Slots.Add(MFHeld()); }
+        else { s.Slots.Add(MFDead(local.At)); }
+    }
+    // A copy can still alias the destination when its path differs.
+    // Reserve the scratch storage up front so it is covered by entry roots.
+    var i = 0;
+    foreach (let inst in body.Code) {
+        if (inst.Op == MOp.Replace && inst.Args.Count == 1 && inst.Args[0].Mode == MMode.Copy &&
+            s.Abi.Has(inst.Out.Type) && s.NeedsEnd(inst.Out.Type)) {
+            let id = MLocalId(body.Owner, s.Locals.Count);
+            s.Scratch.Insert(i, MPlace(id, List<MStep>(), inst.Out.Type));
+            s.Locals.Add(MLocal(inst.Out.Type, MStorage.Temp, -1, "own", inst.At));
+        }
+        i += 1;
+    }
+    if (s.Gc) {
+        var row = 0;
+        foreach (let local in s.Locals) {
+            if (MFOwn(local) && s.Abi.Get(local.Type).Trace) {
+                let id = MLocalId(body.Owner, row);
+                s.Roots.Add(MPlace(id, List<MStep>(), local.Type));
+            }
+            row += 1;
+        }
+    }
+    s.Link(body.Entry);
+}
+
+void MFBlock(mut MFPass s, check.CoreInput w, MBlock block) {
+    s.Enter(block.Id.Row);
+    s.Pc = block.First;
+    let first = s.Code.Count;
+    if (s.Final && block.Id == s.Body.Entry) {
+        let roots = s.Roots.ToList();
+        foreach (let root in roots) {
+            s.At = s.Locals[root.Root.Row].At;
+            s.Action(MOp.Root, root, "root");
+        }
+    }
+    while (s.Pc < block.End) {
+        let inst = s.Body.Code[s.Pc];
+        s.At = inst.At;
+        MFInstruction(mut s, w, inst);
+        if (s.Failure != "") { return; }
+        s.Pc += 1;
+    }
+    s.At = block.At;
+    MFTerminator(mut s, w, block.Term);
+    if (s.Final) { s.Blocks.Add(block with { First = first, End = s.Code.Count }); }
+}
+
+// Deleting an unreachable block also removes its block-local definitions.
+// Keep row numbers stable for unrelated uses without leaving a ValueId
+// that falsely promises a definition in the expanded graph.
+void MFDiscard(mut MFPass s, MBlock block) {
+    var i = block.First;
+    while (i < block.End) {
+        let p = s.Body.Code[i].Out;
+        if (MPresent(p) && s.Body.Locals.IsValidIndex(p.Root.Row)) {
+            let local = s.Body.Locals[p.Root.Row];
+            if (local.Mode == "value") {
+                s.Locals.Set(p.Root.Row, local with { Kind = MStorage.Temp, Mode = "own" });
+            }
+        }
+        i += 1;
+    }
+    let offset = s.Code.Count;
+    s.Blocks.Add(MBlock(block.Id, offset, offset, MTerm.Unreachable, block.At));
+}
+
+MFlowResult MFlow(check.CoreInput w, MirBody body, AbiPlan abi, bool gc) {
+    if (body.Stage != MStage.Built || abi.Failure != "") {
+        return MFlowResult(body, "MIR flow requires Built and valid layouts", check.Absent(), check.Absent());
+    }
+    var s = MFPass(body, abi, gc, ListBuilder<int>(), ListBuilder<MFInput>(), ListBuilder<int>(),
+        ListBuilder<MFSlot>(), ListBuilder<MFLoan>(), ListBuilder<MFRelation>(),
+        ListBuilder<MLocal>(), ListBuilder<MPlace>(),
+        DictionaryBuilder<int, MPlace>(), ListBuilder<MBlock>(), ListBuilder<MInst>(),
+        false, -1, -1, check.Absent(), "", check.Absent());
+    MFPrepare(mut s);
+    var cursor = 0;
+    while (cursor < s.Queue.Count && s.Failure == "") {
+        let block = body.Blocks[s.Rows[s.Queue[cursor]]];
+        MFBlock(mut s, w, block);
+        cursor += 1;
+    }
+    // Only now can an End be classified as unconditional, conditional
+    // or unnecessary. Rebuild ranges even if numbering differs from order.
+    s.Final = true;
+    foreach (let block in body.Blocks) {
+        if (s.Failure != "") { break; }
+        if (s.Inputs[block.Id.Row].Reached) { MFBlock(mut s, w, block); }
+        else { MFDiscard(mut s, block); }
+    }
+    if (s.Failure != "") { return MFlowResult(body, s.Failure, s.At, s.Related); }
+    let cleaned = body with {
+        Stage = MStage.Cleaned, Locals = s.Locals.ToList(),
+        Blocks = s.Blocks.ToList(), Code = s.Code.ToList()
+    };
+    return MFlowResult(cleaned, "", check.Absent(), check.Absent());
+}
+
+MirBody MCleanup(check.CoreInput w, MirBody body, AbiPlan abi, bool gc) {
+    return MFlow(w, body, abi, gc).Body;
+}

@@ -1,0 +1,106 @@
+import semantics.resolve;
+
+pub int ViewSymbolCount(World w) { return w.Index.SymbolCount(); }
+pub resolve.SymbolInfo ViewSymbolAt(World w, int i) { return w.Index.SymbolAt(i); }
+pub int ViewUseCount(World w) { return w.Index.UseCount(); }
+pub resolve.UseInfo ViewUseAt(World w, int i) { return w.Index.UseAt(i); }
+pub int ViewProblemCount(World w) { return w.Index.ProblemCount(); }
+pub resolve.ProblemInfo ViewProblemAt(World w, int i) { return w.Index.ProblemAt(i); }
+
+pub List<Site> ViewProblemRelated(World w, int i) {
+    var result = ListBuilder<Site>();
+    var position = 0;
+    while (position < resolve.RelatedCount(w.Index, i)) {
+        let at = resolve.RelatedAt(w.Index, i, position);
+        result.Add(Site(at.File, at.Start, at.End));
+        position += 1;
+    }
+    return List<Site>.From(move result);
+}
+
+pub int ViewScopeCount(World w) { return resolve.ScopeCount(w.Index); }
+pub resolve.ScopeInfo ViewScopeAt(World w, int i) { return resolve.ScopeAt(w.Index, i); }
+pub int ViewSymbolScope(World w, int def) { return resolve.SymbolScope(w.Index, def); }
+pub int ViewUseScope(World w, int i) { return resolve.UseScope(w.Index, i); }
+pub string ViewUseName(World w, int i) { return resolve.UseName(w.Index, i); }
+pub int ViewImportCount(World w) { return resolve.ImportCount(w.Index); }
+pub resolve.ImportInfo ViewImportAt(World w, int i) { return resolve.ImportAt(w.Index, i); }
+pub int ViewAliasImport(World w, int def) { return resolve.AliasImport(w.Index, def); }
+
+pub Site ViewLocation(World w, int def) { return w.Location(def); }
+pub string ViewName(World w, int def) { return w.Name(def); }
+pub string ViewKind(World w, int def) { return w.Kind(def); }
+pub int ViewMember(World w, int owner, string name) { return w.Member(owner, name); }
+
+// The name index retains inaccessible definitions. A successful lookup is
+// evidence of identity only. Read the use state before acting on it.
+pub int ViewLookup(World w, Site at) {
+    let def = w.Lookup(at);
+    if (def >= 0) { return def; }
+    if (let member = ViewBinding(w, at)) {
+        if (member.Reason == "") { return member.Def; }
+    }
+    return -1;
+}
+
+// Preserve the resolver's independent facts and the checker's full set of
+// contracts. A missing receiver can already have failed in the name walk.
+Binding ViewCompletion(World w, resolve.UseInfo use) {
+    if (use.State == "deferred" || use.Reason == "dependency_error") {
+        if (let item = ViewBinding(w, Site(use.File, use.Start, use.End))) {
+            if (use.State == "deferred" || item.Reason == "receiver_type") {
+                if (item.Def < 0 && item.Contracts.Count == 0 && item.Builtin == "" && item.Reason == "") {
+                    return Binding(-1, "", List<int>(), "receiver_type");
+                }
+                return item;
+            }
+        }
+    }
+    return Binding(use.Definition, use.Builtin, List<int>(), use.Reason);
+}
+
+pub Binding ViewUseBinding(World w, int i) {
+    let use = ViewUseAt(w, i);
+    let at = Site(use.File, use.Start, use.End);
+    // A private constructor can stop the resolver before the following
+    // field, even though the checker knows the receiver and that field.
+    if (w.Seen.Contains(IssueKey(at, "E0604"))) {
+        if (let member = ViewBinding(w, at)) {
+            if (member.Def >= 0) { return member with { Reason = "private" }; }
+        }
+        if (use.Definition >= 0) { return Binding(use.Definition, "", List<int>(), "private"); }
+    }
+    return ViewCompletion(w, use);
+}
+
+pub string ViewUseStatus(World w, int i) {
+    let use = ViewUseAt(w, i);
+    // The resolver can name an exported type without proving constructor
+    // access. Checker-only member visibility failures retain their identity.
+    let at = Site(use.File, use.Start, use.End);
+    if (w.Seen.Contains(IssueKey(at, "E0604"))) { return "error"; }
+    if (use.State == "resolved") { return "known"; }
+    if (use.State == "missing" || use.State == "inaccessible") { return "error"; }
+    if (use.State == "error") { return "blocked"; }
+    if (use.State != "deferred") { return "unchecked"; }
+    if (ViewCompletion(w, use).Reason != "") { return "blocked"; }
+    return "known";
+}
+
+pub Site? ViewLocate(World w, int file, int offset) {
+    if (!w.Project.Files.IsValidIndex(file) || offset < 0) { return None; }
+    var i = 0;
+    while (i < ViewSymbolCount(w)) {
+        let at = ViewLocation(w, i);
+        if (ViewContains(at, file, offset)) { return Some(at); }
+        i += 1;
+    }
+    i = 0;
+    while (i < ViewUseCount(w)) {
+        let use = ViewUseAt(w, i);
+        let at = Site(use.File, use.Start, use.End);
+        if (ViewContains(at, file, offset)) { return Some(at); }
+        i += 1;
+    }
+    return None;
+}

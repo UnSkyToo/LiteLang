@@ -1,0 +1,161 @@
+import semantics.check;
+
+// Builtins consume already evaluated MIR operands. The C list ABI consumes
+// element slots, whereas the table ABI borrows both keys and values.
+bool LlCollection(mut LlWriter e, check.CoreInput w, AbiPlan abi, string name, List<MArg> args,
+                  MPlace dest, MPlace err) {
+    if (MPresent(err)) { return false; }
+    if (args.Count == 0) {
+        let result = w.Info(dest.Type);
+        if (result.Def >= 0 || result.Name != name || name == "ListView") { return false; }
+        if (!LlContainer(result)) { return false; }
+        var handle = "";
+        if (check.CoreCallList(name)) {
+            let layout = LlListLayout(mut e, w, abi, result.Args[0]);
+            e.Declare("declare ptr @lite_list_new(i64, i64, ptr, ptr)");
+            handle = e.Let($"call ptr @lite_list_new({layout})");
+        } else {
+            let layout = LlTableLayout(mut e, w, abi, result);
+            e.Declare("declare ptr @lite_table_new(ptr)");
+            handle = e.Let($"call ptr @lite_table_new(ptr {layout})");
+        }
+        let ptr = e.Ptr(abi, dest);
+        e.Store("ptr", handle, ptr);
+        return true;
+    }
+    let receiver = args[0].Place;
+    let info = w.Info(receiver.Type);
+    if (!LlContainer(info)) { return false; }
+    if (name == "From" && args.Count == 1) {
+        if (args[0].Mode != MMode.Move) {
+            e.Fail("collection From requires a moved builder");
+            return true;
+        }
+        let handle = e.Value(abi, receiver);
+        let ptr = e.Ptr(abi, dest);
+        e.Store("ptr", handle, ptr);
+        return true;
+    }
+    if (name == "Spread" && args.Count == 2) {
+        LlSpread(mut e, w, abi, receiver, info, args[1].Place);
+        return true;
+    }
+    var family = "table";
+    if (check.CoreCallList(info.Name)) { family = "list"; }
+    if (name == "Count" && args.Count == 1) {
+        let count = LlCount(mut e, abi, receiver, info);
+        let ptr = e.Ptr(abi, dest);
+        e.Store("i32", count, ptr);
+        return true;
+    }
+    if (name == "Capacity" && args.Count == 1) {
+        let handle = e.Value(abi, receiver);
+        e.Declare($"declare i32 @lite_{family}_capacity(ptr)");
+        let capacity = e.Let($"call i32 @lite_{family}_capacity(ptr {handle})");
+        let ptr = e.Ptr(abi, dest);
+        e.Store("i32", capacity, ptr);
+        return true;
+    }
+    if (name == "Reserve" && args.Count == 2) {
+        let handle = e.Value(abi, receiver);
+        let capacity = LlIndex(mut e, abi, args[1].Place);
+        let site = LlSite(mut e, w);
+        e.Declare($"declare void @lite_{family}_reserve(ptr, i32, ptr)");
+        e.Line($"call void @lite_{family}_reserve(ptr {handle}, i32 {capacity}, ptr {site})");
+        return true;
+    }
+    if (name == "Clear" && args.Count == 1) {
+        let handle = e.Value(abi, receiver);
+        e.Declare($"declare void @lite_{family}_clear(ptr)");
+        e.Line($"call void @lite_{family}_clear(ptr {handle})");
+        return true;
+    }
+    if (family == "list") { return LlListCall(mut e, w, abi, name, info, args, dest); }
+    return LlTableCall(mut e, w, abi, name, info, args, dest);
+}
+
+bool LlContainer(check.TypeInfo info) {
+    return info.Def < 0 && (check.CoreCallList(info.Name) || check.CoreCallMap(info.Name) || check.CoreCallSet(info.Name));
+}
+
+string LlIndex(mut LlWriter e, AbiPlan abi, MPlace value) {
+    let result = e.Value(abi, value);
+    if (abi.Get(value.Type).Ll == "i8") { return e.Let($"zext i8 {result} to i32"); }
+    return result;
+}
+
+string LlCount(mut LlWriter e, AbiPlan abi, MPlace receiver, check.TypeInfo info) {
+    if (info.Name == "ListView") {
+        let view = e.Ptr(abi, receiver);
+        let length = e.Gep(view, 8);
+        let n = e.Load("i64", length);
+        return e.Let($"trunc i64 {n} to i32");
+    }
+    let handle = e.Value(abi, receiver);
+    if (check.CoreCallList(info.Name)) {
+        e.Declare("declare i32 @lite_list_count(ptr)");
+        return e.Let($"call i32 @lite_list_count(ptr {handle})");
+    }
+    e.Declare("declare i32 @lite_table_count(ptr)");
+    return e.Let($"call i32 @lite_table_count(ptr {handle})");
+}
+
+// C reads the full slot width. A byte must be widened before passing its
+// address to an int container, including when it came from a spread.
+string LlItemPtr(mut LlWriter e, AbiPlan abi, string ptr, check.Ty actual, check.Ty expected) {
+    if (actual == expected) { return ptr; }
+    if (abi.Get(actual).Ll == "i8" && abi.Get(expected).Ll == "i32") {
+        let wide = e.Alloca("i32", 4);
+        let value = e.Load("i8", ptr);
+        let promoted = e.Let($"zext i8 {value} to i32");
+        e.Store("i32", promoted, wide);
+        return wide;
+    }
+    e.Fail("unexpected collection element type");
+    return "null";
+}
+
+// The source stays borrowed for the entire spread. The destination is a
+// fresh builder and owns the completed prefix on every following exit.
+void LlSpread(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace target, check.TypeInfo to, MPlace source) {
+    let from = w.Info(source.Type);
+    let handle = e.Value(abi, target);
+    let count = LlCount(mut e, abi, source, from);
+    let site = LlSite(mut e, w);
+    var data = "";
+    if (check.CoreCallList(to.Name)) { data = LlListView(mut e, abi, source, from); }
+    else { data = e.Value(abi, source); }
+    let cursor = e.Alloca("i32", 4);
+    let testLabel = e.Label();
+    let copy = e.Label();
+    let done = e.Label();
+    e.Store("i32", "0", cursor);
+    e.Line($"br label %{testLabel}");
+    e.Raw($"{testLabel}:\n");
+    let index = e.Load("i32", cursor);
+    let more = e.Let($"icmp ult i32 {index}, {count}");
+    e.Line($"br i1 {more}, label %{copy}, label %{done}");
+    e.Raw($"{copy}:\n");
+    if (check.CoreCallList(to.Name)) {
+        let item = LlListAt(mut e, abi, from.Args[0], data, index, site);
+        let ptr = LlItemPtr(mut e, abi, item, from.Args[0], to.Args[0]);
+        LlResource(mut e, w, abi, to.Args[0], ptr, true);
+        LlListAdd(mut e, handle, ptr);
+    } else {
+        let item = LlTableEntry(mut e, data, index);
+        let key = LlItemPtr(mut e, abi, item, from.Args[0], to.Args[0]);
+        var value = "null";
+        var mode = 0;
+        if (check.CoreCallMap(to.Name)) {
+            let shape = LlEntryShape(mut e, abi, from);
+            let field = e.Gep(item, shape.Offset);
+            value = LlItemPtr(mut e, abi, field, from.Args[1], to.Args[1]);
+            mode = 1;
+        }
+        LlTablePut(mut e, handle, key, value, "null", mode, site);
+    }
+    let next = e.Let($"add i32 {index}, 1");
+    e.Store("i32", next, cursor);
+    e.Line($"br label %{testLabel}");
+    e.Raw($"{done}:\n");
+}

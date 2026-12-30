@@ -1,0 +1,245 @@
+import semantics.check;
+import semantics.source;
+
+pub type NativeOptions {
+    pub constructor;
+    pub bool NoGc;
+    pub bool Probe;
+    pub bool Debug;
+    pub bool Optimize;
+    pub bool MirOnly;
+    pub string File;
+    pub int Offset;
+    pub int Budget;
+    pub string Cursor;
+    pub string InputIdentity;
+}
+
+pub type NativeResult {
+    pub int Status;
+    pub string Message;
+    pub string Ir;
+    pub string Mir;
+    pub string Instances;
+    pub bool Gc;
+    pub string Diagnostics;
+}
+
+NativeResult MReject(string message) {
+    return NativeResult(2, message, "", "", "", false, "[]");
+}
+
+// Keep the actual chain of instance edges for a capability failure. The
+// first incoming discovery edge always originates in an earlier instance.
+NativeResult MUnsupported(check.CoreInput w, int instance, check.Site at, string reason) {
+    var chain = ListBuilder<int>();
+    var row = instance;
+    while (row >= 0 && chain.Count <= w.InstanceCount()) {
+        chain.Add(row);
+        var previous = -1;
+        foreach (let edge in w.CallsBetweenInstances()) {
+            if (edge.Callee == row && edge.Caller < row) { previous = edge.Caller; break; }
+        }
+        row = previous;
+    }
+    var path = StringBuilder();
+    while (chain.Count > 0) {
+        let id = chain.RemoveLast();
+        let def = w.BodyAt(w.InstanceAt(id).Body).Def;
+        path.Append($"{id}:{w.Name(def)}");
+        if (chain.Count > 0) { path.Append(" -> "); }
+    }
+    let origin = MSource(w, at);
+    let detail = $"unsupported {reason} at {origin}, instances {string.From(move path)}, checked {w.InstanceCount()}";
+    return MReject(detail);
+}
+
+string MTypeNames(check.CoreInput w, List<check.Ty> args) {
+    var b = StringBuilder();
+    b.Append("[");
+    var first = true;
+    foreach (let t in args) {
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append(MJson(w.Describe(t)));
+    }
+    b.Append("]");
+    return string.From(move b);
+}
+
+string MManifest(check.CoreInput w, List<MirBody> bodies, bool optimize, int changes) {
+    var b = StringBuilder();
+    var blocks = 0;
+    var locals = 0;
+    var instructions = 0;
+    foreach (let body in bodies) {
+        blocks += body.Blocks.Count;
+        locals += body.Locals.Count;
+        instructions += body.Code.Count;
+    }
+    b.Append("{\"version\":2,\"backend\":\"selfhost\",\"abi\":\"lite-win64-6\",\"target\":");
+    b.Append(MJson(w.InstanceAt(0).Target));
+    b.Append($",\"mir\":{{\"verified\":true,\"bodies\":{bodies.Count},\"blocks\":{blocks},\"locals\":{locals},");
+    b.Append($"\"instructions\":{instructions},\"optimize\":{optimize},\"folded_comparisons\":{changes}}},\"instances\":[");
+    var i = 0;
+    while (i < w.InstanceCount()) {
+        let item = w.InstanceAt(i);
+        let body = w.BodyAt(item.Body);
+        let origin = MSource(w, body.At);
+        var name = w.Name(body.Def);
+        if (body.Def < 0) { name = "<lambda>"; }
+        if (i != 0) { b.Append(","); }
+        b.Append($"{{\"id\":{i},\"name\":{MJson(name)},\"source\":{origin},\"owner_arguments\":");
+        b.Append(MTypeNames(w, item.OwnerArgs));
+        b.Append(",\"type_arguments\":");
+        b.Append(MTypeNames(w, item.Args));
+        b.Append("}");
+        i += 1;
+    }
+    b.Append("],\"edges\":[");
+    var first = true;
+    foreach (let edge in w.CallsBetweenInstances()) {
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append($"{{\"from\":{edge.Caller},\"to\":{edge.Callee},\"kind\":{MJson(edge.Kind)},\"at\":{MSource(w, edge.At)}}}");
+    }
+    b.Append("]}\n");
+    return string.From(move b);
+}
+
+pub string VerifyMir() { return MVerifyTests(); }
+
+// A token owns its input, so a successful check cannot be paired with
+// another project or another GC policy. Only this module can construct it.
+pub unique mutable type CheckedTarget {
+    mut check.CoreInput Input;
+    NativeOptions Options;
+}
+
+pub unique mutable type VerifiedMir {
+    CheckedTarget Target;
+    AbiPlan Plan;
+    List<MirBody> Bodies;
+    int Changes;
+}
+
+pub enum Failure { Stopped(NativeResult) }
+
+pub CheckedTarget RequireCheckedTarget(move check.World analysis, NativeOptions options) throws Failure {
+    let w = check.CoreTake(move analysis);
+    match (check.CoreCheck(w, options.NoGc)) {
+        check.CoreStatus.Invalid(reason) => { throw Failure.Stopped(MReject(reason)); }
+        check.CoreStatus.Rejected(details) => {
+            if (options.File != "") { throw Failure.Stopped(MWhyBlocked(w, options, details)); }
+            let errors = MDiagnostics(w, details);
+            throw Failure.Stopped(NativeResult(1, "source rejected", "", "", "", false, errors));
+        }
+        check.CoreStatus.Complete => { return CheckedTarget(move w, options); }
+    }
+}
+
+type MPlan { AbiPlan Abi; List<MirBody> Bodies; int Changes; }
+
+MPlan MVerifyTarget(mut check.CoreInput w, NativeOptions options) throws Failure {
+    let gc = w.EffectAt(0).Gc;
+    var signatures = ListBuilder<check.CoreSignature>();
+    var built = ListBuilder<MirBody>();
+    var row = 0;
+    while (row < w.InstanceCount()) {
+        let item = w.InstanceAt(row);
+        let signature = w.Specialize(row);
+        signatures.Add(signature);
+        let body = w.BodyAt(item.Body);
+        if (body.Node.Kind != "External") {
+            var b = NewMir(w, row, signature);
+            let entry = b.Block();
+            b.Start(entry);
+            MInputs(mut w, mut b);
+            let root = check.Part(b.Tree, body.Node, "body");
+            MLower(mut w, mut b, root);
+            if (b.Failure != "") { throw Failure.Stopped(MUnsupported(w, row, b.FailedAt, b.Failure)); }
+            built.Add(MFreeze(w, move b));
+        }
+        row += 1;
+    }
+    if (w.ErrorCount() > 0 || w.Truncated()) { throw Failure.Stopped(MReject("semantic failure during specialization")); }
+    let sigs = List<check.CoreSignature>.From(move signatures);
+    let raw = List<MirBody>.From(move built);
+    let abi = MAbi(mut w, sigs, raw);
+    if (abi.Failure != "") { throw Failure.Stopped(MReject("ABI: " + abi.Failure)); }
+    var ready = ListBuilder<MirBody>();
+    var changes = 0;
+    foreach (let body in raw) {
+        let invalid = MVerify(w, body, abi);
+        if (invalid != "") { throw Failure.Stopped(MReject("MIR built: " + invalid)); }
+        let checked = MVerify(w, body with { Stage = MStage.Checked }, abi);
+        if (checked != "") { throw Failure.Stopped(MReject("MIR checked: " + checked)); }
+        let flow = MFlow(w, body, abi, gc);
+        if (flow.Failure != "") { throw Failure.Stopped(MReject("MIR flow: " + flow.Failure)); }
+        let cleaned = MVerify(w, flow.Body, abi);
+        if (cleaned != "") { throw Failure.Stopped(MReject("MIR cleaned: " + cleaned)); }
+        var concrete = flow.Body with { Stage = MStage.Concrete };
+        if (options.Optimize) {
+            let folded = MFold(w, concrete);
+            concrete = folded.Body;
+            changes += folded.Count;
+        }
+        let invalidPlan = MVerify(w, concrete, abi);
+        if (invalidPlan != "") { throw Failure.Stopped(MReject("MIR concrete: " + invalidPlan)); }
+        ready.Add(concrete);
+    }
+    return MPlan(abi, List<MirBody>.From(move ready), changes);
+}
+
+pub VerifiedMir Lower(move CheckedTarget input) throws Failure {
+    var target = move input;
+    let options = target.Options;
+    let plan = MVerifyTarget(mut target.Input, options)?;
+    return VerifiedMir(move target, plan.Abi, plan.Bodies, plan.Changes);
+}
+
+pub NativeResult Emit(VerifiedMir verified) {
+    return EmitModule(verified, false);
+}
+
+// The unconfigured CLI historically exposed line/column traps and a
+// standalone program.obj that relinks with core.obj alone for text checks.
+pub NativeResult EmitLegacy(VerifiedMir verified) {
+    return EmitModule(verified, true);
+}
+
+NativeResult EmitModule(VerifiedMir verified, bool legacy) {
+    let options = verified.Target.Options;
+    let abi = verified.Plan;
+    let bodies = verified.Bodies;
+    let gc = verified.Target.Input.EffectAt(0).Gc;
+    let changes = verified.Changes;
+    if (options.File != "") { return MWhy(verified.Target.Input, bodies, abi, options); }
+    let manifest = MManifest(verified.Target.Input, bodies, options.Optimize, changes);
+    if (options.MirOnly) {
+        let document = MQuery(verified.Target.Input, bodies, abi, options);
+        if (document == "") { return MReject("cannot fingerprint MIR inputs"); }
+        return NativeResult(0, "", "", document, manifest, gc, "[]");
+    }
+    let ir = MEmit(verified, legacy);
+    if (ir == "") { return MReject("empty LLVM module"); }
+    if (ir.ByteLength >= 6 && ir.ViewBytes(0, 6).Equals("error:")) {
+        return MReject(ir);
+    }
+    return NativeResult(0, "", ir, "", manifest, gc, "[]");
+}
+
+NativeResult MCompile(source.Project project, NativeOptions options) throws Failure {
+    let analysis = check.Analyze(project, options.NoGc, false);
+    let target = RequireCheckedTarget(move analysis, options)?;
+    let verified = Lower(move target)?;
+    return Emit(verified);
+}
+
+pub NativeResult Generate(source.Project project, NativeOptions options) {
+    if (project.Entries.Count != 1) { return MReject("expected exactly one entry"); }
+    return match (MCompile(project, options)) {
+        Ok(output) => output,
+        Err(failure) => match (failure) { Failure.Stopped(result) => result }
+    };
+}

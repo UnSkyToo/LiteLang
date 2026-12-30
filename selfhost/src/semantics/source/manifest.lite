@@ -4,6 +4,7 @@ type Command {
     string Target;
     bool All;
     string? ExpectedManifest;
+    List<string> Group;
 }
 
 Command Arguments(List<string> args) throws SourceError {
@@ -40,7 +41,7 @@ Command Arguments(List<string> args) throws SourceError {
     if (entry == "" || (!manifest && (!LiteFile(entry) || entry.ByteLength == 5 || all || target != ""))) {
         throw SourceError.Failure("expected file.lite or --project manifest [--target name | --all-targets]");
     }
-    return Command(entry, manifest, target, all, None);
+    return Command(entry, manifest, target, all, None, List<string>());
 }
 
 bool LiteFile(string name) {
@@ -181,7 +182,7 @@ unique mutable type Manifest {
 }
 
 pub Selection ParseManifest(string file, string text) throws SourceError {
-    return Select(Command(file, true, "", true, None), text)?;
+    return Select(Command(file, true, "", true, None, List<string>()), text)?;
 }
 
 // Check the exact bytes consumed by the loader, even if the manifest
@@ -223,8 +224,15 @@ Selection Select(Command command, string text) throws SourceError {
         throw SourceError.Failure("choose --target or --all-targets");
     }
     var selected = ListBuilder<string>();
+    var group = SetBuilder<string>();
+    foreach (let name in command.Group) {
+        if (!data.Entries.ContainsKey(name) || !group.Add(name)) {
+            throw SourceError.Failure($"unknown or repeated target {name}");
+        }
+    }
     foreach (let item in data.Entries) {
-        if (command.Target == "" || item.Key == command.Target) { selected.Add(item.Key); }
+        if ((command.Target == "" || item.Key == command.Target) &&
+            (command.Group.Count == 0 || group.Contains(item.Key))) { selected.Add(item.Key); }
     }
     if (selected.Count == 0) { throw SourceError.Failure("unknown target"); }
     let Manifest { Name: _, Section: _, Tables: _, EmptyTable: _, Build: options, Named: _,

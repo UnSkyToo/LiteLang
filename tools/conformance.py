@@ -435,7 +435,7 @@ def check_lexers(results, args):
         for name, data, expected in V05["cases"]():
             compare(results, args, name, data, expected)
         compare(results, args, "v05/batch", (V04 / "controls/sample.lite").read_bytes(), None)
-        for target in ("lexer", "parser", "resolver", "checker", "native"):
+        for target in ("lexer", "parser", "resolver", "checker", "native", "lite"):
             driver = PROJECT / "cmd" / target / "main.lite"
             if not driver.is_file():
                 raise ValueError(f"missing selfhost driver {driver}")

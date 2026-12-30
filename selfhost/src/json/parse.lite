@@ -1,0 +1,174 @@
+import std.ascii;
+
+pub enum Error { Invalid(int) }
+
+unique mutable type Reader {
+    string Source;
+    mut int Pos;
+    mut ListBuilder<Row> Rows;
+
+    bool At(byte c) {
+        return this.Pos < this.Source.ByteLength && this.Source.ByteAt(this.Pos) == c;
+    }
+
+    mut void Space() {
+        while (this.At(b' ') || this.At(b'\r') || this.At(b'\n') || this.At(b'\t')) {
+            this.Pos += 1;
+        }
+    }
+
+    mut void Need(byte c) throws Error {
+        if (!this.At(c)) { throw Error.Invalid(this.Pos); }
+        this.Pos += 1;
+    }
+
+    mut int Hex() throws Error {
+        var result = 0;
+        var i = 0;
+        while (i < 4) {
+            if (this.Pos >= this.Source.ByteLength) { throw Error.Invalid(this.Pos); }
+            let c = this.Source.ByteAt(this.Pos);
+            if (!ascii.IsHexDigit(c)) { throw Error.Invalid(this.Pos); }
+            result = result * 16;
+            if (ascii.IsDigit(c)) { result += c - b'0'; }
+            else if (c >= b'a') { result += c - b'a' + 10; }
+            else { result += c - b'A' + 10; }
+            this.Pos += 1;
+            i += 1;
+        }
+        return result;
+    }
+
+    mut char Escape() throws Error {
+        if (this.Pos >= this.Source.ByteLength) { throw Error.Invalid(this.Pos); }
+        let c = this.Source.ByteAt(this.Pos);
+        this.Pos += 1;
+        if (c == b'"') { return '"'; }
+        if (c == b'\\') { return '\\'; }
+        if (c == b'/') { return '/'; }
+        if (c == b'b') { return '\u0008'; }
+        if (c == b'f') { return '\u000c'; }
+        if (c == b'n') { return '\n'; }
+        if (c == b't') { return '\t'; }
+        if (c == b'r') { return '\r'; }
+        if (c != b'u') { throw Error.Invalid(this.Pos - 1); }
+        var value = this.Hex()?;
+        if (value >= 55296 && value <= 56319) {
+            this.Need(b'\\')?;
+            this.Need(b'u')?;
+            let low = this.Hex()?;
+            if (low < 56320 || low > 57343) { throw Error.Invalid(this.Pos - 4); }
+            value = 65536 + (value - 55296) * 1024 + (low - 56320);
+        }
+        match (char.FromInt(value)) {
+            Ok(ch) => { return ch; }
+            Err(_) => { throw Error.Invalid(this.Pos - 4); }
+        }
+    }
+
+    mut string StringToken() throws Error {
+        this.Need(b'"')?;
+        var result = StringBuilder();
+        var start = this.Pos;
+        while (this.Pos < this.Source.ByteLength) {
+            let c = this.Source.ByteAt(this.Pos);
+            if (c < 32) { throw Error.Invalid(this.Pos); }
+            if (c == b'"' || c == b'\\') {
+                result.Append(this.Source.SliceBytes(start, this.Pos));
+                this.Pos += 1;
+                if (c == b'"') { return string.From(move result); }
+                result.AppendChar(this.Escape()?);
+                start = this.Pos;
+            } else {
+                this.Pos += 1;
+            }
+        }
+        throw Error.Invalid(this.Pos);
+    }
+
+    mut void Digits() throws Error {
+        let start = this.Pos;
+        while (this.Pos < this.Source.ByteLength && ascii.IsDigit(this.Source.ByteAt(this.Pos))) {
+            this.Pos += 1;
+        }
+        if (start == this.Pos) { throw Error.Invalid(this.Pos); }
+    }
+
+    mut void Number() throws Error {
+        if (this.At(b'-')) { this.Pos += 1; }
+        if (this.At(b'0')) { this.Pos += 1; }
+        else { this.Digits()?; }
+        if (this.At(b'.')) { this.Pos += 1; this.Digits()?; }
+        if (this.At(b'e') || this.At(b'E')) {
+            this.Pos += 1;
+            if (this.At(b'+') || this.At(b'-')) { this.Pos += 1; }
+            this.Digits()?;
+        }
+    }
+
+    mut void Literal(string text) throws Error {
+        var i = 0;
+        while (i < text.ByteLength) {
+            this.Need(text.ByteAt(i))?;
+            i += 1;
+        }
+    }
+
+    mut int Read(int depth) throws Error {
+        this.Space();
+        if (depth > 64 || this.Pos == this.Source.ByteLength) { throw Error.Invalid(this.Pos); }
+        let start = this.Pos;
+        var kind = "";
+        var text = "";
+        var keys = ListBuilder<string>();
+        var items = ListBuilder<int>();
+        if (this.At(b'{') || this.At(b'[')) {
+            let object = this.At(b'{');
+            var end = b']';
+            kind = "array";
+            if (object) { end = b'}'; kind = "object"; }
+            this.Pos += 1;
+            this.Space();
+            var seen = SetBuilder<string>();
+            if (!this.At(end)) {
+                while (true) {
+                    if (object) {
+                        let at = this.Pos;
+                        let key = this.StringToken()?;
+                        if (!seen.Add(key)) { throw Error.Invalid(at); }
+                        keys.Add(key);
+                        this.Space();
+                        this.Need(b':')?;
+                    }
+                    items.Add(this.Read(depth + 1)?);
+                    this.Space();
+                    if (!this.At(b',')) { break; }
+                    this.Pos += 1;
+                    this.Space();
+                }
+            }
+            this.Need(end)?;
+        } else if (this.At(b'"')) {
+            kind = "string";
+            text = this.StringToken()?;
+        } else {
+            if (this.At(b't')) { kind = "bool"; this.Literal("true")?; }
+            else if (this.At(b'f')) { kind = "bool"; this.Literal("false")?; }
+            else if (this.At(b'n')) { kind = "null"; this.Literal("null")?; }
+            else { kind = "number"; this.Number()?; }
+            text = this.Source.SliceBytes(start, this.Pos);
+        }
+        let id = this.Rows.Count;
+        this.Rows.Add(Row(kind, text, start, this.Pos, List<string>.From(move keys), List<int>.From(move items)));
+        return id;
+    }
+}
+
+pub Value Parse(string text) throws Error {
+    var reader = Reader(text, 0, ListBuilder<Row>());
+    let root = reader.Read(0)?;
+    reader.Space();
+    if (reader.Pos != text.ByteLength) { throw Error.Invalid(reader.Pos); }
+    let Reader { Source: _, Pos: _, Rows: rows } = move reader;
+    return Select(text, List<Row>.From(move rows), root);
+}
