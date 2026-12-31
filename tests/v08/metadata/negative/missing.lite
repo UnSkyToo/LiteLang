@@ -1,0 +1,6 @@
+enum State { Cold }
+int Main() {
+    let value = State.Cold;
+    let invalid = value.EnumName();
+    return 0;
+}

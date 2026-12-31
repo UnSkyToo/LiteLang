@@ -1,0 +1,91 @@
+import std.generator;
+
+// lite.shrink/1. A proposal removes elements or reduces exactly one
+// magnitude. The replaying generator checks domain constraints again.
+string Edit(List<generator.Draw> input, int index, int start, int count, int replacement) {
+    var out = ListBuilder<generator.Draw>();
+    var i = 0;
+    foreach (let draw in input) {
+        if (i == index) {
+            var values = ListBuilder<int>();
+            var j = 0;
+            foreach (let x in draw.Values) {
+                if (count == 0 && j == start) { values.Add(replacement); }
+                else if (j < start || j >= start + count) { values.Add(x); }
+                j += 1;
+            }
+            out.Add(generator.Draw(draw.Kind, List<int>.From(move values)));
+        } else { out.Add(draw); }
+        i += 1;
+    }
+    return generator.Encode(List<generator.Draw>.From(move out));
+}
+
+unique mutable type Proposals {
+    List<generator.Draw> Input;
+    int Limit;
+    mut SetBuilder<string> Seen;
+    mut ListBuilder<string> Items;
+
+    mut bool Add(int index, int start, int count, int replacement) {
+        let tape = Edit(this.Input, index, start, count, replacement);
+        if (this.Seen.Add(tape)) { this.Items.Add(tape); }
+        return this.Items.Count == this.Limit;
+    }
+
+    mut void Search() {
+        var index = 0;
+        while (index < this.Input.Count) {
+            let draw = this.Input[index];
+            if (draw.Kind == "s" || draw.Kind == "t" || draw.Kind == "n") {
+                var size = draw.Values.Count;
+                while (size > 0) {
+                    var start = 0;
+                    while (start + size <= draw.Values.Count) {
+                        if (this.Add(index, start, size, 0)) { return; }
+                        start += 1;
+                    }
+                    size = size / 2;
+                }
+            }
+            index += 1;
+        }
+        index = 0;
+        while (index < this.Input.Count) {
+            let draw = this.Input[index];
+            var start = 0;
+            foreach (let value in draw.Values) {
+                if (value != 0) {
+                    if (this.Add(index, start, 0, 0)) { return; }
+                    var unit = 1;
+                    if (value < 0) { unit = -1; }
+                    if (value != unit && this.Add(index, start, 0, unit)) { return; }
+                    var delta = value;
+                    while (delta != unit) {
+                        delta = delta / 2;
+                        if (this.Add(index, start, 0, value - delta)) { return; }
+                    }
+                }
+                start += 1;
+            }
+            index += 1;
+        }
+    }
+}
+
+pub List<string> Candidates(string tape, int budget) {
+    if (budget <= 0) { return List<string>(); }
+    var limit = budget;
+    if (limit > 256) { limit = 256; }
+    match (generator.Decode(tape)) {
+        Option<List<generator.Draw>>.None => { return List<string>(); }
+        Option<List<generator.Draw>>.Some(draws) => {
+            var proposals = Proposals(draws, limit, SetBuilder<string>(), ListBuilder<string>());
+            proposals.Search();
+            var out = ListBuilder<string>();
+            var i = 0;
+            while (i < proposals.Items.Count) { out.Add(proposals.Items[i]); i += 1; }
+            return List<string>.From(move out);
+        }
+    }
+}

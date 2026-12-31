@@ -150,6 +150,7 @@ string VStep(check.CoreInput w, MirBody b, AbiPlan abi, mut VFrame s, MInst inst
         MOp.Allocate => { if (!w.EffectAt(0).Gc) { return "allocation without tracing"; } }
         MOp.Convert => {}
         MOp.Integer(_) => {}
+        MOp.Decimal(_) => {}
         MOp.Text(_) => {}
         MOp.Binary(_) => {}
         MOp.Unary(_) => {}

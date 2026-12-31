@@ -1,0 +1,7 @@
+{
+  "schema": "lite.expected/1",
+  "cases": [
+    {"target":"one","exit":3,"stdout":"","stderr":""},
+    {"target":"two","exit":5,"stdout":"","stderr":""}
+  ]
+}

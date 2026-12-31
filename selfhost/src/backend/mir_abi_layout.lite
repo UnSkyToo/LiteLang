@@ -44,7 +44,11 @@ TypeLayout AbiDescribe(mut check.CoreInput w, check.Ty t) {
     let invalid = AbiLeaf(t, "invalid", "", -1, 1);
     if (info.Def < 0) {
         if (n == "void") { return AbiLeaf(t, "void", "void", 0, 1); }
-        if (n == "int" || n == "char") { return AbiLeaf(t, "scalar", "i32", 4, 4); }
+        if (n == "int" || n == "char" || n == "u32") { return AbiLeaf(t, "scalar", "i32", 4, 4); }
+        if (n == "i64" || n == "u64") { return AbiLeaf(t, "scalar", "i64", 8, 8); }
+        if (n == "NumericError") {
+            return AbiLeaf(t, "enum", "i32", 4, 4) with { Variants = [check.Unknown(), check.Unknown()] };
+        }
         if (n == "bool") { return AbiLeaf(t, "scalar", "i1", 1, 1); }
         if (n == "byte") { return AbiLeaf(t, "scalar", "i8", 1, 1); }
         if (n == "fn") { return AbiLeaf(t, "fn", "{ ptr, ptr }", 16, 8); }

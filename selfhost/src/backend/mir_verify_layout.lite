@@ -56,6 +56,10 @@ string VLayout(check.CoreInput w, AbiPlan abi, check.Ty t) {
         else if (w.Kind(info.Def) != "type") { return "nonconcrete declaration"; }
         if (item.Platform != w.IsPlatform(w.Location(info.Def).File)) { return "platform identity"; }
         drop = w.DropSymbol(t) != "";
+    } else if (name == "NumericError") {
+        kind = "enum"; ll = "i32";
+        if (item.Variants.Count != 2 || item.Variants[0] != check.Unknown() ||
+            item.Variants[1] != check.Unknown()) { return "numeric error tags"; }
     } else if (name == "Option" || name == "InsertResult") {
         kind = "enum";
         if (item.Variants.Count != 2 || item.Variants[0] != check.Unknown() ||
@@ -66,7 +70,8 @@ string VLayout(check.CoreInput w, AbiPlan abi, check.Ty t) {
     } else if (name == "ByteError" || name == "ScalarError") {
         if (item.Fields.Count != 1 || w.Info(item.Fields[0].Type).Name != "int") { return "error layout"; }
     } else if (name == "void") { kind = "void"; ll = "void"; }
-    else if (name == "int" || name == "char") { kind = "scalar"; align = 4; size = 4; ll = "i32"; }
+    else if (name == "int" || name == "char" || name == "u32") { kind = "scalar"; align = 4; size = 4; ll = "i32"; }
+    else if (name == "i64" || name == "u64") { kind = "scalar"; align = 8; size = 8; ll = "i64"; }
     else if (name == "byte" || name == "bool") {
         kind = "scalar"; size = 1; ll = "i8";
         if (name == "bool") { ll = "i1"; }

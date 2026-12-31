@@ -1,0 +1,18 @@
+[test]
+root = "tests"
+target = "app"
+
+[unit]
+"unit/bytes.test.lite" = "data"
+
+[integration]
+"integration/api.test.lite" = "client"
+
+[bench]
+"bench/read.test.lite" = "measure"
+
+[resources]
+store = "shared"
+
+[retry]
+"probe/data/ByteLength/empty" = "safe"

@@ -1,0 +1,101 @@
+const u64 Mask = 0xffff_ffff_ffff_ffffu64;
+const u32 High = 1u32 << 31;
+key type Header { u8 Flag; i64 Time; u32 Count; u64 Bytes; }
+enum Reply { Empty, Full(Header) }
+
+T Identity<T>(T x) { return x; }
+i64 Signed(i64 n) { return n; }
+u64 Unsigned(u64 n) { return n; }
+u32 Word(u32 n) { return n; }
+
+int Types() {
+    let a = Identity<int>(42i32);
+    let b = Identity<i32>(a);
+    let c = Identity<byte>(255u8);
+    let d = Identity<u8>(c);
+    let hi = Unsigned(4294967296u64);
+    let low = Header(d, -1i64, 0xffffffffu32, 3u64);
+    let high = Header(c, -1i64, 0xffffffffu32, hi + 3u64);
+    let reply = Identity<Reply>(Reply.Full(high));
+    let value = match (reply) { Reply.Empty => low, Reply.Full(v) => v };
+    var seen = SetBuilder<Header>();
+    if (!seen.Add(low) || !seen.Add(value) || seen.Add(high) || seen.Count != 2) { return 1; }
+    let list = [value.Bytes, low.Bytes];
+    if (b != 42 || list[0] != 4294967299u64 || list[1] != 3u64) { return 2; }
+    if (c + d != 510 || (~d) != 0u8 || (d << 7) != 128u8 || (d >> 7) != 1u8) { return 3; }
+    if (d.ToI64() != 255i64 || d.ToU32() != 255u32 || d.ToU64() != 255u64 || d.ToInt() != 255) { return 4; }
+    return 0;
+}
+
+int Arithmetic() {
+    let x = Word(0xffff_ffffu32);
+    let y = Unsigned(Mask);
+    let z = Signed(-9223372036854775808i64);
+    if (x < High || y <= 9223372036854775807u64 || z >= 0i64) { return 5; }
+    if (x / 2u32 != 2147483647u32 || y % 10u64 != 5u64 || y / 2u64 != 9223372036854775807u64) { return 6; }
+    if (z / 2i64 != -4611686018427387904i64 || Signed(-7i64) % 3i64 != -1i64) { return 7; }
+    if ((z >> 63) != -1i64 || (y >> 63) != 1u64 || (x >> 31) != 1u32 || (y << 63) != 0x8000000000000000u64) { return 8; }
+    if ((x & High) != High || (x ^ High) != 2147483647u32 || ((~x) | High) != High) { return 9; }
+    if (x.ToI64() != 4294967295i64 || x.ToU64() != 4294967295u64 || (-1).ToI64() != -1i64) { return 10; }
+    if (i64.FromBits(y) != -1i64 || u64.FromBits(z) != 9223372036854775808u64) { return 11; }
+    if (int.FromBits(x) != -1 || u32.FromBits(-1) != x || byte.LowBits(z) != 0u8 || int.LowBits(y) != -1) { return 12; }
+    if (u32.LowBits(y) != x || byte.LowBits(x) != 255u8 || byte.LowBits(-2) != 254u8) { return 13; }
+    print($"{z} {x} {y}");
+    return 0;
+}
+
+int Convert() throws NumericError {
+    let a = i64.Parse("-9223372036854775808")?;
+    let b = u64.Parse("18446744073709551615")?;
+    let c = u32.Parse("0004294967295")?;
+    let d = byte.Parse("255")?;
+    let e = int.Parse("-2147483648")?;
+    if (i64.Parse(a.ToString())? != a || u64.Parse(b.ToString())? != b || u32.Parse(c.ToString())? != c) { return 14; }
+    if (byte.Parse(d.ToString())? != d || int.Parse(e.ToString())? != e) { return 15; }
+    if (u32.FromInt(1)? != 1u32 || u64.FromInt(5)? != 5u64 || u64.FromI64(5i64)? != 5u64) { return 16; }
+    if (int.FromI64(-2147483648i64)? != e || i64.FromU64(9223372036854775807u64)? != 9223372036854775807i64) { return 17; }
+    if (byte.FromU64(255u64)? != d || byte.FromI64(255i64)? != d || byte.FromU32(255u32)? != d) { return 18; }
+    if (u32.FromU64(4294967295u64)? != c || u32.FromI64(4294967295i64)? != c) { return 19; }
+    if (int.FromU32(2147483647u32)? != 2147483647 || int.FromU64(1u64)? != 1) { return 20; }
+    print($"{a.ToString()} {b.ToString()} {c.ToString()} {d.ToString()} {e.ToString()}");
+    return 0;
+}
+
+int Kind(NumericError err) {
+    return match (err) { NumericError.Invalid => 1, NumericError.Overflow => 2 };
+}
+
+int Narrow() {
+    if (match (u64.FromInt(-1)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 21; }
+    if (match (u32.FromI64(-1i64)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 22; }
+    if (match (int.FromU64(Mask)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 23; }
+    if (match (i64.FromU64(Mask)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 24; }
+    if (match (int.FromI64(-2147483649i64)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 25; }
+    if (match (byte.FromU32(256u32)) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 26; }
+    if (match (byte.FromInt(-1)) { Ok(_) => 0, Err(e) => e.Value } != -1) { return 27; }
+    if (match (u64.Parse("18446744073709551616")) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 28; }
+    if (match (u32.Parse("4294967296x")) { Ok(_) => 0, Err(e) => Kind(e) } != 1) { return 29; }
+    return 0;
+}
+
+u64 Clean(string value) throws NumericError {
+    var b = StringBuilder();
+    b.Append(value);
+    let x = u64.Parse(string.From(move b))?;
+    return x.CheckedAdd(1u64)?;
+}
+
+int Main() {
+    let t = Types();
+    if (t != 0) { return t; }
+    let a = Arithmetic();
+    if (a != 0) { return a; }
+    let c = match (Convert()) { Ok(n) => n, Err(_) => 30 };
+    if (c != 0) { return c; }
+    let n = Narrow();
+    if (n != 0) { return n; }
+    if (match (Clean("bad")) { Ok(_) => 0, Err(e) => Kind(e) } != 1) { return 31; }
+    if (match (Clean(Mask.ToString())) { Ok(_) => 0, Err(e) => Kind(e) } != 2) { return 32; }
+    if (match (Clean("41")) { Ok(v) => v, Err(_) => 0u64 } != 42u64) { return 33; }
+    return 0;
+}

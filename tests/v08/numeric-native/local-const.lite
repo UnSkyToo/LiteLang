@@ -1,0 +1,5 @@
+int Main() {
+    const u32 High = 1u32 << 31;
+    if (High != 2147483648u32) { return 1; }
+    return 0;
+}

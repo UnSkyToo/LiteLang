@@ -3,7 +3,6 @@ import semantics.source;
 import workspace;
 import inspect;
 import semantics.merge;
-import json;
 
 type FixGroup { string Title; string Effect; List<ImpactEdit> Edits; }
 

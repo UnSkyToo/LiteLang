@@ -41,6 +41,12 @@ void ReportOperator(World w, int file, ast.Node node, mut ReportOperands operand
         operands.Exact.Add(right);
         return;
     }
+    if (WideInteger(first) || node.Data == "<<" || node.Data == ">>" ||
+        node.Data == "&" || node.Data == "^" || node.Data == "|") {
+        operands.Exact.Add(left);
+        operands.Exact.Add(right);
+        return;
+    }
     if (!BodyNumeric(first) || !BodyNumeric(second)) { return; }
     if (first == "int") { operands.Exact.Add(left); }
     if (second == "int") { operands.Exact.Add(right); }

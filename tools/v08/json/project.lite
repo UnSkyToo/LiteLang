@@ -1,0 +1,86 @@
+import std.toml;
+
+// Consumer for replaying the v0.7 project policy independently of syntax.
+// It never opens a directory, authorizes a path, or replaces the loader.
+type Decision {
+    string Code;
+    int At;
+    List<string> Targets;
+}
+
+Decision Deny(string reason, int at) {
+    return Decision(reason, at, List<string>());
+}
+
+bool Segments(string text, int separator) {
+    var first = true;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        if (first) {
+            if (c < b'a' || c > b'z') { return false; }
+        } else if (c != separator && (c < b'a' || c > b'z') && c != b'_' &&
+                   (c < b'0' || c > b'9')) { return false; }
+        first = c == separator;
+        i += 1;
+    }
+    return !first;
+}
+
+bool Earlier(string left, string right) {
+    var i = 0;
+    while (i < left.ByteLength && i < right.ByteLength) {
+        if (left.ByteAt(i) != right.ByteAt(i)) { return left.ByteAt(i) < right.ByteAt(i); }
+        i += 1;
+    }
+    return left.ByteLength < right.ByteLength;
+}
+
+Decision Project(toml.Document doc) {
+    var targets = ListBuilder<string>();
+    var named = false;
+    var rooted = false;
+    foreach (let table in doc.Tables) {
+        let name = table.Name;
+        let config = name == "build" || name == "profile.dev" || name == "profile.release";
+        if (table.Repeated || (!config && name != "project" && name != "targets" && name != "")) {
+            return Deny("unknown_table", table.Start);
+        }
+        if (config && table.Fields.Count == 0) { return Deny("empty_table", table.Start); }
+        foreach (let field in table.Fields) {
+            let key = field.Name;
+            let text = field.Value.Text;
+            let at = field.Value.Start + 1;
+            if (field.Value.Kind != "string") { return Deny("type", field.Value.Start); }
+            if (name == "project" && key == "name") {
+                if (!Segments(text, -1)) { return Deny("name", at); }
+                named = true;
+            } else if (name == "project" && key == "source") {
+                if (!Segments(text, b'/')) { return Deny("path", at); }
+                rooted = true;
+            } else if (name == "targets") {
+                if (!Segments(key, -1)) { return Deny("target", field.Start); }
+                if (!Segments(text, b'.') || text == "std" ||
+                    (text.ByteLength >= 4 && text.ViewBytes(0, 4).Equals("std."))) {
+                    return Deny("module", at);
+                }
+                var pos = targets.Count;
+                targets.Add(key);
+                while (pos > 0 && Earlier(key, targets[pos - 1])) {
+                    let previous = targets[pos - 1];
+                    targets[pos] = previous;
+                    pos -= 1;
+                }
+                targets[pos] = key;
+            } else if (name == "build" && key == "platform") {
+                if (text != "windows-x64") { return Deny("platform", at); }
+            } else if (name == "build" && key == "gc") {
+                if (text != "auto" && text != "forbid") { return Deny("gc", at); }
+            } else if ((name == "profile.dev" || name == "profile.release") && key == "optimize") {
+                if (text != "fast-build" && text != "size" && text != "speed") { return Deny("optimize", at); }
+            } else { return Deny("unknown_key", field.Start); }
+        }
+    }
+    if (!named || !rooted || targets.Count == 0) { return Deny("missing", doc.Source.ByteLength); }
+    return Decision("ok", 0, List<string>.From(move targets));
+}

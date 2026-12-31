@@ -1,0 +1,27 @@
+import inspect;
+import semantics.check;
+import semantics.source;
+
+// Run the production API and checker paths against the same embedded
+// standard library, without adding another installed tool or build root.
+int Main(List<string> args) {
+    if (args.Count == 0) { return 2; }
+    if (args[0] == "api" || args[0] == "check") { return inspect.Run(args); }
+    var noGc = false;
+    var library = false;
+    var counts = false;
+    var files = ListBuilder<string>();
+    foreach (let arg in args) {
+        if (arg == "--no-gc") { noGc = true; }
+        else if (arg == "--library") { library = true; }
+        else if (arg == "--count-only") { counts = true; }
+        else { files.Add(arg); }
+    }
+    return match (source.Load(List<string>.From(move files))) {
+        Ok(project) => match (check.Run(project, noGc, counts, library)) {
+            Ok(code) => code,
+            Err(_) => 2
+        },
+        Err(_) => 2
+    };
+}

@@ -1,0 +1,7 @@
+import std.random;
+
+int Main() {
+    let rng = random.FromSeed(random.Seed(42u64));
+    if (rng.NextBool()) { return 1; }
+    return 0;
+}

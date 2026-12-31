@@ -1,0 +1,127 @@
+import std.json;
+
+pub type BenchmarkResult : Record {
+    pub constructor;
+    pub string Id;
+    pub string RunId;
+    pub string Input;
+    pub string Clock;
+    pub i64 FrequencyHz;
+    pub u64 Operations;
+    pub List<i64> SamplesNs;
+    pub u64? PeakBytes;
+    pub bool Verified;
+
+    pub void Encode(mut json.Writer out) throws json.Error {
+        if (this.FrequencyHz <= 0i64) { throw FieldError("/frequencyHz", "frequency"); }
+        if (this.Operations == 0u64) { throw FieldError("/operations", "operations"); }
+        if (this.SamplesNs.Count == 0) { throw FieldError("/samplesNs", "empty"); }
+        Required(mut out, "clock", this.Clock)?;
+        Text(mut out, "frequencyHz", this.FrequencyHz.ToString())?;
+        Required(mut out, "id", this.Id)?;
+        Required(mut out, "input", this.Input)?;
+        Text(mut out, "operations", this.Operations.ToString())?;
+        out.Field("peakBytes")?;
+        if (let peak = this.PeakBytes) { out.String(peak.ToString())?; }
+        else { out.Null()?; }
+        Required(mut out, "runId", this.RunId)?;
+        out.Field("samplesNs")?;
+        out.BeginArray()?;
+        foreach (let sample in this.SamplesNs) {
+            if (sample < 0i64) { throw FieldError("/samplesNs", "duration"); }
+            out.String(sample.ToString())?;
+        }
+        out.EndArray()?;
+        Text(mut out, "schema", "lite.benchmark/1")?;
+        Flag(mut out, "verified", this.Verified)?;
+    }
+}
+
+pub string WriteBenchmarkResult(BenchmarkResult value, int maxBytes) throws json.Error {
+    return Line(value, maxBytes)?;
+}
+
+pub BenchmarkResult ReadBenchmarkResult(json.Value v) throws json.Error {
+    Version(v, "lite.benchmark/1")?;
+    Fields(v, ["clock", "frequencyHz", "id", "input", "operations", "peakBytes",
+        "runId", "samplesNs", "schema", "verified"])?;
+    let frequency = Duration(v.Require("frequencyHz")?)?;
+    let ops = Count64(v.Require("operations")?)?;
+    if (frequency == 0i64) { throw Invalid(v.Get("frequencyHz"), "frequency"); }
+    if (ops == 0u64) { throw Invalid(v.Get("operations"), "operations"); }
+    let rows = v.Require("samplesNs")?;
+    Shape(rows, "array")?;
+    if (rows.Count() == 0) { throw Invalid(rows, "empty"); }
+    var data = ListBuilder<i64>();
+    var i = 0;
+    while (i < rows.Count()) {
+        data.Add(Duration(rows.At(i))?);
+        i += 1;
+    }
+    let memory = v.Require("peakBytes")?;
+    var peak: u64? = None;
+    if (memory.Kind != "null") { peak = Some(Count64(memory)?); }
+    return BenchmarkResult(Name(v, "id")?, Name(v, "runId")?, Name(v, "input")?,
+        Name(v, "clock")?, frequency, ops, List<i64>.From(move data), peak, (v.Require("verified")?).AsBool()?);
+}
+
+// Quality, arch, diff and API share a response envelope. Keep extensions,
+// sites and baseline details intact when forwarding the report.
+pub type Finding {
+    pub string Rule;
+    pub string Target;
+    pub string Subject;
+    pub string Reason;
+    pub bool Blocking;
+    pub bool Waived;
+}
+
+pub type QualityReport {
+    pub string Command;
+    pub bool Ok;
+    pub List<Finding> Findings;
+    pub json.Value Document;
+}
+
+pub string WriteQualityReport(QualityReport value, int maxBytes) throws json.Error {
+    return DocumentLine(value.Document, maxBytes)?;
+}
+
+pub QualityReport ReadQualityReport(json.Value v) throws json.Error {
+    Version(v, "lite.quality/1")?;
+    let command = (v.Require("command")?).AsString()?;
+    let ok = (v.Require("ok")?).AsBool()?;
+    if (v.Get("status").Text == "tool_error") {
+        if (ok) { throw Invalid(v.Get("ok"), "tool_error"); }
+        Name(v, "message")?;
+        return QualityReport(command, false, List<Finding>(), v);
+    }
+    if (command != "api" && command != "quality" && command != "arch" && command != "diff") {
+        throw Invalid(v.Get("command"), "command");
+    }
+    if (!(v.Require("staticOnly")?).AsBool()?) { throw Invalid(v.Get("staticOnly"), "scope"); }
+    Shape(v.Require("policy")?, "object")?;
+    let inventory = v.Require("inventory")?;
+    Shape(inventory, "object")?;
+    let complete = (inventory.Require("complete")?).AsBool()?;
+    if (ok && !complete) { throw Invalid(inventory, "incomplete"); }
+    if (command == "quality") {
+        if (ok || Name(v, "release")? != "blocked") { throw Invalid(v, "release"); }
+        Shape(v.Require("gaps")?, "array")?;
+    }
+    let rows = v.Require("findings")?;
+    Shape(rows, "array")?;
+    var data = ListBuilder<Finding>();
+    var i = 0;
+    while (i < rows.Count()) {
+        let row = rows.At(i);
+        if ((row.Require("version")?).AsInt()? != 1) { throw Invalid(row.Get("version"), "version"); }
+        let blocking = (row.Require("blocking")?).AsBool()?;
+        let waived = (row.Require("waived")?).AsBool()?;
+        if (blocking && (waived || ok)) { throw Invalid(row, "blocking"); }
+        data.Add(Finding(Name(row, "id")?, Name(row, "target")?, Name(row, "subject")?,
+            Name(row, "reason")?, blocking, waived));
+        i += 1;
+    }
+    return QualityReport(command, ok, List<Finding>.From(move data), v);
+}

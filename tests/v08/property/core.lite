@@ -1,0 +1,162 @@
+import std.test as testing;
+import std.env;
+import std.io;
+import std.process;
+import propertycheck;
+
+int CheckRecords() {
+    let invalid: List<string> = [
+        "", "PV1|ok|1||", "PV1|ok|1||G1", "PV2|ok|1||G1.i,0",
+        "PV1|reject|1|aa|G1.i,0", "PV1|ok|0|aa|G1.i,0",
+        "PV1|ok|1|a|G1.i,0", "PV1|ok|1|zz|G1.i,0", "PV1|ok|01||G1.i,0",
+        "PV1|ok|1||G1.t,8", "PV1|ok|1||G1.s,-1", "PV1|ok|1||G1.y,256",
+        "PV1|ok|1||G1.b,2", "PV1|ok|1||G1.i", "PV1|ok|1||G1.i,1,2",
+        "PV1|ok|1||G1.i,2147483648", "PV1|ok|1||G1.i,-2147483649",
+        "PV1|ok|1||G1.i,-0", "PV1|ok|1||G1.i,é", "PV1|ok|1||G1.n,1\n\n"
+    ];
+    foreach (let raw in invalid) {
+        if (propertycheck.Read(raw).Valid) { return 10; }
+    }
+    if (!propertycheck.Read("PV1|ok|2||G1.i,-2147483648.i,2147483647\n").Valid) { return 11; }
+    if (propertycheck.Enough(64, 64, 0) || propertycheck.Enough(3, 3, 1) ||
+        propertycheck.Enough(4, 3, 3) || !propertycheck.Enough(3, 3, 2)) { return 12; }
+    let first = propertycheck.Read("PV1|ok|1|61|G1.i,7");
+    let wrong = propertycheck.Read("PV1|ok|1|62|G1.i,2");
+    let later = propertycheck.Read("PV1|ok|1||G1.i,7");
+    if (propertycheck.Reproduced(first, wrong, wrong.Tape) ||
+        propertycheck.Reproduced(first, later, first.Tape) ||
+        propertycheck.Reproduced(first, first, wrong.Tape)) { return 13; }
+    let candidates = propertycheck.Candidates("G1.i,-2147483648", 64);
+    if (candidates.Count != 33 || candidates[0] != "G1.i,0" ||
+        candidates[32] != "G1.i,-2147483647") { return 14; }
+    if (propertycheck.Candidates("G1.i,4", 0).Count != 0 ||
+        propertycheck.Candidates("G1.i,4", 1).Count != 1 ||
+        propertycheck.Candidates("G1.i,0.n", 64).Count != 0) { return 15; }
+    return 0;
+}
+
+int CheckGeneration() {
+    var i = 0;
+    while (i < 12) {
+        var g = testing.NewGenerator("p/m/P", "42", i + 4, "-");
+        let a = g.Int(-1, 2);
+        let b = g.Bool();
+        let c = g.Int(8, 10);
+        if (a != i % 3 - 1 || b != (i / 3 % 2 == 1) || c != i / 6 + 8) { return 20; }
+        if (!propertycheck.Read(g.Finish(3, "")).Valid) { return 21; }
+        i += 1;
+    }
+    var edges = testing.NewGenerator("p/m/P", "42", 1, "");
+    if (edges.Int(-2147483648, 2147483647) != 2147483646 || edges.Byte().ToInt() != 255 ||
+        edges.Bytes(2).Count != 2 || edges.Ints(2, 1, 4)[1] != 3) { return 22; }
+    if (edges.Finish(4, "A") != "PV1|ok|4|41|G1.i,2147483646.y,255.s,255,255.n,3,3") { return 23; }
+    let tape = "G1.t,5,6,3.s,255,0.b,0.i,-2";
+    var saved = testing.NewGenerator("p/m/P", "1", 97, tape);
+    if (saved.Text(3) != "中🚀\0" || saved.Bytes(2)[0].ToInt() != 255 ||
+        saved.Bool() || saved.Int(-2, 1) != -2) { return 24; }
+    if (saved.Finish(4, "") != $"PV1|ok|4||{tape}" || saved.Finish(4, "") != "invalid") { return 25; }
+    let malformed: List<string> = ["G1.y,0", "G1.i,2", "G1.i,0.i,1", "G1", "G1.i,-3"];
+    foreach (let input in malformed) {
+        var bad = testing.NewGenerator("p/m/P", "42", 0, input);
+        let unused = bad.Int(-2, 2);
+        if (bad.Finish(1, "") != "invalid") { return 26; }
+    }
+    var reject = testing.NewGenerator("p/m/P", "42", 0, "");
+    let draw = reject.Int(1, 2);
+    reject.Reject();
+    let record = propertycheck.Read(reject.Finish(0, ""));
+    if (!record.Valid || !record.Rejected || record.Checks != 0) { return 27; }
+    var badRange = testing.NewGenerator("p/m/P", "42", 0, "");
+    let invalid = badRange.Int(1, 1);
+    if (badRange.Finish(1, "") != "invalid") { return 28; }
+    var corpus = testing.NewGenerator("p/m/P", "42", 2, "");
+    if (corpus.Text(5) != "中🚀\0" || corpus.Bytes(3).Count != 3 ||
+        corpus.Finish(2, "") != "PV1|ok|2||G1.t,5,6,3.s,255,0,192") { return 29; }
+    return 0;
+}
+
+// The alternate assertion also fails on smaller inputs. Only the same
+// signature and a fresh observation of the requested values may advance.
+int Subject(string tape) {
+    var g = testing.NewGenerator("p/m/P", "42", 1, tape);
+    let n = g.Int(0, 20);
+    let items = g.Ints(6, 0, 10);
+    var found = false;
+    foreach (let x in items) { if (x >= 3) { found = true; } }
+    var signature = "other";
+    if (n >= 5 && found) { signature = "assert/P/start/gt/variant-1"; }
+    match (io.WriteLine(g.Finish(1, signature))) {
+        Ok => { return 1; }
+        Err(_) => { return 2; }
+    }
+}
+
+propertycheck.Result Run(string tape) {
+    let invalid = propertycheck.Read("");
+    match (env.ExecutablePath()) {
+        Err(_) => { return invalid; }
+        Ok(exe) => {
+            match (env.CurrentDirectory()) {
+                Err(_) => { return invalid; }
+                Ok(dir) => {
+                    let args: List<string> = [tape];
+                    let spec = process.RunSpec(exe, args, dir, process.Environment.Explicit,
+                        List<process.Variable>(), List<byte>(), 16384, 16384, 30000);
+                    match (process.Run(spec)) {
+                        Err(_) => { return invalid; }
+                        Ok(result) => {
+                            if (result.Stdout.Truncated || result.Stderr.Total != 0) { return invalid; }
+                            match (result.Termination) {
+                                process.Termination.TimedOut => { return invalid; }
+                                process.Termination.Exited(code) => { if (code != 1) { return invalid; } }
+                            }
+                            var out = StringBuilder();
+                            foreach (let value in result.Stdout.Bytes) {
+                                if (value > 127) { return invalid; }
+                                match (char.FromInt(value.ToInt())) {
+                                    Ok(c) => { out.Append($"{c}"); }
+                                    Err(_) => { return invalid; }
+                                }
+                            }
+                            return propertycheck.Read(string.From(move out));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+int CheckReplay() throws io.OutputError {
+    let first = Run("-");
+    if (!first.Valid || first.Tape != "G1.i,19.n,9,9,9,9,9,9" ||
+        !propertycheck.Reproduced(first, Run(first.Tape), first.Tape)) { return 30; }
+    io.WriteLine($"original {first.Tape} {first.Signature}")?;
+    var best = first.Tape;
+    var left = 64;
+    while (left > 0) {
+        let previous = best;
+        foreach (let candidate in propertycheck.Candidates(previous, left)) {
+            left -= 1;
+            let actual = Run(candidate);
+            io.WriteLine($"trial {candidate} {actual.Signature}")?;
+            if (!actual.Valid) { return 31; }
+            if (propertycheck.Reproduced(first, actual, candidate)) { best = candidate; break; }
+        }
+        if (best == previous) { break; }
+    }
+    if (best != "G1.i,5.n,3" || !propertycheck.Reproduced(first, Run(best), best)) { return 32; }
+    io.WriteLine($"replayed {best} remaining={left}")?;
+    return 0;
+}
+
+int Main(List<string> args) {
+    if (args.Count == 1) { return Subject(args[0]); }
+    let records = CheckRecords();
+    if (records != 0) { return records; }
+    let generation = CheckGeneration();
+    if (generation != 0) { return generation; }
+    let named = CheckNamed();
+    if (named != 0) { return named; }
+    return match (CheckReplay()) { Ok(code) => code, Err(_) => 33 };
+}

@@ -57,15 +57,47 @@ bool LlBuiltin(mut LlWriter e, check.CoreInput w, AbiPlan abi, string name, List
     }
     if (args.Count == 0) { return false; }
     let src = args[0].Place;
+    if (name == "EnumName" && args.Count == 1 && !MPresent(err)) {
+        let branches = check.MetadataBranches(w, w.Info(src.Type).Def);
+        if (branches.Count == 0 || w.Info(dest.Type).Name != "string") { return false; }
+        // Consume the receiver computed by the caller exactly once. The
+        // frozen declaration order is also the order of the payload-free tags.
+        let tag = e.Value(abi, src);
+        let done = e.Label();
+        let invalid = e.Label();
+        var labels = ListBuilder<string>();
+        e.Raw($"  switch i32 {tag}, label %{invalid} [\n");
+        foreach (let branch in branches) {
+            let label = e.Label();
+            e.Raw($"    i32 {labels.Count}, label %{label}\n");
+            labels.Add(label);
+        }
+        e.Line("]");
+        e.Raw($"{invalid}:\n");
+        e.Line("unreachable");
+        var i = 0;
+        foreach (let branch in branches) {
+            e.Raw($"{labels[i]}:\n");
+            LlText(mut e, w, abi, dest, branch.Name);
+            e.Line($"br label %{done}");
+            i += 1;
+        }
+        e.Raw($"{done}:\n");
+        return true;
+    }
     let kind = w.Info(src.Type).Name;
     var result = "";
-    if (name == "FromInt" && args.Count == 1 && MPresent(err)) {
+    if (MNumericMethod(name) && kind != "char" &&
+        !(name == "FromInt" && (w.Info(dest.Type).Name == "char" || w.Info(dest.Type).Name == "byte"))) {
+        LlNumeric(mut e, w, abi, name, args, dest, err);
+        return true;
+    } else if (name == "FromInt" && args.Count == 1 && MPresent(err)) {
         LlFromInt(mut e, w, abi, src, dest, err);
         return true;
     } else if (name == "Value" && (kind == "ByteError" || kind == "ScalarError")) {
         let field = LlBuiltinErrorValue(mut e, abi, src);
         result = e.Load("i32", field);
-    } else if (name == "ToInt" && (kind == "byte" || kind == "char")) {
+    } else if (name == "ToInt" && kind == "char") {
         result = LlPromote(mut e, abi, src);
     } else if (name == "Utf8Length" && kind == "char") {
         let scalar = e.Value(abi, src);

@@ -50,7 +50,7 @@ CallSignature CallPredefined(mut World w, CallContext ctx, ast.Node name, Ty exp
         w.Error(ctx.Target, "E1301", "view_requires_source", Absent());
     } else if (n == "None" || n == "InsertResult" || n == "Option" ||
         n == "StringView" || n == "Shared" || n == "this" || n == "byte" || n == "char" ||
-        n == "int" || n == "bool" || n == "void" || n == "string" || n == "Key" || n == "Equatable") {
+        IntegerType(NumericName(n)) || n == "NumericError" || n == "bool" || n == "void" || n == "string" || n == "Key" || n == "Equatable") {
         w.Error(ctx.Target, "E0108", "not_constructible", Absent());
     }
     return CallEmpty(-1);
@@ -71,6 +71,8 @@ CallSignature CallVariant(mut World w, Site at, Ty t, string name, bool called) 
         let variant = w.Get(def);
         let params = w.Get(info.Def).Params;
         payload = w.Types.Sub(variant.Type, params, info.Args);
+    } else if (info.Name == "NumericError" && (name == "Invalid" || name == "Overflow")) {
+        builtin = "NumericError." + name;
     } else if (info.Args.Count == 1 &&
                ((info.Name == "Option" && (name == "Some" || name == "None")) ||
                 (info.Name == "InsertResult" && (name == "Existing" || name == "Inserted")))) {
@@ -97,7 +99,7 @@ CallSignature CallStaticMethod(mut World w, CallContext ctx, ast.Node prefix, as
     let t = ParseType(mut w, ctx.At.File, prefix);
     let info = w.Types.Get(t);
     let n = info.Name;
-    if (w.Kind(info.Def) == "enum" || n == "Option" || n == "InsertResult") {
+    if (w.Kind(info.Def) == "enum" || n == "NumericError" || n == "Option" || n == "InsertResult") {
         return CallVariant(mut w, ctx.Target, t, name.Data, true);
     }
     if (!Known(t)) {
@@ -114,6 +116,13 @@ CallSignature CallStaticMethod(mut World w, CallContext ctx, ast.Node prefix, as
         let failure = w.Types.Basic(error);
         CallBind(mut w, ctx.Target, -1, builtin, List<int>(), "");
         return CallOperation(builtin, Unknown(), "read", [input], t) with { Throws = failure };
+    }
+    if (IntegerType(n)) {
+        let sig = NumericStatic(mut w, ctx, t, n, name.Data, builtin);
+        if (Known(sig.Result)) {
+            CallBind(mut w, ctx.Target, -1, builtin, List<int>(), "");
+            return sig;
+        }
     }
     if (name.Data == "From" && (n == "string" || n == "List" || n == "Set" || n == "Dictionary")) {
         var source = n + "Builder";
@@ -182,7 +191,8 @@ CallSignature CallBuiltinSignature(mut World w, Ty t, TypeInfo info, string name
     let number = w.Types.Basic("int");
     let nothing = w.Types.Basic("void");
     let flag = w.Types.Basic("bool");
-    if ((n == "char" || n == "byte") && name == "ToInt") {
+    if (IntegerType(n)) { return NumericMethod(mut w, t, n, name, id); }
+    if (n == "char" && name == "ToInt") {
         return CallOperation(id, t, "read", List<Ty>(), number);
     }
     if (n == "string" || n == "StringView") {

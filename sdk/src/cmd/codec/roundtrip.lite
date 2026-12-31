@@ -1,0 +1,21 @@
+import std.json;
+import protocol;
+
+string RoundTrip(json.Value root, int limit) throws json.Error {
+    let tag = (root.Require("schema")?).AsString()?;
+    if (tag == "lite.test-plan/1") { return protocol.WriteTestPlan(protocol.ReadTestPlan(root)?, limit)?; }
+    if (tag == "lite.test-result/1") { return protocol.WriteTestResult(protocol.ReadTestResult(root)?, limit)?; }
+    if (tag == "lite.replay/1") { return protocol.WriteReplayManifest(protocol.ReadReplayManifest(root)?, limit)?; }
+    if (tag == "lite.benchmark/1") { return protocol.WriteBenchmarkResult(protocol.ReadBenchmarkResult(root)?, limit)?; }
+    if (tag == "lite.quality/1") { return protocol.WriteQualityReport(protocol.ReadQualityReport(root)?, limit)?; }
+    if (tag == "lite.task/1") { return protocol.WriteAgentRequest(protocol.ReadAgentRequest(root)?, limit)?; }
+    if (tag == "lite.agent/1") { return protocol.WriteAgentResponse(protocol.ReadAgentResponse(root)?, limit)?; }
+    let at = root.Get("schema");
+    throw json.Problem("version", at.Path, at.Start, at.End, at.Line);
+}
+
+string Describe(json.Error error) {
+    return match (error) {
+        json.Error.Invalid(at) => $"{at.Code} {at.Path} [{at.Start},{at.End}) line {at.Line}"
+    };
+}

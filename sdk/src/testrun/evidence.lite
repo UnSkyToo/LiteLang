@@ -1,0 +1,123 @@
+import std.fs;
+import std.json;
+import protocol;
+
+unique mutable type Journal {
+    mut int Count;
+    mut int Failed;
+    mut int Blocked;
+    mut int NotRun;
+    mut int Peak;
+    mut bool Unstable;
+    mut bool Halt;
+    mut string Stop;
+    mut StringBuilder Rows;
+    mut StringBuilder Properties;
+    mut bool HasProperty;
+    mut SetBuilder<string> FailedInputs;
+}
+
+Journal NewJournal() {
+    return Journal(0, 0, 0, 0, 0, false, false, "", StringBuilder(), StringBuilder(), false, SetBuilder<string>());
+}
+
+protocol.ReplayManifest Manifest(Build b, Work w, string tape) {
+    var generator = "lite.static/1";
+    var input = w.Row.Id;
+    if (w.Row.Kind == "property") {
+        generator = "lite.generator/1";
+        input = tape;
+    }
+    return protocol.ReplayManifest(w.Row.Id, b.Plan.Snapshot, b.Toolchain, b.Program,
+        b.Registry, b.Inputs, b.S.Opt.Input, w.Sample, generator, Hex(input));
+}
+
+void Record(mut Journal log, Build b, Observation o) throws Fault {
+    let r = o.Result;
+    let w = o.Work;
+    let number = o.Number;
+    let name = $"{number}";
+    let dir = b.S.Dir;
+    let result = protocol.TestResult(b.S.Id, number, w.Row.Id, r.Status, r.Stage,
+        o.RunNs, r.Exit, name + ".stdout", name + ".stderr", r.Truncated, r.Reaped && o.Clean);
+    let raw = protocol.WriteTestResult(result, 1048576)?(Fault.Json);
+    var tape = o.Property.Tape;
+    if (w.Tape != "") { tape = w.Tape; }
+    let manifest = Manifest(b, w, tape);
+    let replay = protocol.WriteReplayManifest(manifest, 1048576)?(Fault.Json);
+    Save(dir, name + ".result.json", raw)?;
+    Save(dir, name + ".replay.json", replay)?;
+    let id = json.Quote(b.S.Id + "." + name);
+    let out = Digest(Join(dir, result.Stdout)?)?;
+    let err = Digest(Join(dir, result.Stderr)?)?;
+    var prop = "";
+    if (w.Row.Kind == "property") { prop = Digest(Join(dir, name + ".property")?)?; }
+    let proof = $"\"replay\":\"{Hash(replay)?}\",\"resultHash\":\"{Hash(raw)?}\",\"stdoutHash\":\"{out}\",\"stderrHash\":\"{err}\",\"propertyHash\":\"{prop}\"";
+    let timing = $"\"queueNs\":\"{o.QueueNs}\",\"prepareNs\":\"{o.PrepareNs}\",\"cleanupNs\":\"{o.CleanupNs}\"";
+    let identity = $"\"attempt\":{id},\"sample\":{w.Sample},\"role\":\"{w.Role}\",\"parent\":{w.Parent},\"completion\":{o.Completion}";
+    let streams = $"\"stdoutBytes\":{r.StdoutTotal},\"stderrBytes\":{r.StderrTotal}";
+    var coverageFile = "null";
+    if (o.Coverage != "") { coverageFile = json.Quote(o.Coverage); }
+    let cleanup = $"\"clean\":{o.Clean},\"reaped\":{r.Reaped},\"coverage\":{coverageFile},\"covered\":{o.Covered}";
+    let body = raw.SliceBytes(0, raw.ByteLength - 1);
+    if (log.Count > 0) { log.Rows.Append(","); }
+    log.Rows.Append($"{{{identity},{timing},{streams},{cleanup},{proof},\"result\":{body}}}");
+    log.Count += 1;
+    // A passing shrink proposal has a different input and is not a retry.
+    // Repeated executions of the same row and sample must retain instability.
+    if (w.Role == "test" || w.Role == "sample" || w.Role == "retry") {
+        let key = $"{w.Row.Id}:{w.Sample}";
+        if (r.Status == "failed" || r.Status == "crashed" || r.Status == "timeout") {
+            log.FailedInputs.Add(key);
+        } else if (r.Status == "passed" && log.FailedInputs.Contains(key)) {
+            log.Unstable = true;
+        }
+    }
+    if (!r.Reaped || !o.Clean) { log.Halt = true; log.Stop = "cleanup"; }
+    if (r.Status == "failed" || r.Status == "crashed" || r.Status == "timeout") {
+        log.Failed += 1;
+    } else if (r.Status == "not_run") { log.NotRun += 1; }
+    if (r.Status == "blocked" || r.Status == "cancelled" || !o.Covered || !r.Reaped || !o.Clean) {
+        log.Blocked += 1;
+    }
+}
+
+bool Stopped(mut Journal log, Session s) throws Fault {
+    if (log.Halt) { return true; }
+    let reason = Stop(s)?;
+    if (reason != "") { log.Halt = true; log.Stop = reason; }
+    return log.Halt;
+}
+
+string Summary(Build b, List<protocol.TestCase> rows, move Journal journal, string origin) throws Fault {
+    var log = move journal;
+    let o = b.S.Opt;
+    var status = "passed";
+    if (log.Blocked > 0 || log.NotRun > 0 || log.Count == 0 || log.Halt) { status = "blocked"; }
+    if (log.Stop == "timeout" || log.Stop == "cancelled") { status = log.Stop; }
+    if (log.Failed > 0) { status = "failed"; }
+    let selection = protocol.TestPlan(b.Plan.Project, b.Plan.Target, b.Plan.Snapshot, "", rows);
+    let selected = protocol.WriteTestPlan(selection, 1048576)?(Fault.Json);
+    let plan = selected.SliceBytes(0, selected.ByteLength - 1);
+    let scope = rows.Count == b.Plan.Cases.Count && o.Sample < 0 && origin == "";
+    let head = $"\"schema\":\"lite.test-run/1\",\"runId\":\"{b.S.Id}\",\"status\":\"{status}\",\"stop\":\"{log.Stop}\",\"origin\":{json.Quote(origin)}";
+    let build = $"\"compileNs\":\"{b.CompileNs}\",\"program\":\"{b.Program}\",\"toolchain\":\"{b.Toolchain}\",\"inputs\":\"{b.Inputs}\",\"registry\":\"{b.Registry}\"";
+    let limits = $"\"jobs\":{o.Jobs},\"peakJobs\":{log.Peak},\"budgetMs\":{o.Budget},\"timeoutMs\":{o.Timeout},\"inputSeed\":\"{o.Input}\",\"orderSeed\":\"{o.Order}\"";
+    let counts = $"\"attemptCount\":{log.Count},\"failures\":{log.Failed},\"blocked\":{log.Blocked},\"notRun\":{log.NotRun},\"unstable\":{log.Unstable}";
+    let args = Digest(Join(b.S.Dir, "args.json")?)?;
+    let full = Digest(Join(b.S.Dir, "plan.json")?)?;
+    let evidence = Digest(Join(Join(b.S.Dir, "build")?, "build.json")?)?;
+    let hashes = $"\"argsHash\":\"{args}\",\"planHash\":\"{full}\",\"buildHash\":\"{evidence}\"";
+    let Journal { Count: _, Failed: _, Blocked: _, NotRun: _, Peak: _, Unstable: _,
+        Halt: _, Stop: _, Rows: a, Properties: p, HasProperty: _, FailedInputs: _ } = move log;
+    let attempts = string.From(move a);
+    let properties = string.From(move p);
+    let elapsed = Elapsed(b.S.Start)?;
+    let data = $"{{{head},{build},{hashes},{limits},{counts},\"projectScope\":{scope},\"plan\":{plan},\"attempts\":[{attempts}],\"properties\":[{properties}],\"elapsedNs\":\"{elapsed}\",\"complete\":true}}\n";
+    // The last digest is the commit marker. A partial or oversized report
+    // never becomes a successful --report or --replay input.
+    json.Parse(data)?(Fault.Json);
+    Save(b.S.Dir, "report.json", data)?;
+    Save(b.S.Dir, "complete", Hash(data)? + "\n")?;
+    return data;
+}

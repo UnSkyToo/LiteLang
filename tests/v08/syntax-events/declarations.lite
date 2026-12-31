@@ -1,0 +1,11 @@
+/// 文档里的 @Resource("fake")
+@Category("中\n文")
+@Resource("fs")
+case first(1u8)
+case second(2u8)
+test void Run(byte x) { const u32 High = 1u32 << 31; }
+property void Prop() {}
+bench void Measure() {}
+@Derive(EnumName)
+pub enum Shade { Dark, Light }
+pub const u64 All = 0xffff_ffff_ffff_ffffu64;

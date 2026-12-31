@@ -25,8 +25,9 @@ unique mutable type ReportEvidence {
 void ReportExpect(World w, mut ReportEvidence evidence, int file, ast.Node node) {
     let tree = w.Project.Files[file].Tree;
     let at = At(file, node);
-    if (node.Kind == "Bind") {
-        let annotation = Part(tree, node, "annotation");
+    if (node.Kind == "Bind" || node.Kind == "Const") {
+        var annotation = Part(tree, node, "annotation");
+        if (node.Kind == "Const") { annotation = Part(tree, node, "type"); }
         if (annotation.Kind == "Invalid") { return; }
         let value = At(file, Part(tree, node, "value"));
         if (evidence.Wanted.Contains(value)) { evidence.Expected.Upsert(value, At(file, annotation)); }
@@ -268,6 +269,11 @@ ReportDiagnostic ReportSource(World w, Issue issue) {
     if (code == "E0005") { reason = "unexpected_token"; }
     if (code == "E0006") { reason = "nesting_limit"; }
     if (code == "E0007") { reason = "integer_range"; }
+    if (code == "E0011") { reason = "integer_prefix"; }
+    if (code == "E0012") { reason = "integer_digit"; }
+    if (code == "E0013") { reason = "integer_separator_repeated"; }
+    if (code == "E0014") { reason = "integer_separator_end"; }
+    if (code == "E0015") { reason = "integer_suffix"; }
     if (code == "E0103") { reason = "unresolved_name"; }
     if (code == "E0101") {
         reason = "duplicate_declaration";

@@ -1,0 +1,124 @@
+import std.io;
+import std.fs;
+import std.path;
+import std.generator;
+
+pub unique mutable type Generator {
+    mut generator.Generator Inner;
+
+    pub mut int Int(int min, int max) { return this.Inner.Int(min, max); }
+    pub mut bool Bool() { return this.Inner.Bool(); }
+    pub mut byte Byte() { return this.Inner.Byte(); }
+    pub mut string Text(int limit) { return this.Inner.Text(limit); }
+    pub mut List<byte> Bytes(int limit) { return this.Inner.Bytes(limit); }
+    pub mut List<int> Ints(int limit, int min, int max) { return this.Inner.Ints(limit, min, max); }
+    pub mut void Reject() { this.Inner.Reject(); }
+    pub mut string Finish(int checks, string signature) { return this.Inner.Finish(checks, signature); }
+}
+
+pub Generator NewGenerator(string id, string seed, int sample, string tape) {
+    return Generator(generator.New(id, seed, sample, tape));
+}
+
+// Context owns the outcome. The test only receives a mutable borrow.
+pub unique mutable type Context {
+    mut int Count;
+    mut string First;
+
+    pub int Checks() { return this.Count; }
+    pub string Signature() { return this.First; }
+    pub int Status() {
+        if (this.First == "") { return 0; }
+        return 1;
+    }
+
+    mut void Record(bool pass, string assertion, string site, string message) {
+        this.Count += 1;
+        if (pass) { return; }
+        if (this.First == "") { this.First = $"{assertion} {site}"; }
+        this.Log($"{assertion} {site} {message}");
+    }
+
+    pub mut void Log(string text) {
+        var end = text.ByteLength;
+        if (end > 1024) {
+            end = 1024;
+            while (!text.IsBoundary(end)) { end -= 1; }
+        }
+        match (io.WriteErrorLine(text.SliceBytes(0, end))) {
+            Ok => {}
+            Err(_) => { if (this.First == "") { this.First = "log output failed"; } }
+        }
+    }
+
+    pub mut void Fail(string message) { this.FailAt(message, ""); }
+    pub mut void FailAt(string message, string site) { this.Record(false, "Fail", site, message); }
+    pub mut void True(bool value) { this.TrueAt(value, ""); }
+    pub mut void TrueAt(bool value, string site) { this.Record(value, "True", site, "expected true"); }
+    pub mut void False(bool value) { this.FalseAt(value, ""); }
+    pub mut void FalseAt(bool value, string site) { this.Record(!value, "False", site, "expected false"); }
+    pub mut bool Require(bool value) { return this.RequireAt(value, ""); }
+    pub mut bool RequireAt(bool value, string site) {
+        this.Record(value, "Require", site, "precondition failed");
+        return value;
+    }
+
+    pub mut void Equal<borrow T>(T expected, T actual) where T : Equatable {
+        this.Record(expected == actual, "Equal", "", "values differ");
+    }
+    pub mut void EqualAt<borrow T>(T expected, T actual, string site) where T : Equatable {
+        this.Record(expected == actual, "Equal", site, "values differ");
+    }
+    pub mut void NotEqual<borrow T>(T expected, T actual) where T : Equatable {
+        this.Record(expected != actual, "NotEqual", "", "values match");
+    }
+    pub mut void NotEqualAt<borrow T>(T expected, T actual, string site) where T : Equatable {
+        this.Record(expected != actual, "NotEqual", site, "values match");
+    }
+    pub mut void SequenceEqual<T>(List<T> expected, List<T> actual) where T : Equatable {
+        this.SequenceEqualAt(expected, actual, "");
+    }
+    pub mut void SequenceEqualAt<T>(List<T> expected, List<T> actual, string site) where T : Equatable {
+        if (expected.Count != actual.Count) {
+            this.Record(false, "SequenceEqual", site, $"expected {expected.Count} items, got {actual.Count}");
+            return;
+        }
+        var i = 0;
+        while (i < expected.Count) {
+            if (expected[i] != actual[i]) {
+                this.Record(false, "SequenceEqual", site, $"difference at index {i}");
+                return;
+            }
+            i += 1;
+        }
+        this.Record(true, "", "", "");
+    }
+}
+
+pub Context Begin() { return Context(0, ""); }
+
+pub int Sample(string number) {
+    var i = 0;
+    var value = 0;
+    while (i < number.ByteLength) {
+        let digit = number.ByteAt(i) - b'0';
+        if (digit < 0 || digit > 9 || value > (2147483647 - digit) / 10) { return -1; }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    if (i == 0) { return -1; }
+    return value;
+}
+
+pub int Report(Context t, mut Generator g, string destination) {
+    let line = g.Finish(t.Checks(), t.Signature());
+    match (path.Parse(destination)) {
+        Err(_) => { return 4; }
+        Ok(file) => {
+            match (fs.WriteUtf8(file, line, fs.WriteMode.CreateNew)) {
+                Err(_) => { return 4; }
+                Ok => { return t.Status(); }
+            }
+        }
+    }
+}

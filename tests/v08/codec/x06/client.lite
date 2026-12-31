@@ -1,0 +1,40 @@
+import std.json;
+import model;
+
+model.Ticket ManualRead(json.Value v) throws json.Error {
+    let tag = (v.Require("Tag")?).AsString()?;
+    let ready = (v.Require("Ready")?).AsBool()?;
+    let n = (v.Require("Count")?).AsInt()?;
+    if (v.Count() != 3) { throw json.Problem("fields", "", v.Start, v.End, v.Line); }
+    return model.Ticket(tag, ready, n);
+}
+
+string ManualWrite(model.Ticket value) {
+    return $"{{\"Count\":{value.Count},\"Ready\":{value.Ready},\"Tag\":{json.Quote(value.Tag)}}}";
+}
+
+bool Agrees() throws json.Error {
+    let sample = json.Parse("{\"Tag\":\"甲\\n\",\"Ready\":true,\"Count\":-2147483648}")?;
+    let emitted = WriteTicket(ReadTicket(sample)?)?;
+    if (emitted != ManualWrite(ManualRead(sample)?)) { return false; }
+    foreach (let text in [
+        "{\"Tag\":\"a\",\"Ready\":true}",
+        "{\"Tag\":1,\"Ready\":true,\"Count\":0}",
+        "{\"Tag\":\"a\",\"Ready\":true,\"Count\":2147483648}",
+        "{\"Tag\":\"a\",\"Ready\":true,\"Count\":1,\"other\":0}"
+    ]) {
+        let bad = json.Parse(text)?;
+        match (ManualRead(bad)) { Ok(_) => { return false; } Err(_) => {} }
+        match (ReadTicket(bad)) { Ok(_) => { return false; } Err(_) => {} }
+    }
+    print(emitted);
+    print(SchemaTicket());
+    return true;
+}
+
+int Main() {
+    return match (Agrees()) {
+        Ok(ok) => { if (ok) { yield 0; } yield 1; },
+        Err(_) => 2
+    };
+}

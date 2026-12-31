@@ -1,0 +1,88 @@
+import semantics.check;
+
+string LlResize(mut LlWriter e, string from, string to, string input) {
+    let source = MWidth(from);
+    let dest = MWidth(to);
+    if (source == dest) { return input; }
+    var op = "zext";
+    if (source > dest) { op = "trunc"; }
+    else if (MSigned(from)) { op = "sext"; }
+    return e.Let($"{op} i{source} {input} to i{dest}");
+}
+
+// Only one output slot becomes live. The MIR TryCall owns the branch and
+// cleanup after this, just as it does for a throwing user function.
+void LlNumericResult(mut LlWriter e, AbiPlan abi, MPlace dest, MPlace err, string value, string bad) {
+    let ok = e.Label();
+    let fail = e.Label();
+    let done = e.Label();
+    e.Line($"br i1 {bad}, label %{fail}, label %{ok}");
+    e.Raw(ok + ":\n");
+    e.Put(abi, dest, value);
+    e.Line($"br label %{done}");
+    e.Raw(fail + ":\n");
+    e.Put(abi, err, "1");
+    e.Line($"br label %{done}");
+    e.Raw(done + ":\n");
+    e.Status = e.Let($"select i1 {bad}, i32 0, i32 1");
+}
+
+string LlOutOfRange(mut LlWriter e, string from, string to, string input) {
+    let source = MWidth(from);
+    let dest = MWidth(to);
+    if (MSigned(from) && !MSigned(to) && dest >= source) {
+        return e.Let($"icmp slt i{source} {input}, 0");
+    }
+    if (!MSigned(from) || !MSigned(to)) {
+        // For signed -> narrower unsigned this rejects negatives as well.
+        return e.Let($"icmp ugt i{source} {input}, {MMaximum(to)}");
+    }
+    let low = e.Let($"icmp slt i{source} {input}, -{MMinimumMagnitude(to)}");
+    let high = e.Let($"icmp sgt i{source} {input}, {MMaximum(to)}");
+    return e.Let($"or i1 {low}, {high}");
+}
+
+void LlNumeric(mut LlWriter e, check.CoreInput w, AbiPlan abi, string name,
+               List<MArg> args, MPlace dest, MPlace err) {
+    let src = args[0].Place;
+    let from = w.Info(src.Type).Name;
+    let to = w.Info(dest.Type).Name;
+    if (name == "ToString") { LlConvert(mut e, w, abi, dest, src); return; }
+    let x = e.Value(abi, src);
+    if (name == "Parse") {
+        let output = e.Ptr(abi, dest);
+        let error = e.Ptr(abi, err);
+        var width = MWidth(to);
+        if (MSigned(to)) { width = -width; }
+        e.Declare("declare i32 @lite_parse_integer(ptr, ptr, ptr, i32)");
+        let status = e.Let($"call i32 @lite_parse_integer(ptr {output}, ptr {error}, ptr {x}, i32 {width})");
+        e.Status = status;
+        return;
+    }
+    if (args.Count == 1) {
+        let converted = LlResize(mut e, from, to, x);
+        if (MPresent(err)) {
+            let bad = LlOutOfRange(mut e, from, to, x);
+            LlNumericResult(mut e, abi, dest, err, converted, bad);
+        } else { e.Put(abi, dest, converted); }
+        return;
+    }
+    let y = e.Value(abi, args[1].Place);
+    let ll = abi.Get(dest.Type).Ll;
+    let sign = LlSign(to);
+    var op = "add";
+    if (name == "CheckedSub" || name == "WrappingSub") { op = "sub"; }
+    if (name == "CheckedMul" || name == "WrappingMul") { op = "mul"; }
+    if (MChecked(name)) {
+        let pair = LlOverflow(mut e, sign + op, ll, x, y);
+        LlNumericResult(mut e, abi, dest, err, pair.Value, pair.Overflow);
+    } else if (MWrapping(name)) {
+        let value = e.Let($"{op} {ll} {x}, {y}");
+        e.Put(abi, dest, value);
+    } else {
+        let symbol = $"@llvm.{sign}add.sat.{ll}";
+        e.Declare($"declare {ll} {symbol}({ll}, {ll})");
+        let value = e.Let($"call {ll} {symbol}({ll} {x}, {ll} {y})");
+        e.Put(abi, dest, value);
+    }
+}

@@ -1,0 +1,188 @@
+import std.io;
+import std.fs;
+import std.process;
+import std.env;
+import std.path;
+import semantics.source;
+import json;
+import driver;
+
+void Archive(path.Path root, string name, Dictionary<string,string> files) throws Error {
+    let dir = path.Join(root, name)?(Error.Path);
+    fs.EnsureDirectory(dir)?(Error.Write);
+    foreach (let entry in files) {
+        let file = source.Absolute(dir, entry.Key)?(Error.Source);
+        if (let parent = path.Parent(file)) { fs.EnsureDirectory(parent)?(Error.Write); }
+        fs.WriteUtf8(file, entry.Value, fs.WriteMode.CreateNew)?(Error.Write);
+    }
+}
+
+void Fingerprints(mut StringBuilder text, Dictionary<string,string> files) throws Error {
+    foreach (let entry in files) {
+        let digest = fs.TextDigest(entry.Value)?(Error.Read);
+        text.Append($"{json.Quote(entry.Key)} {digest}\n");
+    }
+}
+
+string Snapshot(Plan plan, Request r) throws Error {
+    var text = StringBuilder();
+    text.Append($"lite.test-plan/1 {plan.Project} {plan.Target} {r.Kind} {r.Coverage}\n{plan.Cases}\n");
+    Fingerprints(mut text, plan.Inputs)?;
+    text.Append("generated\n");
+    Fingerprints(mut text, plan.Generated)?;
+    return fs.TextDigest(string.From(move text))?(Error.Read);
+}
+
+List<string> Command(Request r) {
+    var args = ListBuilder<string>();
+    foreach (let item in ["build", "--project", "lite.toml", "--target", "suite", "--jobs", "1",
+                          "--json", "--json-version", "2", "--debug", "none", "--linker", "lld",
+                          "--no-cache", "--reproducible"]) {
+        args.Add(item);
+    }
+    if (r.Coverage) {
+        args.Add("--coverage");
+        args.Add("--mir-opt");
+        args.Add("off");
+    }
+    args.Add("--profile");
+    if (r.Kind == "bench") {
+        args.Add("release");
+        args.Add("--optimize");
+        args.Add("speed");
+        args.Add("--no-gc");
+    } else { args.Add("dev"); }
+    return List<string>.From(move args);
+}
+
+// The legacy Windows child path includes a terminating UTF-16 NUL.
+pub string LaunchLimit(string owner, string projected) {
+    var units = 1;
+    var i = 0;
+    while (i < projected.ByteLength) {
+        let c = projected.CharAtByte(i);
+        i += c.Utf8Length;
+        units += 1;
+        if (c.ToInt() > 65535) { units += 1; }
+    }
+    if (units <= 260) { return ""; }
+    return $"{owner} Windows path requires {units} UTF-16 units including NUL (limit 260), projected {projected}";
+}
+
+pub string SuiteLimit(string owner, string root) {
+    return LaunchLimit(owner,root + "\\generated\\.lite\\s\\v-00000000000000000000000000000000\\t0\\program.exe");
+}
+
+string FailureStage(path.Path file) {
+    match (fs.ReadUtf8(file,16777216)) {
+        Err(_) => { return "build report unavailable"; }
+        Ok(raw) => {
+            match (json.Parse(raw)) {
+                Err(_) => { return "invalid build report"; }
+                Ok(report) => { return driver.BuildCause(report); }
+            }
+        }
+    }
+}
+
+string Build(Plan plan, Request r) throws Error {
+    let cwd = env.CurrentDirectory()?(Error.Environment);
+    let root = source.Absolute(cwd, r.Build)?(Error.Source);
+    let limit = SuiteLimit("test-plan/build",path.ToString(root));
+    if (limit != "") { throw Error.Invalid(limit); }
+    match (fs.IsReparsePoint(root)) {
+        Ok(_) => { throw Error.Invalid("build directory already exists"); }
+        Err(e) => {
+            match (e) {
+                fs.FsError.NotFound(_) => {}
+                fs.FsError.InvalidUtf8(_) => { throw Error.Read(e); }
+                fs.FsError.Denied(_) => { throw Error.Read(e); }
+                fs.FsError.WrongKind(_) => { throw Error.Read(e); }
+                fs.FsError.TooLarge(_) => { throw Error.Read(e); }
+                fs.FsError.InvalidLimit(_) => { throw Error.Read(e); }
+                fs.FsError.InvalidName => { throw Error.Read(e); }
+                fs.FsError.System(_) => { throw Error.Read(e); }
+            }
+        }
+    }
+    fs.EnsureDirectory(root)?(Error.Write);
+    Archive(root, "inputs", plan.Inputs)?;
+    Archive(root, "generated", plan.Generated)?;
+    let dir = path.Join(root, "generated")?(Error.Path);
+    let exe = env.ExecutablePath()?(Error.Environment);
+    var mode = "dev";
+    if (r.Kind == "bench") { mode = "bench"; }
+    if (r.Coverage) { mode = "coverage"; }
+    let spec = process.RunSpec(exe, ["test-plan","--internal-suite",mode], dir, process.Environment.Inherit,
+        List<process.Variable>(), List<byte>(), 16777216, 1048576, 1800000);
+    let result = process.Run(spec)?(Error.Process);
+    let file = path.Join(root, "build.json")?(Error.Path);
+    let outputBytes = result.Stdout.Bytes;
+    let errorBytes = result.Stderr.Bytes;
+    fs.WriteBytes(file, outputBytes[..], fs.WriteMode.CreateNew)?(Error.Write);
+    fs.WriteBytes(path.Join(root, "build.stderr")?(Error.Path), errorBytes[..], fs.WriteMode.CreateNew)?(Error.Write);
+    match (result.Termination) {
+        process.Termination.TimedOut => { throw Error.Invalid("test build timed out"); }
+        process.Termination.Exited(code) => {
+            if (code != 0 || result.Stdout.Truncated || result.Stderr.Truncated) {
+                throw Error.Invalid($"test build failed {code} {FailureStage(file)} generated={path.ToString(dir)}");
+            }
+        }
+    }
+    let report = json.Parse(fs.ReadUtf8(file, 16777216)?(Error.Read))?(Error.Json);
+    let output = report.Get("output").Text;
+    if (report.Get("ok").Raw() != "true" || report.Get("publication").Text != "published" || output == "") {
+        throw Error.Invalid("test build not published");
+    }
+    return path.ToString(source.Absolute(dir, output)?(Error.Source));
+}
+
+string Execute(List<string> args) throws Error {
+    let r = Options(args)?;
+    let plan = Create(r)?;
+    let snapshot = Snapshot(plan, r)?;
+    var output = "";
+    if (r.Build != "") { output = Build(plan, r)?; }
+    let head = $"{{\"cases\":{plan.Cases},\"output\":{json.Quote(output)},\"project\":{json.Quote(plan.Project)}";
+    return $"{head},\"schema\":\"lite.test-plan/1\",\"snapshot\":\"{snapshot}\",\"target\":{json.Quote(plan.Target)}}}";
+}
+
+string Describe(Error e) {
+    return match (e) {
+        Error.Invalid(text) => text,
+        Error.Source(s) => match (s) {
+            source.SourceError.Failure(why) => why,
+            source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 at {at.Start}"
+        },
+        Error.Environment(_) => "cannot resolve environment",
+        Error.Path(_) => "invalid path",
+        Error.Read(_) => "cannot read test input",
+        Error.Write(_) => "cannot create test build",
+        Error.Process(failure) => match (failure) {
+            process.ProcessError.Failed(f) => $"compiler process stage={f.Stage} system={f.Code}"
+        },
+        Error.Json(_) => "invalid build report"
+    };
+}
+
+pub int Run(List<string> args) {
+    // The child always reconstructs the same closed set of options. No
+    // paths, output names or extra switches can enter via this mode.
+    if (args.Count == 3 && args[1] == "--internal-suite" &&
+        (args[2] == "dev" || args[2] == "coverage" || args[2] == "bench")) {
+        return driver.BuildSuite(Command(Request("lite.toml","", "",args[2],args[2] == "coverage")));
+    }
+    var status = 0;
+    var message = "";
+    match (Execute(args)) {
+        Ok(text) => { message = text; }
+        Err(e) => {
+            status = 2;
+            message = $"{{\"error\":{json.Quote(Describe(e))},\"ok\":false}}";
+        }
+    }
+    return match (io.WriteLine(message)) {
+        Ok => match (io.FlushStdout()) { Ok => status, Err(_) => 2 },
+        Err(_) => 2
+    };
+}

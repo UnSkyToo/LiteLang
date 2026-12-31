@@ -1,0 +1,29 @@
+v4   Delta from tests/v03_protocol/nodes-v3.txt. Unlisted v3 rules still apply.
+Summary.version = 4. JSON Lines stays UTF-8 without BOM and uses LF.
+Ranges are half-open offsets in the original input, including BOM and CRLF.
+Every Node supplies kind, role, start, end and its immediate children count.
+Preorder is source order. Omit absent fields and roles. Keep repeated items.
+
+Const {flags=pub?} type:Type name:Name value:expression
+    File.decl or Block.stmt. A local never has pub. Span includes the
+    semicolon when present. An annotation may precede a File.decl.
+Annotation {text=rule} name:Name argument:(Name|String)
+    Role annotation. Span from @ through ). Name is the exact rule token.
+    String.value is decoded. The enclosing declaration starts at the first @.
+Case {text=label} arg:Argument*
+    Role case. Span from case through ). Arguments retain v3 mode and value.
+Function {flags} annotation:Annotation* case:Case* <v3 Function children>
+    Test flags are ["test"], ["property"] or ["bench"]. The declaration
+    spans annotations and case rows, if any, through the ordinary function.
+    Other top-level declarations likewise put annotation(s) before their
+    original children. This does not change Bind.annotation, a v3 type.
+Integer {text=raw spelling}
+    Include the radix prefix, separators, leading zeroes and suffix when
+    present. A minus sign stays its own Unary parent, including minima.
+Unary adds ~. Binary adds & | ^ << >>. FromEnd remains a separate node.
+Diagnostic adds integer lexical errors E0011 through E0015, recovery stop.
+
+The syntax stream describes parsed source before binding. No synthetic
+definitions, resource authorizations or constant evaluations are emitted.
+A /// comment is trivia, not an Annotation. Coordinates still count it.
+The event table applies to surviving nodes, including recovered trees.

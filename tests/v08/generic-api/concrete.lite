@@ -1,0 +1,8 @@
+interface Source { int Read(); }
+type Local : Source { pub int Read() { return 42; } }
+mutable type Node { mut Shared<Node>? Next; }
+type Other : Source {
+    pub int Read() { var p = shared Node(null); p.Next = p; return 9; }
+}
+int Read<T>(T source) where T : Source { return source.Read(); }
+int Main() { return Read(Local()); }

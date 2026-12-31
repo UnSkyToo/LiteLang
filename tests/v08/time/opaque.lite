@@ -1,0 +1,7 @@
+import std.time;
+
+int Main() {
+    let forged = time.Instant(0i64, 0i64, 1i64);
+    if (forged.Frequency() == 1i64) { return 1; }
+    return 0;
+}

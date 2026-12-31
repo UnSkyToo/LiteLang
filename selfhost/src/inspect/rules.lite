@@ -1,5 +1,6 @@
 // Public rule names and descriptions follow the v1/v2 offline catalogue.
 string RuleName(string code) {
+    if (let extended = Extended(code)) { return extended.Reason; }
     if (code == "E0000") { return "invalid_utf8"; }
     if (code == "E0001") { return "invalid_character"; }
     if (code == "E0002") { return "unterminated_string"; }
@@ -73,6 +74,10 @@ string RuleName(string code) {
 }
 
 string Message(string code, string reason) {
+    if (let extended = Extended(code)) { return extended.Text; }
+    if (reason == "shift_out_of_range") { return "移位量必须是非负 int，并且小于左操作数的位宽。"; }
+    if (reason == "unsigned_negation") { return "无符号整数不能使用负号。检查符号和预期值域。"; }
+    if (reason == "invalid_bit_operands") { return "位运算要求同宽同符号的整数，移位量必须是 int。"; }
     if (reason == "missing_token") { return "缺少必要的语法标记。"; }
     if (reason == "missing_capture") { return "闭包需要显式捕获外部变量。"; }
     if (code == "E0000") { return "源码必须是有效的 UTF-8，位置按原始字节计。"; }

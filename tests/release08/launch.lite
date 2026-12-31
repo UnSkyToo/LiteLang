@@ -1,0 +1,47 @@
+import std.env;
+import std.path;
+import std.process;
+
+bool Successful(process.RunResult result) {
+    if (result.Stdout.Total != 0 || result.Stderr.Total != 0) { return false; }
+    return match (result.Termination) {
+        process.Termination.Exited(code) => code == 42,
+        process.Termination.TimedOut => false
+    };
+}
+
+int Invoke(path.Path exe, path.Path cwd) throws process.ProcessError {
+    let probe = process.RunSpec(exe, ["child", path.ToString(exe), path.ToString(cwd), "空 格"],
+        cwd, process.Environment.Explicit, List<process.Variable>(), List<byte>(), 32, 32, 10000);
+    if (!Successful(process.Run(probe)?)) { return 1; }
+    let pending = process.Start(probe)?;
+    let done = process.Wait(move pending)?;
+    if (done.Cancelled || !Successful(done.Result)) { return 2; }
+    return 0;
+}
+
+int Main(List<string> args) {
+    let cwd = match (env.CurrentDirectory()) {
+        Ok(dir) => path.ToString(dir),
+        Err(_) => ""
+    };
+    if (args.Count == 4 && args[0] == "child") {
+        if (args[2] != cwd || args[3] != "空 格") { return 3; }
+        return match (env.ExecutablePath()) {
+            Ok(file) => { if (path.ToString(file) == args[1]) { yield 42; } yield 4; },
+            Err(_) => 5
+        };
+    }
+    if (args.Count != 1 || cwd == "") { return 6; }
+    let result = match (path.Parse(args[0])) {
+        Err(_) => 7,
+        Ok(exe) => match (path.Parse(cwd)) {
+            Err(_) => 8,
+            Ok(dir) => match (Invoke(exe, dir)) { Ok(code) => code, Err(_) => 9 }
+        }
+    };
+    return match (env.CurrentDirectory()) {
+        Ok(after) => { if (path.ToString(after) == cwd) { yield result; } yield 10; },
+        Err(_) => 11
+    };
+}

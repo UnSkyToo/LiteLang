@@ -1,0 +1,5 @@
+pub interface Source { fn() -> int Get(); }
+pub int Read<T>(T source) where T : Source {
+    let f = source.Get();
+    return f();
+}

@@ -1,0 +1,5 @@
+enum Fault { Empty }
+int Fetch() throws Fault { throw Fault.Empty; }
+int Main() {
+    return match (Fetch()) { Ok(n) => n, Err(_) => 7 };
+}

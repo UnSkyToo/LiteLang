@@ -1,5 +1,6 @@
 // Offline documentation. Rule text follows the diagnostic catalogue.
 import json;
+import inspect;
 
 string DescribeRule(string code, string reason, string rule, string good, string bad, string cost) {
     let examples = $"{{\"valid\":{json.Quote(good)},\"invalid\":{json.Quote(bad)}}}";
@@ -8,6 +9,9 @@ string DescribeRule(string code, string reason, string rule, string good, string
 }
 
 string Rule(string code) throws Failure {
+    if (let rule = inspect.Extended(code)) {
+        return DescribeRule(code, rule.Reason, rule.Text, rule.Valid, rule.Invalid, rule.Cost);
+    }
     if (code == "E0000") { return DescribeRule(code, "invalid_utf8", "源码必须是有效的 UTF-8，位置按原始字节计。", "中 (E4 B8 AD)", "E4 B8", "先确认原编码。替换无效字节可能损坏文本并改变偏移。"); }
     if (code == "E0001") { return DescribeRule(code, "invalid_character", "源码含无法识别的字符。检查运算符、空白和引号。", "let x = 1;", "let x = @;", "核对相邻词法单元，删除字符可能改变分词。"); }
     if (code == "E0002") { return DescribeRule(code, "unterminated_string", "字符串需要在同一行用双引号闭合。", "\"abc\"", "\"abc", "检查转义和闭合位置，避免把后续代码并入文本。"); }

@@ -1,0 +1,10 @@
+pub interface Source { int Read(); }
+
+int Internal<T>(T source) where T : Source {
+    print("reading");
+    return source.Read();
+}
+
+pub int Forward<T>(T source) where T : Source {
+    return Internal(source);
+}

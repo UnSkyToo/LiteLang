@@ -1,0 +1,2 @@
+{"Count":-2147483648,"Ready":true,"Tag":"甲\n"}
+{"additionalProperties":false,"properties":{"Count":{"maximum":2147483647,"minimum":-2147483648,"type":"integer"},"Ready":{"type":"boolean"},"Tag":{"type":"string"}},"required":["Tag","Ready","Count"],"type":"object"}

@@ -1,0 +1,87 @@
+import std.io;
+import std.fs;
+import std.path;
+
+mutable type Sink : io.Writer {
+    int Mode;
+    mut int Calls;
+
+    pub mut io.Progress Write(ListView<byte> data) {
+        this.Calls += 1;
+        if (this.Mode == 1) { return io.Progress(0, 0); }
+        if (this.Mode == 2 && this.Calls == 2) { return io.Progress(1, 123); }
+        if (this.Mode == 3) { return io.Progress(data.Count + 1, 0); }
+        if (data[0] != 64 + this.Calls) { return io.Progress(0, 999); }
+        return io.Progress(1, 0);
+    }
+}
+
+mutable type Empty : io.Reader {
+    pub mut io.Chunk ReadChunk(int maxBytes) throws io.StreamError {
+        return io.Chunk(List<byte>(), false);
+    }
+}
+
+int Short(ListView<byte> data) {
+    var ok = Sink(0, 0);
+    let all = io.WriteAll(mut ok, data);
+    if (all.Code != 0 || all.Written != 4 || ok.Calls != 4) { return 1; }
+    var zero = Sink(1, 0);
+    let stalled = io.WriteAll(mut zero, data);
+    if (stalled.Code != -1 || stalled.Written != 0 || zero.Calls != 1) { return 2; }
+    var partial = Sink(2, 0);
+    let error = io.WriteAll(mut partial, data);
+    if (error.Code != 123 || error.Written != 2 || partial.Calls != 2) { return 3; }
+    var invalid = Sink(3, 0);
+    let bad = io.WriteAll(mut invalid, data);
+    if (bad.Code != -2 || bad.Written != 0) { return 4; }
+    var empty = Empty();
+    match (io.Read(mut empty, 1)) { Ok(_) => { return 5; } Err(_) => {} }
+    return 0;
+}
+
+int Publish(path.Path file, ListView<byte> data) throws fs.WriteError {
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?;
+    let progress = io.WriteAll(mut writer, data[..2]);
+    if (progress.Code != 0 || progress.Written != 2) { return 6; }
+    writer.Flush()?;
+    match (fs.ReadBytes(file, 4)) { Ok(_) => { return 7; } Err(_) => {} }
+    writer.WriteBytes(data[2..])?;
+    let result = fs.CommitReport(move writer);
+    if (result.State != 1 || result.Code != 0 || result.CleanupCode != 0) { return 8; }
+    var next = fs.BeginWrite(file, fs.WriteMode.CreateOrReplace)?;
+    next.WriteUtf8("wrong")?;
+    let cancelled = fs.AbortReport(move next);
+    if (cancelled.State != 0 || cancelled.Code != 0 || cancelled.CleanupCode != 0) { return 9; }
+    return 0;
+}
+
+int Check(path.Path file, ListView<byte> data) throws fs.FsError {
+    var reader = fs.OpenReader(file)?;
+    match (reader.Read(0)) { Ok(_) => { return 10; } Err(_) => {} }
+    let a = reader.Read(2)?;
+    let b = reader.Read(200)?;
+    let eof = reader.Read(1)?;
+    fs.CloseReader(move reader)?;
+    if (a.Eof || b.Eof || !eof.Eof || eof.Bytes.Count != 0) { return 11; }
+    if (a.Bytes.Count != 2 || b.Bytes.Count != 2 || a.Bytes[0] != b'A' || a.Bytes[1] != b'B' ||
+        b.Bytes[0] != b'C' || b.Bytes[1] != b'D') { return 12; }
+    if (fs.FileDigest(file)? != fs.BytesDigest(data)? || fs.FileDigest(file)? != fs.TextDigest("ABCD")?) { return 13; }
+    return 0;
+}
+
+int Main() {
+    let data = [b'A', b'B', b'C', b'D'];
+    let code = Short(data[..]);
+    if (code != 0) { return code; }
+    match (path.Parse("stream.bin")) {
+        Err(_) => { return 90; }
+        Ok(file) => {
+            match (Publish(file, data[..])) {
+                Ok(status) => { if (status != 0) { return status; } }
+                Err(_) => { return 91; }
+            }
+            return match (Check(file, data[..])) { Ok(status) => status, Err(_) => 92 };
+        }
+    }
+}

@@ -133,12 +133,14 @@ unique mutable type Pool {
     }
 
     mut Ty Basic(string name) {
-        let info = this.Empty with { Name = name };
+        let info = this.Empty with { Name = NumericName(name) };
         return this.Intern(info);
     }
 
     mut Ty Make(string name, int def, List<Ty> args) {
-        let info = TypeInfo(name, def, args, "", this.Empty.Modes);
+        var canonical = name;
+        if (def < 0) { canonical = NumericName(name); }
+        let info = TypeInfo(canonical, def, args, "", this.Empty.Modes);
         return this.Intern(info);
     }
 
@@ -263,7 +265,7 @@ bool PoolShape(TypeInfo info) {
         name == "Set" || name == "SetBuilder" || name == "InsertResult" ||
         name == "Shared" || name == "Shared?") { return info.Args.Count == 1; }
     return info.Args.Count == 0 &&
-           (name == "void" || name == "int" || name == "byte" || name == "char" ||
+           (name == "void" || IntegerType(name) || name == "NumericError" || name == "char" ||
             name == "bool" || name == "string" || name == "StringView" || name == "StringBuilder" ||
             name == "ByteError" || name == "ScalarError" || name == "Key" || name == "Equatable");
 }

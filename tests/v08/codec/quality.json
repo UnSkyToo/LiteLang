@@ -1,0 +1,1 @@
+{"command":"quality","findings":[{"blocking":true,"id":"import","reason":"io","subject":"m","target":"app","version":1,"waived":false}],"gaps":["behavior"],"inventory":{"complete":true},"ok":false,"policy":{},"release":"blocked","schema":"lite.quality/1","staticOnly":true}

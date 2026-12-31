@@ -1,0 +1,8 @@
+/// @param x 与普通注释中的 @、1u32 和 >> 保留原始字节位置
+case Pass(int x) { let value: int = x; return value; }
+int Main() {
+    let data: List<List<int>> = [[1, 2, 3, 4]];
+    let line = data[0];
+    let text = "@Derive(EnumName) const u64 Max = 1u64;";
+    return line[1..4][^1];
+}

@@ -138,5 +138,5 @@ Request Batch(string name, bool noGc, int budget, string cursor, string identity
         i += 1;
     }
     return Request("query", inputs, noGc, 2, budget, cursor, identity + text,
-                   List<Ask>.From(move asks), doc.Get("targets").Raw());
+                   List<Ask>.From(move asks), doc.Get("targets").Raw(),false,name);
 }

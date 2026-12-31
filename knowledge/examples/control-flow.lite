@@ -1,0 +1,1 @@
+int Main() { while (true) { break; } return 0; }

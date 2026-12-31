@@ -1,0 +1,15 @@
+version = 1
+indent = 4
+brace = "same-line"
+width = 100
+max_fix_rounds = 1
+
+[lint]
+L1001 = "warning"
+L1002 = "warning"
+L1003 = "warning"
+L1004 = "warning"
+L2001 = "warning"
+L4001 = "warning"
+L4002 = "warning"
+L5001 = "warning"

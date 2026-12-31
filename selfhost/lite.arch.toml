@@ -1,0 +1,22 @@
+version = 1
+forbid_new_cycles = true
+
+[[rule]]
+id = "scanner.imports"
+modules = ["syntax.scanner"]
+allow_direct = ["std.ascii"]
+
+[[rule]]
+id = "scanner.output"
+modules = ["syntax.scanner"]
+forbid_effects = ["stdout", "stderr"]
+
+[[rule]]
+id = "frontend.platform"
+modules = ["syntax.scanner", "syntax.ast", "syntax.parse"]
+forbid_transitive = ["driver", "backend", "std.process", "std.fs"]
+
+[[rule]]
+id = "checker.independence"
+modules = ["cmd.checker", "cmd.resolver"]
+forbid_transitive = ["backend"]

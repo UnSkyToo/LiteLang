@@ -1,13 +1,20 @@
 #requires -Version 7.0
 # Only the kit builder needs a C compiler. Compile each runtime module independently.
 [CmdletBinding()]
-param([string]$Destination = "$PSScriptRoot/../target/toolchain")
+param([string]$Destination = "$PSScriptRoot/../target/toolchain", [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/toolchain/common.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $bin = Enter-LiteMsvc
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
-$stage = Join-Path $root ('target/v06/llvm/runtime-' + [guid]::NewGuid().ToString('N'))
+$work = Join-Path $root 'target/v06/llvm'
+if ($Isolated) {
+    # A new, private destination owns its build logs, lock and objects.
+    if (Test-Path -LiteralPath $output) { throw "Isolated destination already exists: $output" }
+    New-Item -ItemType Directory -Path $output | Out-Null
+    $work = $output
+}
+$stage = Join-Path $work ('runtime-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 $inputs = Get-ChildItem -LiteralPath "$root/runtime" -File | Where-Object Extension -In '.c','.h' | Sort-Object Name
 $sources = @($inputs | Where-Object Extension -EQ '.c' | ForEach-Object Name)
@@ -66,7 +73,7 @@ Write-LiteManifest "$stage/runtime.txt" $manifest
 New-Item -ItemType Directory -Path "$output/lib" -Force | Out-Null
 # Serialize installers in this checkout. Replace whole files and publish hashes last.
 # A concurrent link may briefly deny a rename. Never truncate a library in use.
-$lock = "$root/target/v06/llvm/runtime.lock"
+$lock = Join-Path $work 'runtime.lock'
 for ($i = 0; ; $i++) {
     try {
         $guard = [IO.File]::Open($lock, 'OpenOrCreate', 'ReadWrite', 'None')

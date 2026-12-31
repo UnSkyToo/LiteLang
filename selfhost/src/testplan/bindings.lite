@@ -1,0 +1,191 @@
+import semantics.check;
+import semantics.source;
+import syntax.ast;
+import json;
+
+type Baseline {
+    Dictionary<string,string> Files;
+    Dictionary<string,string> References;
+    Set<string> Modules;
+}
+
+void Validate(check.World world, string stage, Dictionary<string,string> origins, List<Row> rows) throws Error {
+    if (!check.ViewValid(world)) { throw Error.Invalid($"{stage} invalid analysis records"); }
+    if (!check.ViewCoverageOf(world).Failed) { return; }
+    foreach (let diag in check.ViewDiagnostics(world)) {
+        let at = diag.At;
+        var name = "";
+        let files = check.ViewProject(world).Files;
+        if (files.IsValidIndex(at.File)) { name = files[at.File].Path; }
+        if (let original = origins.TryGet(name)) {
+            name = original;
+            // Resolve generated call diagnostics to the registered source row,
+            // never present a generated offset as an offset in the original.
+            let tree = files[at.File].Tree;
+            foreach (let edge in check.Child(tree, tree.Root).Children) {
+                let decl = check.Child(tree, edge.Child);
+                if (decl.Location.Start > at.Start || decl.Location.End < at.End) { continue; }
+                let fn = check.Part(tree, decl, "name").Data;
+                foreach (let row in rows) {
+                    if (row.Wrapper == fn && row.Module == files[at.File].Module) {
+                        let span = row.Origin;
+                        throw Error.Invalid($"{stage} {name}:{span.Start}..{span.End} {row.Id} {diag.Code} {diag.Reason}");
+                    }
+                }
+            }
+        }
+        throw Error.Invalid($"{stage} {name}:{at.Start}..{at.End} {diag.Code} {diag.Reason}");
+    }
+    throw Error.Invalid($"{stage} analysis incomplete");
+}
+
+string Destination(check.World world, int def) {
+    if (def < 0) { return ""; }
+    let at = check.ViewLocation(world, def);
+    let file = check.ViewProject(world).Files[at.File];
+    return $"{file.Path}:{at.Start}:{at.End}";
+}
+
+string Reference(check.World world, int i) {
+    let binding = check.ViewUseBinding(world, i);
+    var value = $"{binding.Builtin}:{Destination(world, binding.Def)}";
+    foreach (let other in binding.Contracts) { value = $"{value}:{Destination(world, other)}"; }
+    return value;
+}
+
+Baseline Product(source.Project project) throws Error {
+    let world = check.Analyze(project, false, false);
+    Validate(world, "product", Dictionary<string,string>(), List<Row>())?;
+    var refs = DictionaryBuilder<string,string>();
+    var modules = SetBuilder<string>();
+    var files = DictionaryBuilder<string,string>();
+    var edits = SetBuilder<check.Site>();
+    var main = -1;
+    var i = 0;
+    while (i < check.ViewSymbolCount(world)) {
+        let symbol = check.ViewSymbolAt(world, i);
+        if (symbol.Kind == "function" && symbol.Name == "Main") {
+            main = i;
+            edits.Add(check.ViewLocation(world, i));
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewUseCount(world)) {
+        let use = check.ViewUseAt(world, i);
+        let name = project.Files[use.File].Path;
+        let key = $"{name}:{use.Start}:{use.End}:{use.Role}";
+        refs.TryAdd(key, Reference(world, i));
+        if (main >= 0 && check.ViewUseBinding(world, i).Def == main) {
+            edits.Add(check.Site(use.File, use.Start, use.End));
+        }
+        i += 1;
+    }
+    // Main cannot be imported. Give just the bound entry and its uses an
+    // equal-width private spelling. A collision fails ordinary name checking.
+    i = 0;
+    foreach (let file in project.Files) {
+        modules.Add(file.Module);
+        if (file.Module == "std.test" || file.Module == "std.bench" || file.Module == "std.generator") {
+            throw Error.Invalid($"product imports test-only module {file.Module}");
+        }
+        if (file.Module == "utentry") { throw Error.Invalid("utentry is reserved by the test harness"); }
+        if (file.Path != file.Module) {
+            var text = file.Text;
+            if (file.Module == project.Entries[0]) {
+                var b = StringBuilder();
+                var start = 0;
+                var p = 0;
+                while (p + 4 <= text.ByteLength) {
+                    if (text.ByteAt(p) == b'M' && edits.Contains(check.Site(i, p, p + 4))) {
+                        b.Append(text.SliceBytes(start, p));
+                        b.Append("UtM0");
+                        start = p + 4;
+                    }
+                    p += 1;
+                }
+                b.Append(text.SliceBytes(start, text.ByteLength));
+                text = string.From(move b);
+            }
+            files.Add(file.Path, text);
+        }
+        i += 1;
+    }
+    return Baseline(Dictionary<string,string>.From(move files), Dictionary<string,string>.From(move refs), Set<string>.From(move modules));
+}
+
+void Compare(check.World world, Baseline base) throws Error {
+    var count = 0;
+    var i = 0;
+    let files = check.ViewProject(world).Files;
+    while (i < check.ViewUseCount(world)) {
+        let use = check.ViewUseAt(world, i);
+        let name = files[use.File].Path;
+        let key = $"{name}:{use.Start}:{use.End}:{use.Role}";
+        if (let old = base.References.TryGet(key)) {
+            if (old != Reference(world, i)) { throw Error.Invalid($"product rebound {key}"); }
+            count += 1;
+        }
+        i += 1;
+    }
+    if (count != base.References.Count) { throw Error.Invalid("product reference set changed"); }
+}
+
+bool Assertion(check.World world, check.Invocation call) {
+    if (!call.Valid || call.Def < 0 || check.ViewKind(world, call.Def) != "method") { return false; }
+    let def = check.ViewLocation(world, call.Def);
+    if (check.ViewProject(world).Files[def.File].Module != "std.test" ||
+        check.ViewName(world, check.ViewDeclAt(world, call.Def).Owner) != "Context") { return false; }
+    let name = check.ViewName(world, call.Def);
+    return name == "Equal" || name == "NotEqual" || name == "True" || name == "False" ||
+           name == "Fail" || name == "Require" || name == "SequenceEqual";
+}
+
+void Locations(check.World world, int index, string path, ast.Node node, mut DictionaryBuilder<int,string> insert) {
+    let file = check.ViewProject(world).Files[index];
+    if (node.Kind == "Call") {
+        let at = check.At(index, node);
+        if (let call = check.ViewCall(world, at)) {
+            if (Assertion(world, call)) {
+                var site = $"{path}:{at.Start}..{at.End}";
+                foreach (let edge in node.Children) {
+                    if (edge.Role != "arg") { continue; }
+                    let arg = check.Child(file.Tree, edge.Child);
+                    let value = check.Part(file.Tree, arg, "value");
+                    let span = check.At(index, value);
+                    if (let info = check.ViewExpr(world, span)) {
+                        let expression = file.Text.SliceBytes(span.Start, span.End);
+                        site = $"{site} [{check.ViewDisplay(world, info.Type)}] {expression}";
+                    }
+                }
+                // Append one constant to the existing argument list. Keep the
+                // receiver, generic arguments and all user expressions intact.
+                insert.Add(call.Target.End, "At");
+                insert.Add(at.End - 1, ", " + json.Quote(site));
+            }
+        }
+    }
+    foreach (let child in node.Children) {
+        Locations(world, index, path, check.Child(file.Tree, child.Child), mut insert);
+    }
+}
+
+string Instrument(check.World world, int index, string path) {
+    let file = check.ViewProject(world).Files[index];
+    var insert = DictionaryBuilder<int,string>();
+    Locations(world, index, path, check.Child(file.Tree, file.Tree.Root), mut insert);
+    if (insert.Count == 0) { return file.Text; }
+    var b = StringBuilder();
+    var start = 0;
+    var i = 0;
+    while (i < file.Text.ByteLength) {
+        if (let addition = insert.TryGet(i)) {
+            b.Append(file.Text.SliceBytes(start, i));
+            b.Append(addition);
+            start = i;
+        }
+        i += 1;
+    }
+    b.Append(file.Text.SliceBytes(start, file.Text.ByteLength));
+    return string.From(move b);
+}

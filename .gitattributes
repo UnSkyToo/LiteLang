@@ -5,6 +5,7 @@
 *.lite text eol=lf
 *.rs text eol=lf
 *.c text eol=lf
+tools/v08/va/*.cs text eol=lf
 *.h text eol=lf
 *.py text eol=lf
 *.ps1 text eol=lf
@@ -13,3 +14,18 @@
 *.txt text eol=lf
 *.toml text eol=lf
 Cargo.lock text eol=lf
+# Retain the original v0.7 inputs when replaying the compatibility checks.
+tests/v07/actions/cases.jsonl text eol=lf
+tests/v07/constants/cases.jsonl text eol=lf
+tools/v07/va/Policy.cs text eol=lf
+tools/v07/va/Trace.cs text eol=lf
+# Keep the byte-oriented numeric fixtures identical on Windows checkouts.
+tests/v08/numbers/reject.tsv text eol=lf
+tests/v08/numbers/x07.tsv text eol=lf
+tests/v08/numeric-native/matrix.stdout text eol=lf
+# These external judges were sealed with a CRLF on the final line.
+# Keep the exact reviewed bytes so the portable V archive remains replayable.
+tools/v08/verify/cases.py -text !eol whitespace=trailing-space,space-before-tab,cr-at-eol
+tools/v08/verify/controls.py -text !eol whitespace=trailing-space,space-before-tab,cr-at-eol
+tools/v08/verify/facts.py -text !eol whitespace=trailing-space,space-before-tab,cr-at-eol
+tools/v08/verify/run.py -text !eol whitespace=trailing-space,space-before-tab,cr-at-eol

@@ -255,10 +255,33 @@ ast.NodeId Aggregate(mut Parser p, int start, string flags, bool variants) {
     return p.Make(kind, start, List<ast.Edge>.From(move edges), "", flags);
 }
 
+ast.NodeId ConstantDeclaration(mut Parser p, int start, int depth, string flags) {
+    p.Advance();
+    let ty = TypeRef(mut p, depth);
+    let name = Name(mut p, false, depth);
+    p.Need("=");
+    let value = Expression(mut p, depth, 1);
+    EndStatement(mut p);
+    let parts = [ast.Edge("type", ty), ast.Edge("name", name), ast.Edge("value", value)];
+    return p.Make(ast.NodeKind.ClientLabel("Const"), start, parts, "", flags);
+}
+
 ast.NodeId Declaration(mut Parser p) {
+    if (p.At("@")) { return MetadataDeclaration(mut p); }
+    if (p.At("case") && Identifier(p.Source, Peek(p))) {
+        var cursor = p.Cursor;
+        Read(p.Source, mut cursor);
+        if (Spells(p.Source, Read(p.Source, mut cursor), "(")) { return TestDeclaration(mut p); }
+    }
+    if ((p.At("test") || p.At("property") || p.At("bench")) && Spells(p.Source, Peek(p), "void")) {
+        return TestDeclaration(mut p);
+    }
     let start = p.Start();
     var flags = "";
     if (p.Eat("pub")) { flags = "pub"; }
+    if (p.At("const") && Identifier(p.Source, Peek(p))) {
+        return ConstantDeclaration(mut p, start, 1, flags);
+    }
     if (p.Eat("interface")) { return Interface(mut p, start, flags); }
     if (KeyModifier(p)) {
         flags = Flag(flags, "key");

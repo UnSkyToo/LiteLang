@@ -281,11 +281,25 @@ def main():
     if not __debug__:
         raise RuntimeError("verification requires assertions")
     cli = argparse.ArgumentParser()
-    cli.add_argument("--packages", action="store_true")
+    cli.add_argument("--packages", nargs="?", const="", metavar="DIRECTORY",
+                     help="review a pinned 0.8 package pair, or check the historical 0.7 workspace without a directory")
+    cli.add_argument("--receipt", help="approved SHA-256 of DIRECTORY/result.json")
+    cli.add_argument("--source", help="approved SHA-256 of the source manifest S")
+    cli.add_argument("--verdict", help="approved SHA-256 of the independent criteria V")
+    cli.add_argument("--require-current", action="store_true", help="also require the current packaged sources")
     args = cli.parse_args()
+    pins = (args.receipt, args.source, args.verdict)
+    if args.packages:
+        if not all(re.fullmatch("[0-9a-f]{64}", pin or "") for pin in pins):
+            cli.error("a package directory requires --receipt, --source and --verdict")
+    elif any(pin is not None for pin in pins) or args.require_current:
+        cli.error("approval hashes and --require-current require --packages DIRECTORY")
     files = source_files()
     result = {"repository": check_sources(files)}
     if args.packages:
+        from release08.review import review
+        result["package_review"] = review(Path(args.packages).resolve(strict=True), *pins, args.require_current)
+    elif args.packages == "":
         # Keep the historical v0.6 helpers above for their frozen fixtures.
         # A previous release in dist must never satisfy the current gate.
         from release07.seal import verify

@@ -1,0 +1,326 @@
+import std.env;
+import std.fs;
+import std.path;
+import std.process;
+import workspace;
+import json;
+import driver;
+import launcher;
+import testplan;
+
+type Evidence {
+    string Build;
+    string Behavior;
+    string Rows;
+    string Difference;
+}
+
+void Stage(workspace.Snapshot candidate, path.Path root) throws Fault {
+    fs.WriteUtf8(Relative(root,candidate.Entry,true)?,candidate.ManifestText,fs.WriteMode.CreateNew)?(Fault.Write);
+    foreach (let file in candidate.Project.Files) {
+        if (file.Path == file.Module) { continue; }
+        fs.WriteUtf8(Relative(root,file.Path,true)?,file.Text,fs.WriteMode.CreateNew)?(Fault.Write);
+    }
+}
+
+void Reopen(workspace.Snapshot snapshot, path.Path root) throws Fault {
+    let entry = path.ToString(Relative(root,snapshot.Entry,false)?);
+    let copy = workspace.Open(["--project",entry,"--all-targets"],snapshot.Options)?(Fault.Input);
+    if (copy.Content != snapshot.Content) { throw Fault.Invalid("candidate source mismatch"); }
+}
+
+int ExitCode(process.RunResult result) {
+    return match (result.Termination) { process.Termination.Exited(n) => n, process.Termination.TimedOut => -1 };
+}
+
+bool Timeout(process.RunResult result) {
+    return match (result.Termination) { process.Termination.Exited(_) => false, process.Termination.TimedOut => true };
+}
+
+process.RunResult Invoke(path.Path exe, List<string> args, path.Path root, bool tool) throws Fault {
+    var variables = ListBuilder<process.Variable>();
+    var timeout = 30000;
+    var limit = 1048576;
+    if (tool) {
+        timeout = 1800000;
+        limit = 67108864;
+        foreach (let key in ["SystemRoot","TEMP","TMP","LITE_TOOLCHAIN","COMPUTERNAME","PROCESSOR_IDENTIFIER"]) {
+            if (let value = env.Get(key)?(Fault.Environment)) { variables.Add(process.Variable(key,value)); }
+        }
+        // Preserve explicit settings, including a broken LIB, without
+        // silently selecting a different SDK for the isolated child.
+        if (let explicit = env.Get("LIB")?(Fault.Environment)) {
+            variables.Add(process.Variable("LIB", explicit));
+        } else if (let dirs = driver.LinkLibraries()) {
+            variables.Add(process.Variable("LIB", dirs));
+        }
+    }
+    let spec = process.RunSpec(exe,args,root,process.Environment.Explicit,List<process.Variable>.From(move variables),
+                               List<byte>(),limit,1048576,timeout);
+    return process.Run(spec)?(Fault.Launch);
+}
+
+string FirstDifference(process.Output observed, string expected, string stream) {
+    if (observed.Truncated) { return stream + "_truncated"; }
+    var i = 0;
+    while (i < expected.ByteLength && i < observed.Bytes.Count) {
+        if (observed.Bytes[i] != expected.ByteAt(i)) { return $"{stream}_byte_{i}"; }
+        i += 1;
+    }
+    if (expected.ByteLength != observed.Bytes.Count) { return $"{stream}_length_at_{i}"; }
+    return "";
+}
+
+string Observation(process.RunResult outcome, json.Value expected) {
+    if (Timeout(outcome)) { return "timeout"; }
+    if (Some(ExitCode(outcome)) != expected.Get("exit").Integer()) { return "exit_code"; }
+    let out = FirstDifference(outcome.Stdout,expected.Get("stdout").Text,"stdout");
+    if (out != "") { return out; }
+    return FirstDifference(outcome.Stderr,expected.Get("stderr").Text,"stderr");
+}
+
+string Attachment(process.Output output) {
+    let digits = "0123456789abcdef";
+    var b = StringBuilder();
+    var i = 0;
+    while (i < output.Bytes.Count && i < 128) {
+        let v = output.Bytes[i].ToInt();
+        let hi = v / 16;
+        let lo = v % 16;
+        b.Append(digits.SliceBytes(hi,hi+1));
+        b.Append(digits.SliceBytes(lo,lo+1));
+        i += 1;
+    }
+    let prefix = string.From(move b);
+    return $"{{\"total\":{output.Total},\"prefixHex\":\"{prefix}\",\"truncated\":{output.Truncated}}}";
+}
+
+string ReasonFromTool(json.Value report) {
+    if (report.Get("command").Text == "build") { return driver.BuildCause(report); }
+    let message = report.Get("message").Text;
+    let stage = report.Get("stage").Text;
+    if (message != "") {
+        if (stage == "") { return message; }
+        return stage + " " + message;
+    }
+    let attempts = report.Get("attempts");
+    var i = 0;
+    while (i < attempts.Count()) {
+        let item = attempts.At(i).Get("result");
+        if (item.Get("status").Text != "passed") {
+            return item.Get("id").Text + " " + item.Get("stage").Text;
+        }
+        i += 1;
+    }
+    return stage;
+}
+
+// Only read compiler-owned JSON. Raw program output is always bounded
+// and remains data, even if the program prints something resembling JSON.
+string FailedTool(process.RunResult run) {
+    if (Timeout(run)) { return "tool timeout"; }
+    if (run.Stdout.Truncated || run.Stderr.Truncated) { return "tool output truncated"; }
+    if (ExitCode(run) == 0) { return ""; }
+    match (launcher.Decode(run.Stdout)) {
+        Err(_) => { return "invalid tool output encoding"; }
+        Ok(raw) => {
+            match (json.Parse(raw)) {
+                Err(_) => { return "invalid tool report"; }
+                Ok(report) => { return ReasonFromTool(report); }
+            }
+        }
+    }
+}
+
+string ToolOutcome(string name, process.RunResult run) {
+    let detail = FailedTool(run);
+    let row = Outcome(name,run);
+    if (detail == "") { return row; }
+    return row.SliceBytes(0,row.ByteLength-1) + $",\"cause\":{Q(detail)}}}";
+}
+
+string FailureDetail(string code, process.RunResult run) {
+    let detail = FailedTool(run);
+    if (detail == "") { return code; }
+    return code + " " + detail;
+}
+
+string Outcome(string name, process.RunResult run) {
+    return $"{{\"stage\":{Q(name)},\"exit\":{ExitCode(run)},\"timeout\":{Timeout(run)}," +
+           $"\"stdout\":{Attachment(run.Stdout)},\"stderr\":{Attachment(run.Stderr)}}}";
+}
+
+json.Value DecodeBuild(path.Path root, process.Output data) throws Fault {
+    if (data.Truncated || data.Total != data.Bytes.Count) { throw Fault.Invalid("truncated build report"); }
+    let file = path.Join(root,"build.json")?(Fault.Path);
+    let bytes = data.Bytes;
+    fs.WriteBytes(file,bytes.View(0,bytes.Count),fs.WriteMode.CreateNew)?(Fault.Write);
+    let text = fs.ReadUtf8(file,67108864)?(Fault.Read);
+    return json.Parse(text)?(Fault.Parse);
+}
+
+Dictionary<string,json.Value> Oracle(string text, List<string> targets) throws Fault {
+    var cases = DictionaryBuilder<string,json.Value>();
+    if (text != "") {
+        let doc = json.Parse(text)?(Fault.Parse);
+        Keys(doc,["schema","cases","docs","benchFiles"])?;
+        let rows = doc.Get("cases");
+        if (Text(doc,"schema")? != "lite.expected/1" || rows.Kind != "array") { throw Fault.Invalid("invalid oracle"); }
+        var i = 0;
+        while (i < rows.Count()) {
+            let row = rows.At(i);
+            Keys(row,["target","exit","stdout","stderr"])?;
+            let target = Text(row,"target")?;
+            if (row.Get("exit").Integer() == None || row.Get("stdout").Kind != "string" || row.Get("stderr").Kind != "string" ||
+                !cases.TryAdd(target,row)) { throw Fault.Invalid("invalid or duplicate oracle"); }
+            i += 1;
+        }
+        if (cases.Count != targets.Count) { throw Fault.Invalid("oracle target count mismatch"); }
+        foreach (let name in targets) {
+            if (!cases.ContainsKey(name)) { throw Fault.Invalid("missing target oracle"); }
+        }
+    }
+    return Dictionary<string,json.Value>.From(move cases);
+}
+
+string Gates(path.Path exe, workspace.Snapshot base, path.Path root, mut ListBuilder<string> rows) throws Fault {
+    let manifest = base.Entry;
+    let old = path.ToString(Relative(base.Root,manifest,false)?);
+    let commands = [["fmt","--project",manifest,"--check","--json"],["lint","--project",manifest,"--json"],
+                    ["arch","--project",manifest,"--check","--base",old,"--json"],
+                    ["api","--project",manifest,"--compare",old,"--json"]];
+    var first = "";
+    foreach (let args in commands) {
+        let run = Invoke(exe,args,root,true)?;
+        rows.Add(ToolOutcome(args[0],run));
+        if (first == "" && (ExitCode(run) != 0 || run.Stdout.Truncated || run.Stderr.Truncated)) {
+            first = FailureDetail(args[0] + "_failed",run);
+        }
+    }
+    return first;
+}
+
+Evidence BuildAndRun(workspace.Snapshot base, workspace.Snapshot candidate, path.Path root, Controls controls,
+                     Dictionary<string,json.Value> cases, bool run, string mode) throws Fault {
+    Stage(candidate,root)?;
+    StageControls(controls,root)?;
+    Reopen(candidate,root)?;
+    let exe = env.ExecutablePath()?(Fault.Environment);
+    if (fs.FileDigest(exe)?(Fault.Read) != base.Tool) { throw Fault.Invalid("compiler changed"); }
+    var rows = ListBuilder<string>();
+    var difference = "";
+    var profile = "dev";
+    if (mode == "standard") {
+        difference = Gates(exe,base,root,mut rows)?;
+        if (run) {
+            let test = Regressions(exe,root,candidate.Entry,controls,mut rows)?;
+            if (difference == "") { difference = test; }
+        }
+    } else { profile = "release"; }
+    let args = ["build","--project",candidate.Entry,"--all-targets","--jobs","1","--linker","lld",
+                "--profile",profile,"--no-cache","--json","--json-version","2"];
+    let built = Invoke(exe,args,root,true)?;
+    if (ExitCode(built) != 0 || built.Stdout.Truncated || built.Stderr.Truncated) {
+        rows.Add(ToolOutcome("build",built));
+        if (difference == "") { difference = FailureDetail("build_failed",built); }
+        return Evidence("failed","not_run","[" + Join(List<string>.From(move rows)) + "]",difference);
+    }
+    let report = DecodeBuild(root,built.Stdout)?;
+    let outputs = report.Get("outputs");
+    if (report.Get("command").Text != "build" || report.Get("ok").Text != "true" ||
+        report.Get("publication").Text != "published" || report.Get("truncated").Text != "false" ||
+        outputs.Kind != "array" || outputs.Count() != candidate.Project.Targets.Count) {
+        throw Fault.Invalid("incomplete build report");
+    }
+    var seen = SetBuilder<string>();
+    var i = 0;
+    var behavior = "not_run";
+    let directory = path.ToString(root);
+    while (i < outputs.Count()) {
+        let row = outputs.At(i);
+        let target = Text(row,"target")?;
+        let output = Text(row,"output")?;
+        let digest = Text(row.Get("sha256"),"exe")?;
+        let at = directory.ByteLength;
+        if (!seen.Add(target) || row.Get("publication").Text != "published" ||
+            output != row.Get("artifacts").Get("exe").Text || output.ByteLength <= at + 1 ||
+            output.SliceBytes(0,at) != directory || (output.ByteAt(at) != b'\\' && output.ByteAt(at) != b'/')) {
+            throw Fault.Invalid("foreign build output");
+        }
+        let file = Relative(root,output.SliceBytes(at+1,output.ByteLength),false)?;
+        if (fs.FileDigest(file)?(Fault.Read) != digest) { throw Fault.Invalid("build digest mismatch"); }
+        let identity = Text(row.Get("toolchain"),"identity")?;
+        rows.Add($"{{\"stage\":\"build\",\"mode\":\"{mode}\",\"profile\":\"{profile}\",\"target\":{Q(target)},\"sha256\":{Q(digest)},\"toolchain\":{Q(identity)}}}");
+        if (run && cases.ContainsKey(target)) {
+            let result = Invoke(file,List<string>(),root,false)?;
+            rows.Add(Outcome(target,result));
+            let reason = Observation(result,cases[target]);
+            if (reason != "") {
+                behavior = "failed";
+                if (difference == "") { difference = target + "/" + reason; }
+            } else if (behavior != "failed") { behavior = "passed"; }
+            if (fs.FileDigest(file)?(Fault.Read) != digest) { throw Fault.Invalid("artifact changed"); }
+        }
+        i += 1;
+    }
+    foreach (let name in candidate.Project.Targets) {
+        if (!seen.Contains(name)) { throw Fault.Invalid("missing build target"); }
+    }
+    Reopen(candidate,root)?;
+    return Evidence("passed",behavior,"[" + Join(List<string>.From(move rows)) + "]",difference);
+}
+
+Evidence Matrix(Task task, workspace.Snapshot base, workspace.Snapshot candidate, string expected, bool run,
+                Controls controls, path.Path root) throws Fault {
+    let cases = Oracle(expected,candidate.Project.Targets)?;
+    let dir = path.Join(root,"dev")?(Fault.Path);
+    fs.EnsureDirectory(dir)?(Fault.Write);
+    let first = BuildAndRun(base,candidate,dir,controls,cases,run,"standard")?;
+    if (task.Doc.Get("profile").Text != "full" || first.Build != "passed" || first.Behavior != "passed") { return first; }
+    var rows = ListBuilder<string>();
+    rows.Add($"{{\"stage\":\"standard\",\"evidence\":{first.Rows}}}");
+    var difference = first.Difference;
+    var build = first.Build;
+    var behavior = first.Behavior;
+    foreach (let mode in ["release","old_clients"]) {
+        var source = candidate;
+        if (mode == "old_clients") { source = OldClients(base,candidate)?; }
+        let folder = path.Join(root,mode)?(Fault.Path);
+        fs.EnsureDirectory(folder)?(Fault.Write);
+        let result = BuildAndRun(base,source,folder,controls,cases,run,mode)?;
+        rows.Add($"{{\"stage\":\"{mode}\",\"evidence\":{result.Rows}}}");
+        if (result.Build != "passed") { build = result.Build; }
+        if (result.Behavior != "passed") { behavior = result.Behavior; }
+        if (difference == "" && result.Difference != "") { difference = mode + "/" + result.Difference; }
+    }
+    if (difference == "") { difference = Benchmarks(base,dir,root,controls,mut rows)?; }
+    return Evidence(build,behavior,"[" + Join(List<string>.From(move rows)) + "]",difference);
+}
+
+Evidence Exercise(Task task, workspace.Snapshot base, workspace.Snapshot candidate, string expected, bool run, Controls controls) throws Fault {
+    let cwd = env.CurrentDirectory()?(Fault.Environment);
+    let nonce = "00000000000000000000000000000000";
+    let projected = path.ToString(path.Join(cwd,"v" + nonce)?(Fault.Path));
+    if (controls.Tests && run) {
+        let root = projected + "\\dev\\.lite\\test-runs\\r-" + nonce + "\\build";
+        let error = testplan.SuiteLimit("agent/test/launch",root);
+        if (error != "") { throw Fault.Invalid(error); }
+    }
+    var mode = "dev";
+    if (task.Doc.Get("profile").Text == "full" && run) { mode = "old_clients"; }
+    let last = candidate.Project.Targets.Count - 1;
+    let name = projected + $"\\{mode}\\.lite\\build\\{nonce}\\v-{nonce}\\t{last}\\program.exe";
+    let boundary = testplan.LaunchLimit("agent/build/launch",name);
+    if (boundary != "") { throw Fault.Invalid(boundary); }
+    let temp = fs.CreateTempDirIn(cwd,"v")?(Fault.Temporary);
+    match (Matrix(task,base,candidate,expected,run,controls,temp.Path())) {
+        Ok(evidence) => {
+            fs.CloseTempDir(move temp)?(Fault.Temporary);
+            return evidence;
+        }
+        Err(error) => {
+            fs.CloseTempDir(move temp)?(Fault.Temporary);
+            throw error;
+        }
+    }
+}

@@ -51,7 +51,11 @@ void Launch(mut Report report, path.Path dir, Tools tools, string name, Tool too
     if (Digest(tool.File)? != tool.Digest) { throw Fault.Invalid($"{name} changed before launch"); }
     let spec = process.RunSpec(tool.File, args, dir, process.Environment.Explicit,
         tools.Environment, List<byte>(), 8192, 8192, 120000);
-    let command = $"\"stage\":\"{name}\",\"executable\":{Quote(path.ToString(tool.File))},\"argv\":{JsonArgs(args)}";
+    var command = $"\"stage\":\"{name}\",\"executable\":{Quote(path.ToString(tool.File))},\"argv\":{JsonArgs(args)}";
+    let original = tools.Files[name];
+    if (path.ToString(original.File) != path.ToString(tool.File) && ApprovedLlvm(name,original)) {
+        command = command + $",\"source_executable\":{Quote(path.ToString(original.File))},\"sha256\":{Quote(tool.Digest)}";
+    }
     match (process.Run(spec)) {
         Err(error) => {
             match (error) {
@@ -141,33 +145,94 @@ bool FinishLinkDirectory(path.Path folder, string identity, fs.TempError error) 
     return !Exists(folder)?;
 }
 
+// LLVM 20.1.8 can exit during startup even when CreateProcessW accepts
+// the extended image path. Count the image name in UTF-16, excluding NUL.
+bool LongImage(path.Path file) {
+    let text = path.ToString(file);
+    if (text.ByteLength < 260) { return false; }
+    var units = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.CharAtByte(i);
+        i += c.Utf8Length;
+        units += 1;
+        if (c.ToInt() > 65535) { units += 1; }
+    }
+    return units >= 260;
+}
+
+bool ApprovedLlvm(string name, Tool tool) {
+    let file = path.FileName(tool.File);
+    return (name == "opt" && file == "opt.exe" &&
+        tool.Digest == "19227bbaf391513217a6b547290427aac5c08f6eb00246935dc877c69a8f8ecb") ||
+        (name == "llc" && file == "llc.exe" &&
+        tool.Digest == "4137cec5a253d31c503118e84e49bb146b9828310f9fb1e8fe298960ca4544a6") ||
+        (name == "link" && file == "lld-link.exe" &&
+        tool.Digest == "6590ac0122cd5e11fcd05cc9cd5b7ad01cb89961487b9b81c4330fb59abcb5d9");
+}
+
+void LaunchLlvmCopy(mut Report report, path.Path dir, Tools tools, string name,
+                    List<string> args, path.Path folder) throws Fault {
+    let tool = tools.Files[name];
+    let copy = Join(folder,path.FileName(tool.File))?;
+    if (LongImage(copy)) { throw Fault.Invalid($"LLVM staging path exceeds 259 UTF-16 units: {path.ToString(copy)}"); }
+    // The approved lld-link.exe is larger than 64 MiB.
+    let data = fs.ReadBytes(tool.File,134217728)?(Fault.Read);
+    fs.WriteBytes(copy,data[..],fs.WriteMode.CreateNew)?(Fault.Write);
+    if (Digest(tool.File)? != tool.Digest) { throw Fault.Invalid($"{name} changed during staging"); }
+    // Launch verifies the private image against the original digest.
+    Launch(mut report,dir,tools,name,Tool(copy,tool.Digest),args)?;
+    if (Digest(copy)? != tool.Digest || Digest(tool.File)? != tool.Digest) {
+        throw Fault.Invalid($"{name} changed during execution");
+    }
+}
+
 void Invoke(mut Report report, Build build, path.Path dir, Tools tools, string name, List<string> args) throws Fault {
     let tool = tools.Files[name];
-    if (name != "link" || !tools.Files.ContainsKey("dep.link.msvcp140.dll") ||
-        !Exists(Join(Parent(tool.File)?, "vctip.exe")?)?) {
+    let llvm = name == "opt" || name == "llc" || (name == "link" && build.Args.Value("--linker","msvc") == "lld");
+    let stage = llvm && LongImage(tool.File);
+    if (!stage && (name != "link" || !tools.Files.ContainsKey("dep.link.msvcp140.dll") ||
+        !Exists(Join(Parent(tool.File)?, "vctip.exe")?)?)) {
         Launch(mut report, dir, tools, name, tool, args)?;
         return;
     }
-    report.Stage = "link";
+    report.Stage = name;
+    if (stage && (!ApprovedLlvm(name,tool) || Digest(tool.File)? != tool.Digest)) {
+        throw Fault.Invalid($"unapproved or changed LLVM image for {name}: {path.ToString(tool.File)}");
+    }
     // A second random directory below <channel>/<generation>/tN pushes
     // link.exe or its DLLs past MAX_PATH in ordinary Cargo client trees.
     // Sibling staging preserves the private handle, job and hash checks.
-    let bin = fs.CreateTempDirIn(Join(build.Root, ".lite")?, "msvc-")?(Fault.Temp);
+    var prefix = "msvc-";
+    if (stage) { prefix = "l"; }
+    let bin = fs.CreateTempDirIn(Join(build.Root, ".lite")?, prefix)?(Fault.Temp);
     let folder = bin.Path();
     let identity = fs.FileIdentity(folder)?(Fault.Read);
     var failed: Fault? = None;
-    match (IsolatedLink(mut report, dir, tools, bin.Path(), args)) {
-        Ok => {}
-        Err(e) => { failed = Some(e); }
+    if (stage) {
+        match (LaunchLlvmCopy(mut report,dir,tools,name,args,folder)) {
+            Ok => {}
+            Err(e) => { failed = Some(e); }
+        }
+    } else {
+        match (IsolatedLink(mut report, dir, tools, folder, args)) {
+            Ok => {}
+            Err(e) => { failed = Some(e); }
+        }
     }
     if (report.Keep) {
         fs.KeepTempDir(move bin)?(Fault.Temp);
+        if (stage) { report.Cleanup = $"kept {path.ToString(folder)}"; }
     } else {
         match (fs.CloseTempDir(move bin)) {
             Ok => {}
             Err(e) => {
-                report.Stage = "link_cleanup";
+                report.Stage = name + "_cleanup";
                 report.Cleanup = Describe(Fault.Temp(e));
+                if (stage) {
+                    if (let problem = failed) { report.Stage = name; throw problem; }
+                    throw Fault.Temp(e);
+                }
                 if (!FinishLinkDirectory(folder, identity, e)?) { throw Fault.Temp(e); }
                 let key = FileHelperDigest();
                 report.Detail = report.Detail + $",\"link_cleanup\":{{\"retry\":145,\"helper\":\"{key}\",\"closed\":true}}";

@@ -1,0 +1,7 @@
+pub interface Source { int Read(); }
+mutable type Node { mut Shared<Node>? Next; }
+pub int Read<T>(T source) where T : Source {
+    var p = shared Node(null);
+    p.Next = p;
+    return source.Read();
+}

@@ -1,4 +1,3 @@
-import syntax.ast;
 
 // Each selected entry owns a fresh graph. Keys use declaration and pool
 // identities, never source display names, receiver spellings or call sites.

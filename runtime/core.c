@@ -22,14 +22,26 @@ void lite_panic(int32_t line, int32_t column, int32_t kind) {
 }
 
 #ifdef LITE_TEST
-static uint64_t calls;
-static uint64_t live;
+// Background process pumps allocate byte buffers. They never access Lite
+// values or list reference counts. Only these two probes are shared.
+#ifdef _WIN32
+#include <intrin.h>
+static volatile __int64 calls, live;
+#define COUNT_UP(value) ((void)_InterlockedIncrement64(&(value)))
+#define COUNT_DOWN(value) ((void)_InterlockedDecrement64(&(value)))
+#define COUNT_READ(value) ((uint64_t)_InterlockedCompareExchange64(&(value), 0, 0))
+#else
+static uint64_t calls, live;
+#define COUNT_UP(value) (++(value))
+#define COUNT_DOWN(value) (--(value))
+#define COUNT_READ(value) (value)
+#endif
 static uint64_t copied;
 static uint64_t list_copies;
 static uint64_t list_retains;
 static uint64_t list_releases;
 
-uint64_t lite_test_allocations(void) { return calls; }
+uint64_t lite_test_allocations(void) { return COUNT_READ(calls); }
 uint64_t lite_test_copied_bytes(void) { return copied; }
 void lite_test_note_copy(uint64_t len) { copied += len; }
 
@@ -53,7 +65,7 @@ void lite_report(void) {
     if (report_enabled("LITE_TEST_LIST"))
         fprintf(stderr, "lite:list copies=%llu retains=%llu releases=%llu\n",
                 list_copies, list_retains, list_releases);
-    fprintf(stderr, "lite:alloc calls=%llu live=%llu\n", calls, live);
+    fprintf(stderr, "lite:alloc calls=%llu live=%llu\n", COUNT_READ(calls), COUNT_READ(live));
 }
 #endif
 
@@ -67,8 +79,8 @@ static void copy_text(unsigned char *dest, const void *src, uint64_t len) {
 
 void *lite_resize(void *p, uint64_t bytes) {
 #ifdef LITE_TEST
-    ++calls;
-    if (!p) ++live;
+    COUNT_UP(calls);
+    if (!p) COUNT_UP(live);
 #endif
     void *result = realloc(p, bytes ? bytes : 1);
     if (!result) fail("out of memory");
@@ -81,7 +93,7 @@ void *lite_alloc(uint64_t bytes) {
 
 void lite_free(void *p) {
 #ifdef LITE_TEST
-    if (p) --live;
+    if (p) COUNT_DOWN(live);
 #endif
     free(p);
 }

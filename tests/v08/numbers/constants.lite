@@ -1,0 +1,29 @@
+enum Color { Red, Blue }
+
+pub const u64 All = Top | (Top - 1u64);
+const u64 Top = 1u64 << 63;
+const int Small = -2_147_483_648i32;
+const i64 Large = -9_223_372_036_854_775_808i64;
+const i64 Minus = Large >> 63;
+const u32 Word = u32.LowBits(All);
+const byte Mask = ~0x0fu8;
+const bool Safe = true || (1u64 / 0u64 == 0u64);
+const bool Ordered = All > Top && Minus < 0i64;
+const Color Chosen = Color.Red;
+const string Label = "原" + "始";
+const char Mark = '标';
+const bool Same = Mark > 'A' && Label == "原始" && Chosen == Color.Red;
+
+int Main() {
+    const i64 Quotient = -17i64 / 5i64;
+    const i64 Remainder = -17i64 % 5i64;
+    const u64 Saturated = All.SaturatingAdd(1u64);
+    const u32 Wrapped = Word.WrappingMul(Word);
+    const int Pattern = int.FromBits(Word);
+    if (All != 18446744073709551615u64 || Mask != 240u8) { return 1; }
+    if (Small != -2147483648 || Large != -9223372036854775808i64 || Minus != -1i64) { return 2; }
+    if (Quotient != -3i64 || Remainder != -2i64 || Pattern != -1) { return 3; }
+    if (Saturated != All || Wrapped != 1u32 || !Safe || !Ordered) { return 4; }
+    if (!Same || Chosen != Color.Red || Label != "原始" || Mark != '标') { return 5; }
+    return 0;
+}

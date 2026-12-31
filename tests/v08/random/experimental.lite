@@ -1,0 +1,130 @@
+// X09 only. A bounded logical checkpoint trades O(draws) restart time for
+// avoiding a public raw-state constructor. Count raw words, including retries.
+import std.random;
+
+type Checkpoint {
+    random.Identity Id;
+    int Words;
+}
+
+enum TrialError { Invalid, Limit, Source(random.RandomError) }
+
+unique mutable type Cursor {
+    random.Identity Id;
+    mut random.Rng Source;
+    mut int Words;
+
+    mut u32 Draw() throws TrialError {
+        if (this.Words >= 4096) { throw TrialError.Limit; }
+        this.Words += 1;
+        return this.Source.NextU32();
+    }
+
+    Checkpoint Save() {
+        return Checkpoint(this.Id, this.Words);
+    }
+
+    mut int Weighted(List<int> weights) throws TrialError {
+        var total = 0;
+        foreach (let weight in weights) {
+            if (weight < 0 || weight > 2147483647 - total) { throw TrialError.Invalid; }
+            total += weight;
+        }
+        if (total == 0) { throw TrialError.Invalid; }
+        let size = total.ToI64();
+        let limit = 4294967296i64 - (4294967296i64 % size);
+        var word = this.Draw()?;
+        while (word.ToI64() >= limit) { word = this.Draw()?; }
+        var ticket = int.LowBits(word.ToI64() % size);
+        var i = 0;
+        while (i < weights.Count) {
+            if (ticket < weights[i]) { return i; }
+            ticket -= weights[i];
+            i += 1;
+        }
+        throw TrialError.Invalid;
+    }
+}
+
+Cursor Restore(Checkpoint point) throws TrialError {
+    if (point.Words < 0 || point.Words > 4096) { throw TrialError.Limit; }
+    match (random.Derive(point.Id)) {
+        Err(error) => { throw TrialError.Source(error); }
+        Ok(stream) => {
+            var rng = stream.Open();
+            var i = 0;
+            while (i < point.Words) {
+                rng.NextU32();
+                i += 1;
+            }
+            return Cursor(point.Id, move rng, point.Words);
+        }
+    }
+}
+
+Checkpoint Field(string field) {
+    let id = random.Identity(random.Seed(42u64), random.Purpose.Input,
+                             "demo", "sort.Less", field, "v1", 0u64);
+    return Checkpoint(id, 0);
+}
+
+List<int> Weights(int left, int right) {
+    var data = ListBuilder<int>();
+    data.Add(left);
+    data.Add(0);
+    data.Add(right);
+    return List<int>.From(move data);
+}
+
+int Kind(TrialError error) {
+    return match (error) {
+        TrialError.Invalid => 1,
+        TrialError.Limit => 2,
+        TrialError.Source(_) => 3
+    };
+}
+
+int Invalid(mut Cursor cursor, int left, int right) {
+    return match (cursor.Weighted(Weights(left, right))) {
+        Err(error) => Kind(error),
+        Ok(_) => 0
+    };
+}
+
+int Run() throws TrialError {
+    var cursor = Restore(Field("行"))?;
+    if (Invalid(mut cursor, 0, 0) != 1 || Invalid(mut cursor, -1, 1) != 1 ||
+        Invalid(mut cursor, 2147483647, 1) != 1 || cursor.Save().Words != 0) { return 1; }
+
+    // Before the checkpoint: 2901442715 is rejected for total 1431655766,
+    // then 1808245524 yields ticket 376589758.
+    let weights = Weights(376589758, 1055066008);
+    if (cursor.Weighted(weights)? != 2) { return 2; }
+    let saved = cursor.Save();
+    if (saved.Words != 2) { return 3; }
+    var other = Restore(Field("extra"))?;
+    let a = other.Draw()?;
+    let b = other.Draw()?;
+    var replay = Restore(saved)?;
+    if (replay.Draw()? != 2817338756u32 || cursor.Draw()? != 2817338756u32) { return 4; }
+    var reordered = Restore(Field("extra"))?;
+    if (a != reordered.Draw()? || b != reordered.Draw()?) { return 5; }
+    if (cursor.Weighted(Weights(4, 0))? != 0) { return 6; }
+    match (Restore(Checkpoint(saved.Id, 4097))) {
+        Ok(_) => { return 7; }
+        Err(error) => { if (Kind(error) != 2) { return 8; } }
+    }
+    var exhausted = Restore(Checkpoint(saved.Id, 4096))?;
+    match (exhausted.Draw()) {
+        Ok(_) => { return 9; }
+        Err(error) => { if (Kind(error) != 2) { return 10; } }
+    }
+    return 0;
+}
+
+int Main() {
+    return match (Run()) {
+        Ok(code) => code,
+        Err(error) => 20 + Kind(error)
+    };
+}

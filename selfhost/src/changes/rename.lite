@@ -111,6 +111,7 @@ int RenameAnalyze(RenameRequest r, workspace.Snapshot base) throws source.Source
     if (selected < 0) { return RenameRefuse(r,header,fields,"no_unique_user_declaration")?; }
     let d = check.ViewSymbolAt(w,selected);
     let symbol = RenameSymbol(base,w,selected);
+    if (d.Public && d.Kind == "function") { header = header with { External = "unverified" }; }
     fields = fields + $",\"symbol\":{symbol}";
     if (!RenameSupported(w,selected,r.To)) { return RenameRefuse(r,header,fields,"unsupported_declaration")?; }
     if (d.Name == r.To) { return RenameRefuse(r,header,fields,"unchanged_name")?; }
@@ -142,6 +143,7 @@ int RenameAnalyze(RenameRequest r, workspace.Snapshot base) throws source.Source
 
     var blocked = ListBuilder<string>();
     if (!base.Complete) {
+        header = header with { Blocks = "\"unselected_targets\"," };
         var missing = ListBuilder<string>();
         foreach (let name in base.Available) {
             if (name != base.Project.Targets[0]) { missing.Add(name); }
@@ -150,9 +152,11 @@ int RenameAnalyze(RenameRequest r, workspace.Snapshot base) throws source.Source
         blocked.Add($"{{\"reason\":\"unselected_targets\",\"targets\":{omitted}}}");
     }
     if (d.Public && d.Kind == "function") {
-        fields = fields + ",\"external_callers\":\"unverified\"";
+        if (!r.Agent) { fields = fields + ",\"external_callers\":\"unverified\""; }
         if (!base.Project.Manifest) { blocked.Add("{\"reason\":\"public_function_requires_project\"}"); }
         else if (!r.AllowPublic) { blocked.Add("{\"reason\":\"public_confirmation_required\",\"option\":\"--allow-public\"}"); }
+        if (!base.Project.Manifest) { header = header with { Blocks = header.Blocks + "\"public_function_requires_project\"," }; }
+        else if (!r.AllowPublic) { header = header with { Blocks = header.Blocks + "\"public_confirmation_required\"," }; }
     }
     let allowed = blocked.Count == 0;
     let reasons = ImpactJoin(List<string>.From(move blocked));

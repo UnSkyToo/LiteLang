@@ -1,0 +1,6 @@
+[project]
+name = "pv"
+source = "src"
+
+[targets]
+app = "app"

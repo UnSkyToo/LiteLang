@@ -1,0 +1,11 @@
+import std.binary;
+
+int Read(ListView<byte> data) {
+    return binary.ReadU16LE(data, 0);
+}
+
+int Main() {
+    let bytes = [b'A', b'B'];
+    print($"{Read(bytes[..])} {Read(bytes[1..])}");
+    return 0;
+}

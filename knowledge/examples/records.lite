@@ -1,0 +1,7 @@
+enum Mode { On, Off }
+type Lamp { Mode State; }
+int Main() {
+    let x = Lamp(Mode.On);
+    let value = x.State;
+    return 0;
+}

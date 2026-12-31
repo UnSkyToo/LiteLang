@@ -1,0 +1,9 @@
+int Main() {
+    let data: List<List<int>> = [[10, 20, 30, 40]];
+    let row = data[0];
+    let middle = row[1..4];
+    if (middle.Count != 3 || middle[0] != 20 || data[0][^1] != 40) { return 1; }
+    let smallest = -2147483648;
+    if (smallest + 1 != -2147483647) { return 2; }
+    return 0;
+}

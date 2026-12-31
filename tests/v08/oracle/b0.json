@@ -1,0 +1,43 @@
+{
+  "commit": "00e5a138718296ca4dba928ac07ec7066417748a",
+  "tree": "7e4a9d456e919af747e480b1be25342d1c92d633",
+  "sdk": "c50b19c3844293471aba67fbb52465d7f761bd7d7ca325560ed539de56abc435",
+  "programs": {
+    "lexer": "f385f52b1abfe725636242649c81f2059eb2faa0debcb7a1fda2a80d05c96365",
+    "parser": "b543d2d20019a1f03da056c342feb9e94f3bae0ba73dcd35481a885c40d987e1",
+    "resolver": "5fa26d7614b3e6794a33407a4b63e56dcf6f3946f29fe7297c452376f54cb7e9",
+    "checker": "1fd1489b5c520d978ef7591dcc04b29900e41fc25c63dfeb62eaee21a8173123",
+    "native": "35832d5d949b3c0e752dbe7b58dbd3fbc6a97f99a3559d44de6c3bc31796cb07",
+    "lite": "d4c99f07df3a161bbfec521123c3c19618fecb1ec9119fc70d24541445f0b6a3"
+  },
+  "paths": [
+    "selfhost", "std", "tests/corpus", "tests/v03_protocol", "tests/checker/hand",
+    "tests/v07/oracle", "tests/v04_protocol", "tests/v04_queries", "tests/v05_queries",
+    "tests/migration.rs", "tests/migration04.rs", "tests/v02/modules.rs",
+    "tests/checker/protocol.md", "tools/parser_conformance.py", "tools/v07/v/checks.py",
+    "tools/v07/v/backend_calls.py", "docs/design/v0.7.0/migration.md",
+    "docs/design/v0.5.0/language.md", "docs/design/v0.4.0/events.md"
+  ],
+  "inputs": "a44318b9e4e4d5c6b1bf70ed84fa74b84b029d0afa10436fa26e2a9fb2c2d89c",
+  "files": 547,
+  "columns": ["files", "modules", "imports", "declarations", "uses", "bindings", "calls", "instances", "edges"],
+  "work": {
+    "lexer":    [4, 4, 3, 249, 1189, 177, 187, 50, 102],
+    "parser":   [11, 8, 15, 1136, 7244, 1558, 1471, 173, 1148],
+    "resolver": [31, 15, 43, 2516, 13024, 2702, 2345, 308, 1543],
+    "checker":  [86, 16, 97, 7696, 43349, 10954, 7422, 720, 4914],
+    "native":   [178, 23, 294, 15090, 86693, 21269, 15006, 1331, 8293],
+    "lite":     [215, 27, 459, 18928, 108868, 25617, 19127, 2048, 12973],
+    "all":      [221, 33, 474, 19139, 109941, 25754, 19307, 4630, 28973]
+  },
+  "rename": [
+    ["src/backend/mir_query.lite", 1142],
+    ["src/changes/command.lite", 1000],
+    ["src/cmd/lexer/main.lite", 4479],
+    ["src/query/names_graph.lite", 3156],
+    ["src/query/types_selection.lite", 2902],
+    ["src/semantics/resolve/headers.lite", 5112],
+    ["src/syntax/parse/parse.lite", 933],
+    ["src/syntax/scanner/scan.lite", 4032]
+  ]
+}

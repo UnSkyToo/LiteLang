@@ -1,0 +1,95 @@
+import std.json;
+import legacy;
+
+bool At(json.Error error, string code, string path, int start, int end, int line) {
+    match (error) {
+        json.Error.Invalid(issue) => {
+            return issue.Code == code && issue.Path == path && issue.Start == start &&
+                   issue.End == end && issue.Line == line;
+        }
+    }
+}
+
+bool Reject(string text, string code, string path, int start, int end) {
+    return match (json.Parse(text)) {
+        Ok(_) => false,
+        Err(e) => At(e, code, path, start, end, 0)
+    };
+}
+
+bool BadBytes(List<byte> data, int end) {
+    return match (json.ParseBytes(data[..], json.DefaultLimits())) {
+        Ok(_) => false,
+        Err(e) => At(e, "utf8", "", 1, end, 0)
+    };
+}
+
+int DocumentCases() throws json.Error {
+    let raw = " {\"中\":[null,\"\",true,\"\\uD83D\\uDE00\"],\"n\":1798608379042104300} ";
+    let doc = json.Parse(raw)?;
+    let array = doc.Require("中")?;
+    if (array.Start != 8 || array.At(0).Start != 9 || array.At(0).End != 13 ||
+        array.At(0).Path != "/中/0" || array.At(0).Kind != "null" ||
+        array.At(1).AsString()? != "" || !array.At(2).AsBool()? ||
+        array.At(3).Raw() != "\"\\uD83D\\uDE00\"" || array.At(3).Text != "😀") { return 1; }
+    if (doc.Get("absent").Kind != "missing" || array.At(4).Kind != "missing" ||
+        doc.Get("n").Text != "1798608379042104300" || doc.Keys()[0] != "中") { return 2; }
+    match (doc.Require("a~/")) {
+        Ok(_) => { return 3; }
+        Err(e) => { if (!At(e, "missing", "/a~0~1", doc.End, doc.End, 0)) { return 4; } }
+    }
+    match (array.At(0).AsString()) {
+        Ok(_) => { return 5; }
+        Err(e) => { if (!At(e, "expected_string", "/中/0", 9, 13, 0)) { return 6; } }
+    }
+    let numbers = json.Parse("[-2147483648,2147483647,2147483648,2e2,-0,1.00e+999]")?;
+    if (numbers.At(0).AsInt()? != -2147483647 - 1 || numbers.At(1).AsInt()? != 2147483647 ||
+        numbers.At(4).AsInt()? != 0 || numbers.At(5).Raw() != "1.00e+999") { return 7; }
+    match (numbers.At(2).AsInt()) {
+        Ok(_) => { return 8; }
+        Err(e) => { if (!At(e, "overflow", "/2", 24, 34, 0)) { return 9; } }
+    }
+    match (numbers.At(3).AsInt()) {
+        Ok(_) => { return 10; }
+        Err(e) => { if (!At(e, "expected_integer", "/3", 35, 38, 0)) { return 11; } }
+    }
+    if (!Reject("{\"中\":1,\"\\u4e2d\":2}", "duplicate", "/中", 9, 17) ||
+        !Reject("[{\"a/b~\":1,\"a\\/b~\":0}]", "duplicate", "/0/a~1b~0", 11, 18)) { return 12; }
+    if (!Reject("\"\\ud800\"", "surrogate", "", 1, 7) ||
+        !Reject("\"\\udc01\"", "surrogate", "", 1, 7) ||
+        !Reject("\"\\uD800\\u0041\"", "surrogate", "", 7, 13) ||
+        !Reject("{\"a\":[0,1e+]}", "number", "/a/1", 11, 12) ||
+        !Reject("null true", "trailing", "", 5, 6)) { return 13; }
+    foreach (let invalid in ["", ".1", "-", "00", "0.", "+1", "1E", "01.0", "-.1",
+                             "NaN", "[0,]", "{a:0}", "{},", "\"\t\"", "\"\\x41\"", "\uFEFFnull"]) {
+        match (json.Parse(invalid)) { Ok(_) => { return 14; } Err(_) => {} }
+    }
+    if (!BadBytes([b'"', b'\xC0', b'\xAF', b'"'], 2) ||
+        !BadBytes([b'"', b'\xED', b'\xA0', b'\x80'], 2) ||
+        !BadBytes([b'"', b'\xF4', b'\x90', b'\x80', b'\x80'], 2) ||
+        !BadBytes([b'"', b'\xF0', b'\x9F', b'\x98'], 4)) { return 15; }
+    match (json.ParseLimited("[0,1]", json.Limits(5, 1, 2))) {
+        Ok(_) => { return 16; }
+        Err(e) => { if (!At(e, "values", "/1", 3, 4, 0)) { return 17; } }
+    }
+    match (json.ParseLimited("true", json.Limits(3, 0, 1))) {
+        Ok(_) => { return 18; }
+        Err(e) => { if (!At(e, "bytes", "", 3, 4, 0)) { return 19; } }
+    }
+    var deep = "0";
+    var pointer = "";
+    var i = 0;
+    while (i < 64) { deep = "[" + deep + "]"; pointer = pointer + "/0"; i += 1; }
+    if (json.Canonical(json.Parse(deep)?) != deep ||
+        !Reject("[" + deep + "]", "depth", pointer, 64, 65)) { return 20; }
+
+    // U+E000 precedes U+1F600 by UTF-8, the reverse of UTF-16 code-unit order.
+    let input = "{\"😀\":1e+9,\"\\ue000\":-0,\"aa\":[3,2,1],\"a\":\"\\/\\u000b\\n\"}";
+    let expected = "{\"a\":\"/\\u000b\\n\",\"aa\":[3,2,1],\"\uE000\":-0,\"😀\":1e+9}";
+    if (json.Canonical(json.Parse(input)?) != expected || legacy.Canonical(input) != expected) { return 21; }
+    foreach (let old in [raw, " { \"version\" : 1, \"ok\" : true } ",
+                          "{\"version\":2,\"data\":{\"z\":null,\"b\":-0.02E-3}}"]) {
+        if (json.Canonical(json.Parse(old)?) != legacy.Canonical(old)) { return 22; }
+    }
+    return 0;
+}

@@ -44,6 +44,10 @@ string? CallKey(mut World w, int body, ast.Node key, int depth, mut CallKeyBudge
         remaining.Bytes -= expr.Data.ByteLength;
         return Some(expr.Kind + expr.Data);
     }
+    let numeric = w.Types.Get(w.TypeOf(At(file, expr))).Name;
+    if (WideInteger(numeric)) {
+        if (let normalized = FoldValue(w, file, expr)) { return Some(numeric + normalized); }
+    }
     if (let n = BodyConstant(w, file, expr)) { return Some($"int{n}"); }
     let tree = w.Project.Files[file].Tree;
     let site = At(file, expr);

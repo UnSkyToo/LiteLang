@@ -1,0 +1,223 @@
+import std.env;
+import std.path;
+import std.json;
+import std.fs;
+import std.process;
+import std.time;
+import std.random;
+import protocol;
+
+type Session {
+    Options Opt;
+    path.Path Dir;
+    string Id;
+    time.Instant Start;
+    time.Deadline Deadline;
+    path.Path Lite;
+    string Tools;
+    string CancelFile;
+}
+
+// Versioned test history keeps its full nonce. Count the actual UTF-16
+// code units consumed by the compact suite artifact, including the NUL.
+void CheckLaunchPath(path.Path root) throws Fault {
+    let nonce = "00000000000000000000000000000000";
+    let pathName = path.ToString(root) + $"\\r-{nonce}\\build\\generated\\.lite\\s\\v-{nonce}\\t0\\program.exe";
+    var units = 1;
+    var i = 0;
+    while (i < pathName.ByteLength) {
+        let c = pathName.CharAtByte(i);
+        i += c.Utf8Length;
+        units += 1;
+        if (c.ToInt() > 65535) { units += 1; }
+    }
+    if (units > 260) {
+        throw Fault.Invalid($"test/launch Windows path requires {units} UTF-16 units including NUL (limit 260), projected {pathName}");
+    }
+}
+
+Session Open(Options o, path.Path root) throws Fault {
+    if (!o.Has("--list")) { CheckLaunchPath(root)?; }
+    let start = Now()?;
+    let deadline = time.DeadlineAfter(start, time.Milliseconds(o.Budget)?(Fault.Clock))?(Fault.Clock);
+    let runner = env.ExecutablePath()?(Fault.Environment);
+    let lite = Join(Parent(runner)?, "lite.exe")?;
+    let tools = Hash(Digest(lite)? + Digest(runner)?)?;
+    fs.EnsureDirectory(root)?(Fault.Write);
+    let temp = fs.CreateTempDirIn(root, "r-")?(Fault.Temp);
+    let dir = fs.KeepTempDir(move temp)?(Fault.Temp);
+    var cancel = "";
+    if (o.Has("--cancel-file")) { cancel = path.ToString(Absolute(o.Get("--cancel-file"))?); }
+    return Session(o, dir, path.FileName(dir), start, deadline, lite, tools, cancel);
+}
+
+string Stop(Session s) throws Fault {
+    if (s.Deadline.Expired(Now()?)?(Fault.Clock)) { return "timeout"; }
+    if (s.CancelFile != "" && Exists(Absolute(s.CancelFile)?)?) { return "cancelled"; }
+    return "";
+}
+
+List<string> Command(Options o, path.Path build) throws Fault {
+    var args = ListBuilder<string>();
+    args.Add("test-plan");
+    args.Add("--project");
+    args.Add(path.ToString(Absolute(o.Project())?));
+    if (o.Has("--target")) {
+        args.Add("--target");
+        args.Add(o.Get("--target"));
+    }
+    if (!o.Has("--list")) {
+        args.Add("--build");
+        args.Add(path.ToString(build));
+    }
+    if (o.Has("--coverage")) { args.Add("--coverage"); }
+    args.Add("--json");
+    return List<string>.From(move args);
+}
+
+protocol.TestPlan Compile(Session s) throws Fault {
+    let args = Command(s.Opt, Join(s.Dir, "build")?)?;
+    Save(s.Dir, "command.json", Strings(args) + "\n")?;
+    let stop = Stop(s)?;
+    if (stop != "") { throw Fault.Invalid($"test-plan {stop}"); }
+    let left = (s.Deadline.Remaining(Now()?)?(Fault.Clock)).TimeoutMilliseconds()?(Fault.Clock);
+    if (left <= 0) { throw Fault.Invalid("test-plan timeout"); }
+    let spec = process.RunSpec(s.Lite, args, env.CurrentDirectory()?(Fault.Environment),
+        process.Environment.Inherit, [], [], 1048576, 1048576, left);
+    var child = process.Start(spec)?(Fault.Process);
+    var reason = "";
+    while (!child.Poll(10)?(Fault.Process)) {
+        reason = Stop(s)?;
+        if (reason != "") { break; }
+    }
+    let done = {
+        if (reason != "") { yield process.Cancel(move child)?(Fault.Process); }
+        yield process.Wait(move child)?(Fault.Process);
+    };
+    let r = done.Result;
+    SaveBytes(s.Dir, "plan.json", r.Stdout.Bytes)?;
+    SaveBytes(s.Dir, "plan.stderr", r.Stderr.Bytes)?;
+    if (done.Cancelled) { throw Fault.Invalid($"test-plan {reason}"); }
+    if (r.Stdout.Truncated || r.Stderr.Truncated) { throw Fault.Invalid("test-plan truncated"); }
+    match (r.Termination) {
+        process.Termination.TimedOut => { throw Fault.Invalid("test-plan timeout"); }
+        process.Termination.Exited(code) => {
+            if (code != 0) {
+                let error = json.Parse(Read(s.Dir, "plan.json")?)?(Fault.Json);
+                throw Fault.Invalid($"test/plan exited {code} {error.Get("error").Text}");
+            }
+        }
+    }
+    let raw = Read(s.Dir, "plan.json")?;
+    if (raw == "" || raw.ByteAt(raw.ByteLength - 1) != b'\n') { throw Fault.Invalid("incomplete plan"); }
+    let plan = protocol.ReadTestPlan(json.Parse(raw)?(Fault.Json))?(Fault.Json);
+    if ((s.Opt.Has("--target") && plan.Target != s.Opt.Get("--target")) ||
+        (s.Opt.Has("--list") != (plan.Output == "")) || plan.Snapshot.ByteLength != 64) {
+        throw Fault.Invalid("plan identity mismatch");
+    }
+    return plan;
+}
+
+type Build {
+    Session S;
+    protocol.TestPlan Plan;
+    path.Path Exe;
+    string Program;
+    string Toolchain;
+    string Registry;
+    string Inputs;
+    i64 CompileNs;
+}
+
+Build Verify(Session s, protocol.TestPlan plan, i64 duration) throws Fault {
+    let root = Join(s.Dir, "build")?;
+    let exe = Absolute(plan.Output)?;
+    let prefix = path.ToString(Join(root, "generated")?) + "\\";
+    if (path.ToString(exe) != plan.Output || !Starts(plan.Output, prefix) || path.FileName(exe) != "program.exe") {
+        throw Fault.Invalid("program outside build");
+    }
+    let program = Digest(exe)?;
+    let report = json.Parse(Read(root, "build.json")?)?(Fault.Json);
+    let tools = report.Get("toolchain").Get("identity").Text;
+    let config = report.Get("config");
+    let output = report.Get("outputs").At(0);
+    if (report.Get("status").Text != "built" || report.Get("ok").Raw() != "true" ||
+        report.Get("version").Raw() != "2" || report.Get("command").Text != "build" ||
+        report.Get("jobs").Raw() != "1" || report.Get("outputs").Count() != 1 ||
+        output.Get("compiler").Text != Digest(s.Lite)? || output.Get("target").Text != "suite" ||
+        output.Get("output").Text != plan.Output || output.Get("sha256").Get("exe").Text != program ||
+        output.Get("toolchain").Get("identity").Text != tools ||
+        report.Get("publication").Text != "published" || report.Get("backend").Text != "selfhost" ||
+        report.Get("stage").Text != "complete" || report.Get("target").Text != "suite" ||
+        report.Get("truncated").Raw() == "true" || config.Get("test_runtime").Raw() != "false" ||
+        config.Get("profile").Text != "dev" || config.Get("linker").Text != "lld" ||
+        config.Get("reproducible").Raw() != "true" ||
+        (config.Get("coverage").Raw() == "1") != s.Opt.Has("--coverage") ||
+        report.Get("output").Text != plan.Output || report.Get("sha256").Get("exe").Text != program ||
+        tools == "" || report.Get("sha256").Get("instances").Text != Digest(Join(Parent(exe)?, "instances.json")?)?) {
+        throw Fault.Invalid("compiler evidence mismatch");
+    }
+    // Bind the generated dispatch and embedded libraries to the compiler's
+    // actual read set, including on replay of a historical build.
+    let sources = output.Get("inputs");
+    if (sources.Kind != "object" || sources.Count() == 0) { throw Fault.Invalid("missing build inputs"); }
+    foreach (let file in sources.Keys()) {
+        let embedded = Starts(file, "std.");
+        var base = Join(root, "generated")?;
+        if (embedded) { base = Join(root, "inputs")?; }
+        let p = path.Resolve(base, path.Parse(file)?(Fault.Path))?(Fault.Path);
+        if (!Starts(path.ToString(p), path.ToString(base) + "\\") || Digest(p)? != sources.Get(file).Text) {
+            throw Fault.Invalid("generated input mismatch");
+        }
+    }
+    let normalized = protocol.TestPlan(plan.Project, plan.Target, plan.Snapshot, "", plan.Cases);
+    let registry = Hash(protocol.WriteTestPlan(normalized, 1048576)?(Fault.Json))?;
+    let inputs = Tree(Join(root, "inputs")?, 0)?;
+    return Build(s, plan, exe, program, Hash(s.Tools + tools)?, registry, inputs, duration);
+}
+
+type Ranked {
+    protocol.TestCase Row;
+    string Key;
+}
+
+bool Less(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+List<protocol.TestCase> Select(Options o, protocol.TestPlan p) throws Fault {
+    var ranked = ListBuilder<Ranked>();
+    foreach (let row in p.Cases) {
+        if (!Selected(o, row)) { continue; }
+        if (o.Retry > 0 && !row.RetrySafe) { throw Fault.Invalid($"unsafe retry {row.Id}"); }
+        var key = row.Id;
+        if (o.Has("--shuffle")) {
+            let id = random.Identity(random.Seed(o.Order), random.Purpose.Schedule, p.Project,
+                row.Id, Field(row.Id, 3), "lite.order/1", 0u64);
+            key = (random.Derive(id)?(Fault.Random)).Digest + row.Id;
+        }
+        var i = ranked.Count;
+        ranked.Add(Ranked(row, key));
+        while (i > 0 && Less(key, ranked[i - 1].Key)) {
+            let prior = ranked[i - 1];
+            ranked.Set(i, prior);
+            i -= 1;
+        }
+        ranked.Set(i, Ranked(row, key));
+    }
+    var rows = ListBuilder<protocol.TestCase>();
+    var k = 0;
+    while (k < ranked.Count) {
+        var i = k;
+        if (o.Has("--reverse")) { i = ranked.Count - 1 - k; }
+        rows.Add(ranked[i].Row);
+        k += 1;
+    }
+    if (rows.Count == 0) { throw Fault.Invalid("no matching tests"); }
+    return List<protocol.TestCase>.From(move rows);
+}

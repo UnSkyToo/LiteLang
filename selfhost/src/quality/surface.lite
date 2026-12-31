@@ -1,0 +1,121 @@
+import inspect;
+import json;
+import metadata;
+import semantics.check;
+import workspace;
+
+// Never compare a declaration or type row number across worlds.
+string Symbol(check.World w, int def) {
+    if (def < 0) { return ""; }
+    let sym = check.ViewSymbolAt(w, def);
+    let file = check.ViewProject(w).Files[sym.File];
+    let owner = check.ViewDeclAt(w, def).Owner;
+    if (owner >= 0) { return $"{file.Module}.{check.ViewName(w, owner)}.{sym.Name}"; }
+    if (sym.Kind == "alias") {
+        let index = check.ViewAliasImport(w, def);
+        if (index >= 0) { return check.ViewImportAt(w, index).Path; }
+    }
+    if (check.ViewDeclAt(w, def).Node.Kind == "Invalid") {
+        return $"{file.Path}@{sym.Start}.{sym.Name}";
+    }
+    return $"{file.Module}.{sym.Name}";
+}
+
+string Types(check.World w, List<check.Ty> types) {
+    var items = ListBuilder<string>();
+    foreach (let ty in types) { items.Add(check.ViewDisplay(w, ty)); }
+    return json.Strings(List<string>.From(move items));
+}
+
+string Defs(check.World w, List<int> ids) {
+    var items = ListBuilder<string>();
+    foreach (let id in ids) { items.Add(Symbol(w, id)); }
+    return json.Strings(List<string>.From(move items));
+}
+
+void Dependencies(check.World w, check.Ty ty, mut SetBuilder<int> used, mut SetBuilder<string> modules) {
+    if (let info = check.ViewType(w, ty)) {
+        if (!used.Add(ty.Row)) { return; }
+        if (info.Def >= 0 && check.ViewKind(w, info.Def) != "type_parameter") {
+            modules.Add(check.ViewProject(w).Files[check.ViewLocation(w, info.Def).File].Module);
+        }
+        foreach (let arg in info.Args) { Dependencies(w, arg, mut used, mut modules); }
+    }
+}
+
+string Signature(workspace.Snapshot snap, check.World w, metadata.Declaration decl, mut SetBuilder<string> modules) {
+    let d = decl.Header;
+    var used = SetBuilder<int>();
+    var inputs = ListBuilder<string>();
+    foreach (let param in d.Inputs) {
+        let ty = check.ViewDisplay(w, param.Type);
+        inputs.Add($"{{\"mode\":{Q(param.Mode)},\"type\":{Q(ty)}}}");
+        Dependencies(w, param.Type, mut used, mut modules);
+    }
+    var parameters = ListBuilder<string>();
+    foreach (let param in d.Params) {
+        let borrow = check.ViewDeclAt(w, param).Borrowed;
+        parameters.Add($"{{\"name\":{Q(check.ViewName(w,param))},\"borrow\":{borrow}}}");
+    }
+    var bounds = ListBuilder<string>();
+    foreach (let bound in d.Bounds) {
+        bounds.Add(json.Strings([check.ViewName(w, bound.Param), check.ViewDisplay(w, bound.Bound)]));
+        Dependencies(w, bound.Bound, mut used, mut modules);
+    }
+    foreach (let ty in d.Implements) { Dependencies(w, ty, mut used, mut modules); }
+    Dependencies(w, d.Type, mut used, mut modules);
+    Dependencies(w, d.Throws, mut used, mut modules);
+    var members = ListBuilder<string>();
+    foreach (let id in d.Members) {
+        let member = check.ViewSymbolAt(w, id);
+        if (member.Kind == "variant" || (member.Kind == "field" && (member.Public || decl.PublicConstructor)) ||
+            decl.Kind == "interface") {
+            members.Add(member.Name);
+        }
+    }
+    var annotations = ListBuilder<string>();
+    foreach (let item in decl.Annotations) { annotations.Add(json.Strings([item.Rule.Id, item.Value])); }
+    var extra = "";
+    if (decl.Kind == "constant") {
+        let text = snap.Project.Files[decl.Span.File].Text.SliceBytes(decl.Span.Start, decl.Span.End);
+        extra = $",\"declaration\":{Q(text)}";
+    }
+    if (decl.Kind == "type" || decl.Kind == "enum") {
+        let eq = check.ViewRequirements(w, d.Type, false);
+        extra = $",\"equatable\":{eq.Possible},\"requires\":{Defs(w, eq.Required)}";
+    }
+    let head = $"\"kind\":{Q(decl.Kind)},\"type\":{Q(check.ViewDisplay(w,d.Type))},\"mode\":{Q(d.Mode)}";
+    let mode = $"\"mutable\":{d.Mutable},\"unique\":{d.Unique},\"key\":{d.IsKey},\"constructor\":{decl.PublicConstructor}";
+    let args = $"\"parameters\":{Join(move parameters)},\"bounds\":{Join(move bounds)},\"inputs\":{Join(move inputs)}";
+    let contracts = $"\"throws\":{Q(check.ViewDisplay(w,d.Throws))},\"implements\":{Types(w,d.Implements)}";
+    let order = json.Strings(List<string>.From(move members));
+    return $"{{{head},{mode},{args},{contracts},\"orderedMembers\":{order},\"annotations\":{Join(move annotations)}{extra}}}";
+}
+
+string PublicSurface(workspace.Snapshot snap, check.World w, Policy policy,
+                     mut DictionaryBuilder<string,Finding> found, mut DictionaryBuilder<string,Fact> facts) {
+    var rows = ListBuilder<string>();
+    let view = metadata.Freeze(w);
+    foreach (let decl in view.Declarations) {
+        if (!decl.Public || snap.Project.Files[decl.Origin.File].Path == decl.Module) { continue; }
+        let symbol = Symbol(w, decl.Def);
+        let at = inspect.Location(snap, decl.Origin);
+        var modules = SetBuilder<string>();
+        let value = Signature(snap, w, decl, mut modules);
+        Put(mut facts, "api", symbol, value, at);
+        foreach (let dst in modules) {
+            if (dst == decl.Module) { continue; }
+            let row = $"\"from\":{Q(decl.Module)},\"to\":{Q(dst)},\"subject\":{Q(symbol)},\"site\":{at}";
+            rows.Add($"{{{row},\"targets\":{json.Strings(decl.Targets)}}}");
+            foreach (let rule in policy.Rules) {
+                if (rule.Kind != "forbid_public_types" || !Has(rule.Modules, decl.Module) || !Has(rule.Values, dst)) {
+                    continue;
+                }
+                foreach (let target in decl.Targets) {
+                    Flag(mut found, rule.Id, target, symbol, dst, [decl.Module,dst], at);
+                }
+            }
+        }
+    }
+    return Join(move rows);
+}

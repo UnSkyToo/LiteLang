@@ -116,8 +116,12 @@ string LlKeyOp(mut LlWriter e, check.CoreInput w, AbiPlan abi, check.Ty t, bool 
     } else if (layout.Kind == "scalar" || (!hash && ll == "ptr" && layout.Trace)) {
         code.Append($"  %x = load {ll}, ptr %a\n");
         if (hash) {
-            code.Append($"  %v = zext {ll} %x to i64\n");
-            LlMixKey(mut code, "", "14695981039346656037", "%v");
+            var bits = "%x";
+            if (ll != "i64") {
+                code.Append($"  %v = zext {ll} %x to i64\n");
+                bits = "%v";
+            }
+            LlMixKey(mut code, "", "14695981039346656037", bits);
             code.Append("  ret i64 %h\n");
         } else {
             code.Append($"  %y = load {ll}, ptr %b\n  %same = icmp eq {ll} %x, %y\n");

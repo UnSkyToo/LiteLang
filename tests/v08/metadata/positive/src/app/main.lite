@@ -1,0 +1,23 @@
+import left;
+import right;
+
+mutable type Counter {
+    mut int Calls;
+    mut left.PartEnd Next() {
+        this.Calls += 1;
+        return left.PartEnd.Hole;
+    }
+}
+
+string EnumName() { return "unrelated"; }
+string SchemaConflict() { return "occupied"; }
+
+int Main() {
+    var c = Counter(0);
+    if (c.Next().EnumName() != "Hole" || c.Calls != 1) { return 1; }
+    if (left.PartEnd.Quote.EnumName() != "Quote") { return 2; }
+    if (right.PartEnd.Different.EnumName() != "Different") { return 3; }
+    if (right.PartEnd.Again.EnumName() != "Again") { return 4; }
+    if (EnumName() != "unrelated") { return 5; }
+    return 0;
+}

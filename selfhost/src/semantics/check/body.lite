@@ -149,6 +149,7 @@ ValueInfo BodyEval(mut World w, int body, ast.Node expr, Ty expected, string rol
         }
     }
     w.Expressions.Upsert(at, ExprInfo(body, at, recordedRole, value.Type, expected, conversion, state));
+    if (state == "known" && w.Skipped == 0) { FoldExpression(mut w, at.File, expr, value.Type); }
     return value;
 }
 
@@ -160,12 +161,18 @@ ValueInfo BodyRaw(mut World w, int body, ast.Node expr, Ty expected, string role
     if (kind == "Name") { return BodyName(mut w, body, expr, expected); }
     if (kind == "Integer") {
         if (!w.Probing && !BodyKnownInteger(expr.Data)) {
-            w.Error(at, "E0007", "integer_range", Absent());
+            let bad = IntegerRangeSite(w, at, expr.Data);
+            w.Error(bad, "E0007", "integer_range", Absent());
         }
-        return BodyValue(w.Types.Basic("int"));
+        return BodyValue(w.Types.Basic(IntegerName(expr.Data)));
     }
     if (kind == "Boolean") { return BodyValue(w.Types.Basic("bool")); }
-    if (kind == "String") { return BodyValue(w.Types.Basic("string")); }
+    if (kind == "String") {
+        if (w.Evaluating.Count > 0 && expr.Data.ByteLength > 65536) {
+            w.Error(at, "E1812", "constant_budget", Absent());
+        }
+        return BodyValue(w.Types.Basic("string"));
+    }
     if (kind == "Byte") { return BodyValue(w.Types.Basic("byte")); }
     if (kind == "Char") { return BodyValue(w.Types.Basic("char")); }
     if (kind == "Null") {
@@ -181,7 +188,7 @@ ValueInfo BodyRaw(mut World w, int body, ast.Node expr, Ty expected, string role
             let part = Child(tree, edge.Child);
             let value = Eval(mut w, body, part, Unknown(), "value");
             let name = w.Types.Get(value.Type).Name;
-            if (Known(value.Type) && name != "int" && name != "byte" && name != "char" &&
+            if (Known(value.Type) && !IntegerType(name) && name != "char" &&
                 name != "bool" && name != "string") {
                 w.Error(At(file, part), "E0104", "invalid_interpolation", Absent());
             }
@@ -205,6 +212,10 @@ ValueInfo BodyRaw(mut World w, int body, ast.Node expr, Ty expected, string role
         let segment = Part(tree, expr, "name");
         let site = BodyIdentifier(tree, file, segment);
         let def = w.Lookup(site);
+        if (w.Kind(def) == "constant") {
+            CallRejectTypes(mut w, site, segment);
+            return ConstantReference(mut w, at, def);
+        }
         if (w.Kind(def) == "function") {
             return BodyAddress(mut w, file, segment, def);
         }

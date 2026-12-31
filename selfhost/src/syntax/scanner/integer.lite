@@ -1,0 +1,51 @@
+import std.ascii;
+
+// Only ASCII digits are part of a number. Never consume a range, field
+// selector or angle bracket, including immediately after a suffix.
+bool RadixDigit(byte c, int radix) {
+    if (ascii.IsDigit(c)) { return c - b'0' < radix; }
+    return radix == 16 && ((c >= b'a' && c <= b'f') || (c >= b'A' && c <= b'F'));
+}
+
+void IntegerTail(string source, mut Cursor cursor, int start) throws Diagnostic {
+    var i = cursor.Position;
+    var radix = 10;
+    if (source.ByteAt(start) == b'0') {
+        if (At(source, i, b'x')) { radix = 16; }
+        if (At(source, i, b'b')) { radix = 2; }
+    }
+    if (radix != 10) {
+        i += 1;
+        if (i == source.ByteLength || !RadixDigit(source.ByteAt(i), radix)) {
+            throw Diagnostic("E0011", Span(start, i), "进制前缀后需要有效数字");
+        }
+    }
+    while (i < source.ByteLength) {
+        let c = source.ByteAt(i);
+        if (RadixDigit(c, radix)) { i += 1; continue; }
+        if (ascii.IsDigit(c)) {
+            throw Diagnostic("E0012", Span(i, i + 1), "数字超出当前进制");
+        }
+        if (c == b'_') {
+            if (i + 1 == source.ByteLength || !RadixDigit(source.ByteAt(i + 1), radix)) {
+                var code = "E0014";
+                if (At(source, i + 1, b'_')) { code = "E0013"; }
+                throw Diagnostic(code, Span(i, i + 1), "下划线只能分隔有效数字");
+            }
+            i += 1;
+            continue;
+        }
+        if (!WordStart(c)) { break; }
+        let suffix = i;
+        while (i < source.ByteLength && (WordStart(source.ByteAt(i)) || ascii.IsDigit(source.ByteAt(i)))) {
+            i += 1;
+        }
+        let word = source.ViewBytes(suffix, i);
+        if (!word.Equals("u8") && !word.Equals("i32") && !word.Equals("u32") &&
+            !word.Equals("i64") && !word.Equals("u64")) {
+            throw Diagnostic("E0015", Span(suffix, i), "未知整数后缀");
+        }
+        break;
+    }
+    cursor.Position = i;
+}

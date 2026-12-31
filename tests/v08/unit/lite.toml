@@ -1,0 +1,6 @@
+[project]
+name = "probe"
+source = "src"
+
+[targets]
+app = "app"

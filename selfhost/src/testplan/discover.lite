@@ -1,0 +1,176 @@
+import syntax.ast;
+import syntax.parse;
+import syntax.scanner;
+import semantics.check;
+
+type Row {
+    string Id;
+    string Kind;
+    string Resource;
+    string Module;
+    string Wrapper;
+    scanner.Span Origin;
+}
+
+type Unit {
+    string Path;
+    string Text;
+    List<Row> Rows;
+}
+
+string Library(ast.Tree tree, ast.Node root, string module) throws Error {
+    foreach (let edge in root.Children) {
+        let node = check.Child(tree, edge.Child);
+        if (node.Kind == "Import" && node.Data == module) {
+            let alias = check.Part(tree, node, "alias");
+            if (alias.Kind == "Name") { return alias.Data; }
+            return module.SliceBytes(4, module.ByteLength);
+        }
+    }
+    throw Error.Invalid($"expected import {module}");
+}
+
+string Attributes(ast.Tree tree, ast.Node decl, Config cfg) throws Error {
+    var resource = "";
+    var seen = SetBuilder<string>();
+    foreach (let edge in decl.Children) {
+        if (edge.Role != "annotation") { continue; }
+        let node = check.Child(tree, edge.Child);
+        let arg = check.Part(tree, node, "argument");
+        if ((node.Data != "Category" && node.Data != "Resource") || arg.Kind != "String" ||
+            arg.Data == "" || !seen.Add(node.Data)) { throw Error.Invalid($"invalid annotation {node.Data}"); }
+        if (node.Data == "Resource") {
+            resource = arg.Data;
+            if (!cfg.Resources.Contains(resource)) { throw Error.Invalid($"unknown resource {resource}"); }
+        }
+    }
+    return resource;
+}
+
+int Arity(ast.Tree tree, ast.Node decl, string name) throws Error {
+    var count = 0;
+    foreach (let edge in decl.Children) {
+        if (edge.Role == "type_param" || edge.Role == "constraint") { throw Error.Invalid($"generic test {name}"); }
+        if (edge.Role != "param") { continue; }
+        let param = check.Child(tree, edge.Child);
+        let context = count == 0 || (decl.Flags == "property" && count == 1);
+        if ((context && param.Data != "mut") || (!context && param.Data != "read")) {
+            throw Error.Invalid($"invalid parameter mode {name}");
+        }
+        count += 1;
+    }
+    if (count == 0 || (decl.Flags == "property" && count != 2) ||
+        check.Part(tree, decl, "body").Kind != "Block") { throw Error.Invalid($"invalid signature {name}"); }
+    return count;
+}
+
+// Only literals are data. No callback or user-defined conversion is invoked
+// during discovery. The generated call checks literal types against parameters.
+string Values(ast.Tree tree, ast.Node row, int arity, string id) throws Error {
+    if (row.Children.Count == 0 || row.Children.Count + 1 != arity) {
+        throw Error.Invalid($"case arity mismatch {id}");
+    }
+    var values = StringBuilder();
+    foreach (let edge in row.Children) {
+        let arg = check.Child(tree, edge.Child);
+        let node = check.Part(tree, arg, "value");
+        let kind = node.Kind;
+        let negative = kind == "Unary" && node.Data == "-" && check.Part(tree, node, "operand").Kind == "Integer";
+        if (arg.Data != "read" || (!negative && kind != "String" && kind != "Integer" &&
+            kind != "Byte" && kind != "Char" && kind != "Boolean" && kind != "Null")) {
+            throw Error.Invalid($"expected literal case data {id}");
+        }
+        values.Append(", ");
+        values.Append(tree.Source.SliceBytes(node.Location.Start, node.Location.End));
+    }
+    return string.From(move values);
+}
+
+string Invoke(string kind, string alias, string name, string args, bool raises) {
+    var result = StringBuilder();
+    if (kind == "bench") { result.Append($"var utctx = {alias}.Begin(utargs);\n"); }
+    else { result.Append($"var utctx = {alias}.Begin();\n"); }
+    var values = args;
+    if (kind == "property") {
+        result.Append("if (utargs.Count != 5) { return 3; }\n");
+        result.Append($"let index = {alias}.Sample(utargs[2]); if (index < 0) {{ return 3; }}\n");
+        result.Append("var tape = utargs[3]; if (tape == \"-\") { tape = \"\"; }\n");
+        result.Append($"var gen = {alias}.NewGenerator(utargs[0], utargs[1], index, tape);\n");
+        values = ", mut gen";
+    }
+    let call = $"{name}(mut utctx{values})";
+    if (raises) { result.Append($"match ({call}) {{ Ok => {{}} Err(_) => {{ return 2; }} }}\n"); }
+    else { result.Append($"{call};\n"); }
+    if (kind == "property") { result.Append($"return {alias}.Report(utctx, mut gen, utargs[4]);"); }
+    else if (kind == "bench") { result.Append($"return {alias}.Finish(move utctx);"); }
+    else { result.Append("return utctx.Status();"); }
+    return string.From(move result);
+}
+
+void Register(mut ListBuilder<Row> rows, mut StringBuilder wrappers, Row item,
+              string alias, string name, string values, bool raises) {
+    let fn = $"{item.Wrapper}R{rows.Count}";
+    rows.Add(item with { Wrapper = fn });
+    wrappers.Append($"\npub int {fn}(List<string> utargs) {{\n");
+    wrappers.Append(Invoke(item.Kind, alias, name, values, raises));
+    wrappers.Append("\n}\n");
+}
+
+Unit Discover(string project, Config cfg, FileSpec spec, string text, int serial) throws Error {
+    var session = ast.NewSession();
+    let tree = parse.Parse(text, mut session);
+    if (tree.Diagnostics.Count > 0) {
+        let diag = tree.Diagnostics[0];
+        throw Error.Invalid($"{spec.File}:{diag.Location.Start} {diag.Code}");
+    }
+    let root = check.Child(tree, tree.Root);
+    var rows = ListBuilder<Row>();
+    var body = StringBuilder();
+    var wrappers = StringBuilder();
+    var previous = 0;
+    foreach (let edge in root.Children) {
+        let decl = check.Child(tree, edge.Child);
+        let kind = decl.Flags;
+        if (kind != "test" && kind != "bench" && kind != "property") { continue; }
+        if ((kind == "bench") != (spec.Section == "bench") || spec.Section == "support") {
+            throw Error.Invalid($"wrong registration {spec.File}");
+        }
+        let name = check.Part(tree, decl, "name").Data;
+        let id = $"{project}/{spec.Module}/{name}";
+        var module = "std.test";
+        if (kind == "bench") { module = "std.bench"; }
+        let alias = Library(tree, root, module)?;
+        let resource = Attributes(tree, decl, cfg)?;
+        let arity = Arity(tree, decl, id)?;
+        let raises = check.Part(tree, decl, "throws").Kind != "Invalid";
+        let first = check.Part(tree, decl, "param");
+        let item = Row(id, kind, resource, spec.Module, $"UtDispatch{serial}", first.Location);
+        let start = rows.Count;
+        foreach (let child in decl.Children) {
+            if (child.Role != "case") { continue; }
+            let row = check.Child(tree, child.Child);
+            if (kind == "property" || row.Data == "_") { throw Error.Invalid($"invalid row {id}"); }
+            let full = $"{id}/{row.Data}";
+            let values = Values(tree, row, arity, full)?;
+            Register(mut rows, mut wrappers, item with { Id = full, Origin = row.Location }, alias, name, values, raises);
+        }
+        if (start == rows.Count) {
+            if (arity != 1 && kind != "property") { throw Error.Invalid($"missing data rows {id}"); }
+            Register(mut rows, mut wrappers, item, alias, name, "", raises);
+        }
+        // Preserve original byte positions for checking and assertion sites.
+        let result = check.Part(tree, decl, "return");
+        body.Append(text.SliceBytes(previous, decl.Location.Start));
+        var offset = decl.Location.Start;
+        while (offset < result.Location.Start) {
+            if (text.ByteAt(offset) == b'\n') { body.Append("\n"); }
+            else { body.Append(" "); }
+            offset += 1;
+        }
+        previous = offset;
+    }
+    if (rows.Count == 0 && spec.Section != "support") { throw Error.Invalid($"empty test file {spec.File}"); }
+    body.Append(text.SliceBytes(previous, text.ByteLength));
+    body.Append(string.From(move wrappers));
+    return Unit($"utfile{serial}.lite", string.From(move body), List<Row>.From(move rows));
+}

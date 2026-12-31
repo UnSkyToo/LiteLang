@@ -1,0 +1,190 @@
+import std.env;
+import std.fs;
+import std.path;
+import semantics.check;
+import semantics.source;
+import semantics.merge;
+import json;
+
+type Plan {
+    string Project;
+    string Target;
+    string Cases;
+    Dictionary<string,string> Inputs;
+    Dictionary<string,string> Generated;
+    LintInput Analysis;
+}
+
+// Declaration prefixes are blanked without shifting original body offsets.
+// Clients that need case rows parse the raw source via Inputs[Origins[path]].
+pub type LintInput {
+    pub source.Project Project;
+    pub Dictionary<string,string> Origins;
+    pub Dictionary<string,string> Inputs;
+    pub string Target;
+}
+
+pub LintInput Lint(string project) throws source.SourceError {
+    match (Create(Request(project, "", "", "suite", false))) {
+        Ok(plan) => { return plan.Analysis; }
+        Err(e) => { throw source.SourceError.Failure(Describe(e)); }
+    }
+}
+
+string Relative(string module) {
+    var result = StringBuilder();
+    var i = 0;
+    while (i < module.ByteLength) {
+        if (module.ByteAt(i) == b'.') { result.Append("/"); }
+        else { result.Append(module.SliceBytes(i, i + 1)); }
+        i += 1;
+    }
+    return string.From(move result);
+}
+
+bool Earlier(Row a, Row b) {
+    var i = 0;
+    while (i < a.Id.ByteLength && i < b.Id.ByteLength) {
+        if (a.Id.ByteAt(i) != b.Id.ByteAt(i)) { return a.Id.ByteAt(i) < b.Id.ByteAt(i); }
+        i += 1;
+    }
+    return a.Id.ByteLength < b.Id.ByteLength;
+}
+
+string Cases(List<Row> rows, Config cfg) throws Error {
+    var text = StringBuilder();
+    text.Append("[");
+    var previous = "";
+    foreach (let row in rows) {
+        if (previous == row.Id) { throw Error.Invalid($"duplicate test or row {row.Id}"); }
+        if (previous != "") { text.Append(","); }
+        previous = row.Id;
+        let retry = cfg.Retry.Contains(row.Id);
+        text.Append($"{{\"id\":{json.Quote(row.Id)},\"kind\":\"{row.Kind}\",\"resource\":{json.Quote(row.Resource)},\"retrySafe\":{retry}}}");
+    }
+    text.Append("]");
+    return string.From(move text);
+}
+
+string Entry(List<Row> rows, string product) {
+    var b = StringBuilder();
+    var aliases = DictionaryBuilder<string,string>();
+    aliases.Add(product, "ut0");
+    b.Append($"import {product} as ut0;\n");
+    foreach (let row in rows) {
+        let alias = $"ut{aliases.Count}";
+        if (aliases.TryAdd(row.Module, alias)) { b.Append($"import {row.Module} as {alias};\n"); }
+    }
+    b.Append("int Main(List<string> args) {\nif (args.Count == 0) { return 3; }\n");
+    foreach (let row in rows) {
+        b.Append($"if (args[0] == {json.Quote(row.Id)}) {{ return {aliases[row.Module]}.{row.Wrapper}(args); }}\n");
+    }
+    b.Append("return 3;\n}\n");
+    return string.From(move b);
+}
+
+string Read(path.Path root, string name) throws Error {
+    var current = root;
+    var start = 0;
+    var i = 0;
+    while (i <= name.ByteLength) {
+        if (i == name.ByteLength || name.ByteAt(i) == b'/') {
+            current = path.Join(current, name.SliceBytes(start, i))?(Error.Path);
+            if (fs.IsReparsePoint(current)?(Error.Read)) { throw Error.Invalid($"reparse point {name}"); }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return fs.ReadUtf8(current, 67108864)?(Error.Read);
+}
+
+source.Project Load(Dictionary<string,string> files) throws Error {
+    return source.LoadFrom(source.Memory(files), ["--project", "lite.toml", "--target", "suite"])?(Error.Source);
+}
+
+Dictionary<string,string> Checked(source.Project project, Dictionary<string,string> files, Dictionary<string,string> origins,
+                                 Baseline base, List<Row> rows, mut DictionaryBuilder<string,string> inputs) throws Error {
+    let world = check.Analyze(project, false, false);
+    Validate(world, "test", origins, rows)?;
+    Compare(world, base)?;
+    var generated = DictionaryBuilder<string,string>();
+    generated.Add("lite.toml", files["lite.toml"]);
+    var index = 0;
+    foreach (let file in project.Files) {
+        if (file.Module == file.Path) {
+            inputs.TryAdd(file.Path, file.Text);
+        } else if (let name = origins.TryGet(file.Path)) {
+            generated.Add(file.Path, Instrument(world, index, name));
+        } else { generated.Add(file.Path, file.Text); }
+        index += 1;
+    }
+    return Dictionary<string,string>.From(move generated);
+}
+
+Plan Prepare(Request request, path.Path root) throws Error {
+    let config = Read(root, "lite.test.toml")?;
+    let cfg = Manifest(config)?;
+    let target = cfg.Target;
+    if (request.Target != "" && request.Target != target) {
+        throw Error.Invalid($"test registrations belong to target {target}");
+    }
+    let disk = source.Observe(["--project", request.Project, "--target", target])?(Error.Source);
+    let product = disk.Inputs.Project;
+    let manifest = disk.Inputs.ManifestText;
+    let selection = source.ParseManifest(disk.Entry, manifest)?(Error.Source);
+    let project = ProjectName(manifest)?;
+    if (cfg.Root == selection.Source || Starts(selection.Source, cfg.Root + "/")) {
+        throw Error.Invalid("test root overlaps product source");
+    }
+    let base = Product(product)?;
+    var inputs = DictionaryBuilder<string,string>();
+    inputs.Add("lite.toml", manifest);
+    inputs.Add("lite.test.toml", config);
+    foreach (let file in product.Files) { inputs.Add(file.Path, file.Text); }
+    var files = DictionaryBuilder<string,string>();
+    foreach (let file in base.Files) { files.Add(file.Key, file.Value); }
+    var origins = DictionaryBuilder<string,string>();
+    var rows = ListBuilder<Row>();
+    let sourceRoot = selection.Source;
+    var serial = 0;
+    foreach (let spec in cfg.Files) {
+        if (request.Kind != "all" && spec.Section != "support" &&
+            (request.Kind == "bench") != (spec.Section == "bench")) { continue; }
+        if (base.Modules.Contains(spec.Module) != (spec.Section == "unit")) {
+            throw Error.Invalid($"unauthorized or unknown module {spec.Module}");
+        }
+        let name = $"{cfg.Root}/{spec.File}";
+        let text = Read(root, name)?;
+        inputs.Add(name, text);
+        let unit = Discover(project, cfg, spec, text, serial)?;
+        let generatedPath = $"{sourceRoot}/{Relative(spec.Module)}/{unit.Path}";
+        if (!files.TryAdd(generatedPath, unit.Text)) { throw Error.Invalid($"test path collision {generatedPath}"); }
+        origins.Add(generatedPath, name);
+        foreach (let row in unit.Rows) { rows.Add(row); }
+        serial += 1;
+    }
+    if (rows.Count == 0) { throw Error.Invalid("no tests registered for selection"); }
+    var scratch = ListBuilder<Row>();
+    let count = rows.Count;
+    merge.Sort(mut rows, mut scratch, 0, count, Earlier);
+    let ordered = List<Row>.From(move rows);
+    let cases = Cases(ordered, cfg)?;
+    files.Add($"{sourceRoot}/utentry/main.lite", Entry(ordered, product.Entries[0]));
+    files.Add("lite.toml", $"[project]\nname = \"{project}\"\nsource = \"{sourceRoot}\"\n[targets]\nsuite = \"utentry\"\n");
+    let map = Dictionary<string,string>.From(move origins);
+    let plain = Dictionary<string,string>.From(move files);
+    let loaded = Load(plain)?;
+    let generated = Checked(loaded, plain, map, base, ordered, mut inputs)?;
+    let final = check.Analyze(Load(generated)?, request.Kind == "bench", false);
+    Validate(final, "instrumented", map, ordered)?;
+    Compare(final, base)?;
+    let originals = Dictionary<string,string>.From(move inputs);
+    let analysis = LintInput(loaded, map, originals, target);
+    return Plan(project, target, cases, originals, generated, analysis);
+}
+
+Plan Create(Request request) throws Error {
+    let pathName = source.Absolute(env.CurrentDirectory()?(Error.Environment), request.Project)?(Error.Source);
+    if (let root = path.Parent(pathName)) { return Prepare(request, root)?; }
+    throw Error.Invalid("expected project path");
+}

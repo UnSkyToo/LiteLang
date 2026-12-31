@@ -1,5 +1,6 @@
 /target/
 /dist/
+/.v08-evidence/
 .lite/
 *.exe
 *.obj

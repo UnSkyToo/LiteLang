@@ -1,0 +1,20 @@
+@Derive(EnumName)
+enum NodeKind {
+    NameNode, IntegerNode, BooleanNode, StringNode, BinaryNode,
+    CallNode, MemberNode, UnaryNode, InterpolateNode, ByteNode,
+    CharNode, NullNode, OptionalMemberNode, PropagateNode, SharedNode,
+    WithNode, ListNode, CollectionNode, PairNode, SpreadNode, IndexNode, SliceNode, FromEndNode,
+    BlockExprNode, MatchExprNode, LambdaNode, ErrorExprNode,
+    BindNode, ReturnNode, ExprStmtNode, AssignNode, IfNode,
+    DestructureNode, ThrowNode, YieldNode, WhileNode, ForeachNode,
+    BreakNode, ContinueNode, MatchStmtNode, ErrorStmtNode,
+    BlockNode,
+    TypeNode, OptionalTypeNode, FunctionTypeNode, ErrorTypeNode,
+    FunctionNode,
+    FileNode, ImportNode, TypeDeclNode, EnumDeclNode, InterfaceNode, ConstraintNode, VariantNode,
+    FieldNode, ConstructorNode, ParameterNode, FieldBindNode, ArgumentNode,
+    FunctionArgNode, CaptureNode, LambdaParamNode,
+    FieldUpdateNode, ArmNode, PatternNode, ErrorDeclNode,
+    ClientLabel(string)
+}
+int Main() { return 0; }

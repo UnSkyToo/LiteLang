@@ -55,6 +55,7 @@ pub string FileIdentity(path.Path file) throws FsError {
 List<byte> RawReadPrefix(path.Path file, int count) throws FsError;
 string RawFileDigest(path.Path file) throws FsError;
 string RawTextDigest(string text) throws FsError;
+string RawBytesDigest(ListView<byte> data) throws FsError;
 string RawGeneration(path.Path file) throws FsError;
 
 pub List<byte> ReadPrefix(path.Path file, int count) throws FsError {
@@ -68,6 +69,10 @@ pub string FileDigest(path.Path file) throws FsError {
 
 pub string TextDigest(string text) throws FsError {
     return RawTextDigest(text)?;
+}
+
+pub string BytesDigest(ListView<byte> data) throws FsError {
+    return RawBytesDigest(data)?;
 }
 
 // Empty for a missing file. Recheck under the publication lock.
@@ -89,7 +94,7 @@ pub enum TempError { Failed(Failure) }
 
 // Private pointer slots. Only the trusted factories initialize these
 // resources. Dropping a writer discards its staging file.
-pub unique mutable type FileWriter {
+pub unique mutable type FileWriter : io.Writer {
     mut StringBuilder Handle;
 
     pub mut void WriteUtf8(string text) throws WriteError {
@@ -99,6 +104,48 @@ pub unique mutable type FileWriter {
     pub mut void WriteBytes(ListView<byte> data) throws WriteError {
         RawWriteBytes(mut this, data)?;
     }
+
+    // Accept one synchronous chunk. A write or flush error poisons Commit.
+    pub mut io.Progress Write(ListView<byte> data) {
+        return RawWrite(mut this, data);
+    }
+
+    pub mut void Flush() throws WriteError {
+        RawFlush(mut this)?;
+    }
+}
+
+pub unique mutable type FileReader : io.Reader {
+    mut StringBuilder Handle;
+
+    pub mut io.Chunk Read(int maxBytes) throws FsError {
+        match (this.ReadChunk(maxBytes)) {
+            Ok(chunk) => { return chunk; }
+            Err(e) => {
+                match (e) {
+                    io.StreamError.InvalidLimit(n) => { throw FsError.InvalidLimit(n); }
+                    io.StreamError.System(code) => { throw FsError.System(code); }
+                    io.StreamError.InvalidProgress => { throw FsError.System(-1); }
+                }
+            }
+        }
+    }
+
+    pub mut io.Chunk ReadChunk(int maxBytes) throws io.StreamError {
+        return RawReadChunk(mut this, maxBytes)?;
+    }
+}
+
+FileReader RawOpenReader(path.Path file) throws FsError;
+io.Chunk RawReadChunk(mut FileReader reader, int maxBytes) throws io.StreamError;
+void RawCloseReader(move FileReader reader) throws FsError;
+
+pub FileReader OpenReader(path.Path file) throws FsError {
+    return RawOpenReader(file)?;
+}
+
+pub void CloseReader(move FileReader reader) throws FsError {
+    RawCloseReader(move reader)?;
 }
 
 pub unique mutable type TempDir {
@@ -117,6 +164,8 @@ void RawEnsureDirectory(path.Path directory) throws WriteError;
 FileWriter RawBeginWrite(path.Path file, WriteMode mode) throws WriteError;
 void RawWriteUtf8(mut FileWriter writer, string text) throws WriteError;
 void RawWriteBytes(mut FileWriter writer, ListView<byte> data) throws WriteError;
+io.Progress RawWrite(mut FileWriter writer, ListView<byte> data);
+void RawFlush(mut FileWriter writer) throws WriteError;
 void RawCommit(move FileWriter writer) throws WriteError;
 void RawAbort(move FileWriter writer) throws WriteError;
 TempDir RawCreateTempDirIn(path.Path parent, string prefix) throws TempError;
@@ -140,6 +189,26 @@ pub void Commit(move FileWriter writer) throws WriteError {
 
 pub void Abort(move FileWriter writer) throws WriteError {
     RawAbort(move writer)?;
+}
+
+// State 0 unpublished, 1 published, 2 uncertain. Stage/Code describe the
+// primary operation only. A nonzero CleanupCode never undoes publication.
+pub type Finish {
+    pub int State;
+    pub int Stage;
+    pub int Code;
+    pub int CleanupCode;
+}
+
+Finish RawCommitReport(move FileWriter writer);
+Finish RawAbortReport(move FileWriter writer);
+
+pub Finish CommitReport(move FileWriter writer) {
+    return RawCommitReport(move writer);
+}
+
+pub Finish AbortReport(move FileWriter writer) {
+    return RawAbortReport(move writer);
 }
 
 pub void WriteUtf8(path.Path file, string text, WriteMode mode) throws WriteError {

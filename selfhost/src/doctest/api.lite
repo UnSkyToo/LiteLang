@@ -1,0 +1,145 @@
+import metadata;
+import workspace;
+import semantics.check;
+import semantics.builtin;
+import inspect;
+import json;
+
+string TypeName(check.World w, check.Ty ty) {
+    if (let info = check.ViewType(w, ty)) {
+        if (info.Def >= 0 && info.Args.Count == 0 && check.ViewKind(w, info.Def) != "type_parameter") {
+            let module = check.ViewProject(w).Files[check.ViewLocation(w, info.Def).File].Module;
+            return module + "." + check.ViewName(w, info.Def);
+        }
+    }
+    return check.ViewDisplay(w, ty);
+}
+
+type Signature { string Json; string Text; }
+
+Signature Declare(workspace.Snapshot snap, check.World w, metadata.Declaration row) {
+    let header = row.Header;
+    var terminal = StringBuilder();
+    terminal.Append(row.Kind + " " + Qualified(row));
+    var parameters = ListBuilder<string>();
+    foreach (let id in header.Params) {
+        let name = check.ViewName(w, id);
+        if (parameters.Count == 0) { terminal.Append("<"); }
+        else { terminal.Append(", "); }
+        terminal.Append(name);
+        let borrowed = check.ViewDeclAt(w, id).Borrowed;
+        parameters.Add($"{{\"name\":{Q(name)},\"borrowed\":{borrowed}}}");
+    }
+    if (parameters.Count > 0) { terminal.Append(">"); }
+    var args = ListBuilder<string>();
+    if (header.Node.Kind == "Function") { terminal.Append("("); }
+    foreach (let param in header.Inputs) {
+        let name = check.ViewName(w, param.Def);
+        let ty = TypeName(w, param.Type);
+        if (args.Count != 0) { terminal.Append(", "); }
+        terminal.Append($"{param.Mode} {ty} {name}");
+        args.Add($"{{\"name\":{Q(name)},\"mode\":{Q(param.Mode)},\"type\":{Q(ty)}}}");
+    }
+    let result = TypeName(w, header.Type);
+    let failure = TypeName(w, header.Throws);
+    if (header.Node.Kind == "Function") { terminal.Append(") -> " + result); }
+    if (failure != "") { terminal.Append(" throws " + failure); }
+    if (row.Kind == "method") { terminal.Append(" receiver " + header.Mode); }
+    if (row.Kind == "type") { terminal.Append($"\npublic constructor = {row.PublicConstructor}"); }
+    var bounds = ListBuilder<string>();
+    foreach (let bound in header.Bounds) {
+        let ty = TypeName(w, bound.Bound);
+        let name = check.ViewName(w, bound.Param);
+        terminal.Append($" where {name} : {ty}");
+        bounds.Add($"{{\"name\":{Q(name)},\"type\":{Q(ty)}}}");
+    }
+    var members = ListBuilder<string>();
+    foreach (let id in header.Members) {
+        let member = check.ViewSymbolAt(w, id);
+        if (!member.Public && member.Kind != "variant") { continue; }
+        let field = check.ViewDeclAt(w, id);
+        let ty = TypeName(w, field.Type);
+        let place = Location(snap, check.ViewLocation(w, id));
+        let key = $"\"kind\":{Q(member.Kind)},\"name\":{Q(member.Name)},\"definition\":{place}";
+        members.Add($"{{{key},\"type\":{Q(ty)},\"mutable\":{field.Mutable}}}");
+        terminal.Append($"\n{member.Kind} {member.Name} {ty}");
+    }
+    var annotations = ListBuilder<string>();
+    foreach (let annotation in row.Annotations) {
+        let span = annotation.Request;
+        let site = Location(snap, check.Site(row.Span.File, span.Start, span.End));
+        annotations.Add($"{{\"rule\":{Q(annotation.Rule.Id)},\"value\":{Q(annotation.Value)},\"site\":{site}}}");
+    }
+    var generated = ListBuilder<string>();
+    foreach (let branch in row.Branches) {
+        generated.Add($"{{\"method\":\"EnumName\",\"variant\":{Q(branch.Name)},\"origin\":{Location(snap, branch.Origin)}}}");
+        terminal.Append("\nEnumName " + branch.Name);
+    }
+    terminal.Append($"\n{row.Path} [{row.Origin.Start},{row.Origin.End})");
+    let identity = $"\"symbol\":{Q(Qualified(row))},\"kind\":{Q(row.Kind)},\"definition\":{Location(snap, row.Origin)},\"targets\":{json.Strings(row.Targets)}";
+    let shape = $"\"public\":true,\"constructible\":{row.PublicConstructor},\"unique\":{header.Unique},\"mutable\":{header.Mutable},\"receiver\":{Q(header.Mode)}";
+    let call = $"\"params\":{Join(List<string>.From(move args))},\"result\":{Q(result)},\"throws\":{Q(failure)}";
+    let generics = $"\"typeParameters\":{Join(List<string>.From(move parameters))},\"constraints\":{Join(List<string>.From(move bounds))}";
+    let origin = $"\"annotations\":{Join(List<string>.From(move annotations))},\"generated\":{Join(List<string>.From(move generated))}";
+    let fields = Join(List<string>.From(move members));
+    let record = $"{{{identity},{shape},{call},{generics},{origin},\"members\":{fields}}}";
+    return Signature(record, string.From(move terminal));
+}
+
+string Standard(string name) throws Problem {
+    var i = 0;
+    while (i < name.ByteLength) {
+        if (name.ByteAt(i) == b'.') {
+            let prefix = name.SliceBytes(0, i);
+            if (let text = builtin.Source(prefix)) { return prefix; }
+        }
+        i += 1;
+    }
+    throw Problem.Invalid("expected std.module.Name or --file FILE.lite");
+}
+
+Reply Lookup(Request request) throws Problem {
+    var entry = request.File;
+    if (entry == "") { entry = Standard(request.Name)?; }
+    let snap = workspace.Open([entry], "api")?(Problem.Source);
+    let w = check.Analyze(snap.Project, false, true);
+    let view = metadata.Freeze(w);
+    if (!view.Complete) {
+        let diagnostics = inspect.Diagnostics(snap, w, false);
+        let head = $"\"schema\":\"lite.doc/1\",\"ok\":false,\"status\":\"blocked\",\"snapshot\":{Q(snap.Content)}";
+        return Reply(2, "incomplete API analysis\n" + diagnostics, $"{{{head},\"diagnostics\":{diagnostics}}}");
+    }
+    let module = snap.Project.Entries[0];
+    var found: metadata.Declaration? = None;
+    foreach (let row in view.Declarations) {
+        if (row.Module != module || !row.Public) { continue; }
+        if (request.Name != Qualified(row) && request.Name != Local(row) && request.Name != row.Name) { continue; }
+        if (let prior = found) { return Failure("doc", 1, "ambiguous public declaration"); }
+        found = Some(row);
+    }
+    if (let row = found) {
+        let signature = Declare(snap, w, row);
+        let notes = Documentation(snap, w, view, row)?;
+        var examples = ListBuilder<string>();
+        var text = StringBuilder();
+        text.Append(signature.Text);
+        if (notes.Text != "") { text.Append("\n" + notes.Text); }
+        if (request.Examples) {
+            let sdk = Sdk()?;
+            let catalog = Catalog(sdk)?;
+            foreach (let item in catalog) {
+                if (item.Get("symbol").Text != Qualified(row)) { continue; }
+                let raw = ExampleText(sdk, item)?;
+                examples.Add(RenderExample(item, raw)?);
+                text.Append("\n" + item.Get("id").Text + " (" + item.Get("mode").Text + ", not_run)\n");
+                text.Append(raw);
+            }
+        }
+        let code = { if (notes.Errors > 0) { yield 1; } yield 0; };
+        let head = $"\"schema\":\"lite.doc/1\",\"ok\":{code == 0},\"snapshot\":{Q(snap.Content)},\"unit\":\"utf8-byte-half-open\"";
+        let info = $"\"declared\":{signature.Json},\"documentation\":{notes.Json},\"examples\":{Join(List<string>.From(move examples))}";
+        let facts = "\"inferred\":{},\"measured\":{},\"unknown\":[\"allocation\",\"requires_gc\"],\"verification\":\"not_run\"";
+        return Reply(code, string.From(move text), $"{{{head},{info},{facts}}}");
+    }
+    return Failure("doc", 1, "public declaration not found");
+}

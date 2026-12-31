@@ -1,0 +1,24 @@
+import std.test as testing;
+
+case ascending(1, 2)
+case descending(2, 1)
+case same(3, 3)
+test void RowDoesNotAffectOrdering(mut testing.Context t, int a, int b) {
+    let first = ReportKey("a.lite", 8, "E0103", 9, a);
+    let second = ReportKey("a.lite", 8, "E0103", 9, b);
+    t.False(ReportLess(first, second));
+    t.False(ReportLess(second, first));
+    t.True(ReportLess(first, second with { End = 10 }));
+    t.False(ReportLess(first, second with { Start = 7 }));
+}
+
+test void StableDiagnosticTies(mut testing.Context t) {
+    var rows = ListBuilder<ReportKey>();
+    rows.Add(ReportKey("b", 0, "E0103", 1, 4));
+    rows.Add(ReportKey("a", 0, "E0103", 1, 9));
+    rows.Add(ReportKey("a", 0, "E0103", 1, 2));
+    rows.Add(ReportKey("a", 0, "E0101", 1, 7));
+    let result = ReportSorted(move rows);
+    if (!t.Require(result.Count == 4)) { return; }
+    t.SequenceEqual([7, 9, 2, 4], [result[0].Row, result[1].Row, result[2].Row, result[3].Row]);
+}

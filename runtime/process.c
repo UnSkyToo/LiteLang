@@ -1,5 +1,6 @@
 #include "process.h"
 
+#include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,7 +197,8 @@ typedef struct {
     HANDLE job, child[3];
     PROCESS_INFORMATION process;
     Channel streams[3];
-    int timed_out, reaped;
+    int timed_out, reaped, stopping, cancelled;
+    HANDLE cancel;
 } Run;
 
 /* An unconfirmed cleanup outranks the original failure. No output slot is
@@ -314,7 +316,7 @@ static void advance(Run *run, int i) {
         ok = ReadFile(c->pipe, c->buffer, CHUNK, &n, &c->op);
     } else {
         size_t left = c->input.count - c->used;
-        if (!left || run->timed_out) {
+        if (!left || run->stopping) {
             close_handle(run, &c->pipe);
             return;
         }
@@ -324,7 +326,7 @@ static void advance(Run *run, int i) {
     if (!ok) {
         DWORD code = GetLastError();
         if (code == ERROR_IO_PENDING) c->pending = 1;
-        else if ((i || run->timed_out) &&
+        else if ((i || run->stopping) &&
                  (code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA || code == ERROR_PIPE_NOT_CONNECTED))
             close_handle(run, &c->pipe);
         else fail_run(run, LITE_PROCESS_PIPE, code);
@@ -408,14 +410,25 @@ static int pump(Run *run, ULONGLONG deadline) {
     int exited = 0;
     while (!run->failure.stage) {
         ULONGLONG now = GetTickCount64();
-        if (now >= deadline) {
-            if (run->timed_out) return fail_run(run, LITE_PROCESS_CLEANUP, WAIT_TIMEOUT);
-            run->timed_out = 1;
+        DWORD cancel = WAIT_TIMEOUT;
+        if (!run->stopping && run->cancel) {
+            cancel = WaitForSingleObject(run->cancel, 0);
+            if (cancel == WAIT_FAILED) return fail_run(run, LITE_PROCESS_WAIT, GetLastError());
+        }
+        if (now >= deadline || cancel == WAIT_OBJECT_0) {
+            if (run->stopping) return fail_run(run, LITE_PROCESS_CLEANUP, WAIT_TIMEOUT);
+            run->stopping = 1;
+            run->timed_out = now >= deadline;
+            if (!run->timed_out) {
+                DWORD root = WaitForSingleObject(run->process.hProcess, 0);
+                if (root == WAIT_FAILED) return fail_run(run, LITE_PROCESS_WAIT, GetLastError());
+                run->cancelled = root == WAIT_TIMEOUT;
+            }
             deadline = now + CLEANUP_MS;
-            if (!run->reaped) stop_tree(run, ERROR_TIMEOUT, deadline);
+            if (!run->reaped) stop_tree(run, run->timed_out ? ERROR_TIMEOUT : ERROR_CANCELLED, deadline);
             if (run->failure.stage) return 0;
         }
-        HANDLE waits[4];
+        HANDLE waits[5];
         DWORD count = 0;
         int progress = 0;
         for (int i = 0; i < 3; ++i) {
@@ -427,28 +440,34 @@ static int pump(Run *run, ULONGLONG deadline) {
             else if (c->pipe) progress = 1;
         }
         if (progress) continue;
+        DWORD root_index = count;
         if (!exited) waits[count++] = run->process.hProcess;
         else if (!run->reaped) {
-            run->reaped = job_empty(run, run->timed_out ? LITE_PROCESS_CLEANUP : LITE_PROCESS_WAIT);
+            run->reaped = job_empty(run, run->stopping ? LITE_PROCESS_CLEANUP : LITE_PROCESS_WAIT);
             if (run->failure.stage) return 0;
         }
         if (!count && run->reaped) return 1;
         now = GetTickCount64();
         if (now >= deadline) continue;
         DWORD delay = (DWORD)(deadline - now);
+        if (run->cancel && !run->stopping) {
+            // A job can empty without signalling a pipe or the root again.
+            if (!count && delay > 10) delay = 10;
+            waits[count++] = run->cancel;
+        }
         if (!count) {
             Sleep(delay < 10 ? delay : 10);
             continue;
         }
         DWORD state = WaitForMultipleObjects(count, waits, FALSE, delay);
         if (state == WAIT_FAILED) return fail_run(run, LITE_PROCESS_WAIT, GetLastError());
-        if (!exited && state == WAIT_OBJECT_0 + count - 1) exited = 1;
+        if (!exited && state == WAIT_OBJECT_0 + root_index) exited = 1;
     }
     return 0;
 }
 
 static void cleanup(Run *run) {
-    if (run->process.hProcess && !run->reaped && !run->timed_out)
+    if (run->process.hProcess && !run->reaped && !run->stopping)
         stop_tree(run, ERROR_PROCESS_ABORTED, GetTickCount64() + CLEANUP_MS);
     close_handle(run, &run->job);
     close_handle(run, &run->process.hProcess);
@@ -484,7 +503,15 @@ static int launch(Run *run, const LiteRunSpec *spec) {
         !command_line(line, exe, spec->args) ||
         (spec->environment == LITE_ENV_EXPLICIT && !(environment = environment_block(spec->variables))))
         fail_run(run, LITE_PROCESS_INVALID, ERROR_INVALID_PARAMETER);
-    else
+    else if (wcslen(exe) >= MAX_PATH) {
+        /* Only lpApplicationName needs the extended DOS/UNC spelling.
+         * Preserve argv[0], relative arguments and the requested cwd. */
+        LiteFsError error;
+        wchar_t *image = lite_fs_native_path(&spec->executable, &error);
+        if (!image) fail_run(run, LITE_PROCESS_START, (DWORD)error.value);
+        else start_process(run, image, line, cwd, environment);
+        lite_free(image);
+    } else
         start_process(run, exe, line, cwd, environment);
     lite_free(environment);
     lite_free(line);
@@ -516,4 +543,137 @@ int32_t lite_process_run(LiteRunResult *out, LiteProcessError *error, const Lite
     lite_free(run.streams[1].prefix);
     lite_free(run.streams[2].prefix);
     return !run.failure.stage;
+}
+
+// Start snapshots stdin. Workers own only raw buffers and OS handles,
+// never a Lite reference or a borrowed view into the caller's storage.
+// A failed join leaves the worker's reference alive until I/O is quiescent.
+typedef struct {
+    Run run;
+    HANDLE thread;
+    ULONGLONG deadline;
+    DWORD code;
+    volatile LONG refs;
+} Child;
+
+static void release_child(Child *child) {
+    if (InterlockedDecrement(&child->refs)) return;
+    Run *run = &child->run;
+    if (run->cancel) CloseHandle(run->cancel);
+    lite_free((void *)run->streams[0].input.data);
+    lite_free(run->streams[1].prefix);
+    lite_free(run->streams[2].prefix);
+    lite_free(child);
+}
+
+static unsigned __stdcall supervise(void *arg) {
+    Child *child = arg;
+    Run *run = &child->run;
+    if (pump(run, child->deadline) && !run->timed_out) {
+        if (!GetExitCodeProcess(run->process.hProcess, &child->code))
+            fail_run(run, LITE_PROCESS_WAIT, GetLastError());
+        // The root can exit independently between the cancellation check
+        // and TerminateJobObject. Preserve that observed status.
+        if (child->code != ERROR_CANCELLED) run->cancelled = 0;
+    }
+    cleanup(run);
+    release_child(child);
+    return 0;
+}
+
+int32_t lite_process_start(LiteResource *out, LiteProcessError *error, const LiteRunSpec *spec) {
+    Child *child = lite_alloc(sizeof(*child));
+    memset(child, 0, sizeof(*child));
+    Run *run = &child->run;
+    run->cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!run->cancel) fail_run(run, LITE_PROCESS_START, GetLastError());
+    else if (launch(run, spec)) {
+        child->deadline = GetTickCount64() + (DWORD)spec->timeout_ms;
+        LiteListView input;
+        lite_list_view(&input, spec->input);
+        if (input.count) {
+            void *copy = lite_alloc(input.count);
+            memcpy(copy, input.data, input.count);
+            run->streams[0].input = (LiteListView){copy, input.count};
+        }
+        run->streams[1].limit = (size_t)spec->stdout_limit;
+        run->streams[2].limit = (size_t)spec->stderr_limit;
+        child->refs = 2;
+        child->thread = (HANDLE)_beginthreadex(NULL, 0, supervise, child, 0, NULL);
+        if (child->thread) {
+            out->handle = child;
+            return 1;
+        }
+        fail_run(run, LITE_PROCESS_START, ERROR_NOT_ENOUGH_MEMORY);
+    }
+    cleanup(run);
+    close_handle(run, &run->cancel);
+    *error = run->failure;
+    child->refs = 1;
+    release_child(child);
+    return 0;
+}
+
+int32_t lite_process_poll(uint8_t *out, LiteProcessError *error, LiteResource *slot, const int32_t *wait_ms) {
+    Child *child = slot->handle;
+    if (!child || *wait_ms < 0) {
+        *error = (LiteProcessError){0, 0, LITE_PROCESS_INVALID, ERROR_INVALID_PARAMETER};
+        return 0;
+    }
+    DWORD status = WaitForSingleObject(child->thread, (DWORD)*wait_ms);
+    if (status == WAIT_FAILED) {
+        *error = (LiteProcessError){0, 0, LITE_PROCESS_WAIT, (int32_t)GetLastError()};
+        return 0;
+    }
+    *out = status == WAIT_OBJECT_0;
+    return 1;
+}
+
+static int32_t join_child(LiteChildResult *out, LiteProcessError *error, LiteResource *slot, int cancel) {
+    Child *child = slot->handle;
+    slot->handle = NULL;
+    if (!child) {
+        *error = (LiteProcessError){0, 0, LITE_PROCESS_INVALID, ERROR_INVALID_HANDLE};
+        return 0;
+    }
+    Run *run = &child->run;
+    DWORD join_error = cancel && !SetEvent(run->cancel) ? GetLastError() : 0;
+    ULONGLONG now = GetTickCount64();
+    DWORD wait = CLEANUP_MS;
+    if (!cancel && now < child->deadline) wait += (DWORD)(child->deadline - now);
+    DWORD status = WaitForSingleObject(child->thread, wait);
+    if (status != WAIT_OBJECT_0) {
+        join_error = status == WAIT_FAILED ? GetLastError() : WAIT_TIMEOUT;
+        SetEvent(run->cancel);
+    }
+    if (!CloseHandle(child->thread)) join_error = GetLastError();
+    if (status == WAIT_OBJECT_0) close_handle(run, &run->cancel);
+    if (join_error) *error = (LiteProcessError){0, 0, LITE_PROCESS_CLEANUP, (int32_t)join_error};
+    else if (run->failure.stage) *error = run->failure;
+    else {
+        if (out) {
+            out->result.termination = (LiteTermination){run->timed_out ? LITE_TIMED_OUT : LITE_EXITED,
+                                                       0, (int32_t)child->code, 0};
+            out->result.output = finish_output(&run->streams[1]);
+            out->result.diagnostics = finish_output(&run->streams[2]);
+            out->cancelled = (uint8_t)run->cancelled;
+        }
+        release_child(child);
+        return 1;
+    }
+    release_child(child);
+    return 0;
+}
+
+int32_t lite_process_wait(LiteChildResult *out, LiteProcessError *error, LiteResource *slot) {
+    return join_child(out, error, slot, 0);
+}
+
+int32_t lite_process_cancel(LiteChildResult *out, LiteProcessError *error, LiteResource *slot) {
+    return join_child(out, error, slot, 1);
+}
+
+void lite_process_drop_child(LiteResource *slot) {
+    LiteProcessError ignored;
+    if (slot->handle) join_child(NULL, &ignored, slot, 1);
 }

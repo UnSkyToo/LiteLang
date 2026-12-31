@@ -1,0 +1,53 @@
+import semantics.check;
+
+// X06 is an explicit experiment. This plan supplies original bound fields,
+// never invokes a generator, and is not an annotation or a public Codec.
+pub enum PlanError {
+    Stale,
+    Incomplete,
+    Missing,
+    Unsupported(check.Site),
+    Inaccessible(check.Site),
+    Conflict(check.Site)
+}
+
+pub type Plan {
+    pub Declaration Record;
+    pub List<Declaration> Fields;
+}
+
+pub Plan RecordPlan(check.World w, Snapshot snapshot, string target, string module,
+                    string name, string requestingModule) throws PlanError {
+    if (check.ViewOwner(w) != snapshot.World) { throw PlanError.Stale; }
+    if (!snapshot.Complete) { throw PlanError.Incomplete; }
+    if (let record = Find(snapshot, target, module, "", name)) {
+        if (record.Kind != "type" || record.Header.Mutable || record.Header.Unique ||
+            record.Header.Params.Count != 0) { throw PlanError.Unsupported(record.Origin); }
+        if (!CanConstruct(snapshot, record, requestingModule)) {
+            throw PlanError.Inaccessible(record.Origin);
+        }
+        foreach (let prefix in ["Read", "Write", "Schema"]) {
+            if (let collision = Find(snapshot, target, requestingModule, "", prefix + name)) {
+                throw PlanError.Conflict(collision.Origin);
+            }
+        }
+        var fields = ListBuilder<Declaration>();
+        foreach (let id in record.Header.Members) {
+            if (check.ViewKind(w, id) != "field") { continue; }
+            if (let field = Find(snapshot, target, module, name, check.ViewName(w, id))) {
+                if (field.Def != id) { throw PlanError.Stale; }
+                if (requestingModule != module && !field.Public) {
+                    throw PlanError.Inaccessible(field.Origin);
+                }
+                if (let info = check.ViewType(w, field.Header.Type)) {
+                    if (info.Def >= 0 || (info.Name != "int" && info.Name != "bool" && info.Name != "string")) {
+                        throw PlanError.Unsupported(field.Origin);
+                    }
+                } else { throw PlanError.Incomplete; }
+                fields.Add(field);
+            } else { throw PlanError.Incomplete; }
+        }
+        return Plan(record, List<Declaration>.From(move fields));
+    }
+    throw PlanError.Missing;
+}

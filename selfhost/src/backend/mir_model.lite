@@ -20,7 +20,7 @@ type MArg { MPlace Place; MMode Mode; }
 enum MCallee { Direct(int), Indirect(check.Ty), Builtin(string) }
 type MCall { MCallee Target; List<MArg> Args; MPlace Out; }
 enum MOp {
-    Integer(int), Text(string), Unary(string), Binary(string), Convert,
+    Integer(int), Decimal(string), Text(string), Unary(string), Binary(string), Convert,
     Assign, Replace, Record, Variant(int), Allocate, Address(int),
     Invoke(MCallee), Tag, Reserve(MLoanId), Activate(MLoanId), Cancel(MLoanId),
     EndLoan(MLoanId), End, Retain, Release, ReleaseIfLive, Root, Unroot

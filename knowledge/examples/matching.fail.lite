@@ -1,0 +1,2 @@
+enum K { A, B }
+int Main() { return match (K.A) { K.A => 1 }; }

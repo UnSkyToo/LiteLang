@@ -21,16 +21,31 @@ ValueInfo BodyUnary(mut World w, int body, ast.Node expr) {
         Eval(mut w, body, operand, boolean, "value");
         return BodyValue(boolean);
     }
-    let integer = w.Types.Basic("int");
-    // The signed minimum has no positive int counterpart.
+    if (expr.Data == "~") {
+        let value = Eval(mut w, body, operand, Unknown(), "value");
+        if (Known(value.Type) && !IntegerType(w.Types.Get(value.Type).Name)) {
+            w.Error(At(file, expr), "E0104", "integer_required", Absent());
+        }
+        return BodyValue(value.Type);
+    }
+    var integer = w.Types.Basic("int");
+    // The signed minimum has no positive counterpart at the same width.
     if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) {
+        integer = w.Types.Basic(IntegerName(operand.Data));
         if (!w.Probing) {
             let site = At(file, operand);
             w.Expressions.Upsert(site, ExprInfo(body, site, "value", integer, integer, "identity", "known"));
         }
     } else {
-        Eval(mut w, body, operand, integer, "value");
-        if (!w.Probing && BodyConstant(w, file, operand) == Some(-2147483648)) {
+        let hint = Probe(mut w, body, operand);
+        let name = w.Types.Get(hint).Name;
+        if (WideInteger(name)) { integer = hint; }
+        let actual = Eval(mut w, body, operand, integer, "value");
+        if (Known(actual.Type) && IntegerType(w.Types.Get(actual.Type).Name) &&
+            !SignedInteger(w.Types.Get(actual.Type).Name)) {
+            w.Error(At(file, expr), "E0104", "unsigned_negation", Absent());
+        }
+        if (!w.Probing && w.Skipped == 0 && name == "int" && BodyConstant(w, file, operand) == Some(-2147483648)) {
             w.Error(At(file, expr), "E0007", "integer_overflow", Absent());
         }
     }
@@ -114,7 +129,10 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
     let boolean = w.Types.Basic("bool");
     if (op == "&&" || op == "||") {
         Eval(mut w, body, lhs, boolean, "value");
+        let skip = !w.Probing && ConstantTruth(w, file, lhs) == Some(op == "||");
+        if (skip) { w.Skipped += 1; }
         Eval(mut w, body, rhs, boolean, "value");
+        if (skip) { w.Skipped -= 1; }
         return BodyValue(boolean);
     }
     let equality = op == "==" || op == "!=";
@@ -131,6 +149,25 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
     if (!Known(left.Type) || !Known(right.Type)) { return BodyValue(Unknown()); }
     let a = w.Types.Get(left.Type).Name;
     let b = w.Types.Get(right.Type).Name;
+    if (op == "<<" || op == ">>" || op == "&" || op == "|" || op == "^") {
+        let shift = op == "<<" || op == ">>";
+        if (!IntegerType(a) || (shift && b != "int") || (!shift && left.Type != right.Type)) {
+            w.Error(at, "E0104", "invalid_bit_operands", Absent());
+            return BodyValue(Unknown());
+        }
+        if (shift && !w.Probing && w.Skipped == 0) {
+            if (let amount = BodyConstant(w, file, rhs)) {
+                if (amount < 0 || amount >= IntegerWidth(a)) {
+                    w.Error(At(file, rhs), "E0007", "shift_out_of_range", at);
+                }
+            }
+        }
+        return BodyValue(left.Type);
+    }
+    if (WideInteger(a) && left.Type == right.Type) {
+        if (equality || order) { return BodyValue(boolean); }
+        return BodyValue(left.Type);
+    }
     if (BodyNumeric(a) && BodyNumeric(b)) {
         let integer = w.Types.Basic("int");
         if (!equality || left.Type != right.Type) {
@@ -138,7 +175,7 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
             BodyPromote(mut w, file, rhs, right.Type, integer);
         }
         if (equality || order) { return BodyValue(boolean); }
-        if (!w.Probing) { BodyCheckArithmetic(mut w, at, op, lhs, rhs); }
+        if (!w.Probing && w.Skipped == 0) { BodyCheckArithmetic(mut w, at, op, lhs, rhs); }
         return BodyValue(integer);
     }
     if (a == "string" && b == "string" && op == "+") { return BodyValue(left.Type); }
@@ -155,6 +192,13 @@ ValueInfo BodyBinary(mut World w, int body, ast.Node expr) {
 // Fold only checked integer arithmetic. Never execute a potentially
 // trapping operation inside the checker, even on already broken input.
 int? BodyDigits(string text) {
+    if (let value = DecimalDigits(text)) { return Some(value); }
+    let decimal = IntegerPrint(IntegerRead(text));
+    if (decimal == "") { return None; }
+    return DecimalDigits(decimal);
+}
+
+int? DecimalDigits(string text) {
     var result = 0;
     var i = 0;
     while (i < text.ByteLength) {
@@ -167,14 +211,16 @@ int? BodyDigits(string text) {
 }
 
 bool BodyKnownInteger(string text) {
-    if (let number = BodyDigits(text)) { return true; }
-    return false;
+    if (let number = DecimalDigits(text)) { return true; }
+    return IntegerFits(IntegerRead(text), IntegerName(text));
 }
 
 bool BodyMinimum(string digits) {
-    var i = 0;
-    while (i < digits.ByteLength && digits.ByteAt(i) == b'0') { i += 1; }
-    return digits.ByteLength - i == 10 && digits.ViewBytes(i, digits.ByteLength).Equals("2147483648");
+    if (digits.ByteLength < 10) { return false; }
+    let name = IntegerName(digits);
+    if (!SignedInteger(name)) { return false; }
+    if (name == "i64") { return CoreIntegerDecimal(digits) == "9223372036854775808"; }
+    return CoreIntegerDecimal(digits) == "2147483648";
 }
 
 int? BodyArithmetic(string op, int a, int b) {
@@ -216,13 +262,21 @@ void BodyCheckArithmetic(mut World w, Site at, string op, ast.Node lhs, ast.Node
 }
 
 int? BodyConstant(World w, int file, ast.Node expr) {
-    if (expr.Kind == "Integer" || expr.Kind == "Byte") { return BodyDigits(expr.Data); }
+    let at = At(file, expr);
+    if (expr.Kind == "Integer" || expr.Kind == "Byte") {
+        if (WideInteger(IntegerName(expr.Data))) { return None; }
+        return BodyDigits(expr.Data);
+    }
+    if (let folded = w.Folded.TryGet(at)) {
+        if (BodyNumeric(w.Types.Get(w.TypeOf(at)).Name)) { return FoldSmall(folded); }
+        return None;
+    }
     if (expr.Kind == "Name") { return ConstantLocal(w, file, expr, false); }
     let tree = w.Project.Files[file].Tree;
     let op = expr.Data;
     if (expr.Kind == "Unary" && op == "-") {
         let operand = Part(tree, expr, "operand");
-        if (operand.Kind == "Integer" && BodyMinimum(operand.Data)) { return Some(-2147483647 - 1); }
+        if (operand.Kind == "Integer" && IntegerName(operand.Data) == "int" && BodyMinimum(operand.Data)) { return Some(-2147483647 - 1); }
         if (let number = BodyConstant(w, file, operand)) {
             if (number != -2147483647 - 1) { return Some(-number); }
         }

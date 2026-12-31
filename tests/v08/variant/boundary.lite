@@ -1,0 +1,21 @@
+int Narrow(i64 n) {
+    return match (int.FromI64(n)) {
+        Ok(value) => {
+            if (value.ToI64() != n) { yield 4; }
+            if (value == 2147483647) { yield 42; }
+            yield 17;
+        },
+        Err(error) => match (error) {
+            NumericError.Invalid => 5,
+            NumericError.Overflow => 22
+        }
+    };
+}
+
+int Main(List<string> args) {
+    if (args.Count != 1) { return 2; }
+    return match (i64.Parse(args[0])) {
+        Ok(value) => Narrow(value),
+        Err(_) => 3
+    };
+}

@@ -1,0 +1,38 @@
+import std.random;
+
+// A16. The return code identifies the first failure. No output or heap inputs.
+int Draws() throws random.RandomError {
+    var rng = random.Pcg32V1(42u64, 54u64)?;
+    if (rng.NextU32() != 0xa15c02b7u32) { return 1; }
+    if (rng.NextU32() != 0x7b47f409u32) { return 2; }
+    if (rng.NextU32() != 0xba1d3330u32) { return 3; }
+    if (rng.NextU32() != 0x83d2f293u32) { return 4; }
+    if (rng.NextU32() != 0xbfa4784bu32) { return 5; }
+    if (rng.NextU32() != 0xcbed606eu32) { return 6; }
+
+    var simple = random.FromSeed(random.Seed(42u64));
+    if (simple.NextU64() != 0x7b47f409a15c02b7u64) { return 7; }
+    if (simple.NextBool()) { return 8; }
+    if (simple.NextByte() != 0x93u8) { return 9; }
+    if (!simple.NextBool()) { return 10; }
+    if (simple.NextU32() != 0xcbed606eu32) { return 11; }
+
+    var top = random.Pcg32V1(0xffffffffffffffffu64, 0x7fffffffffffffffu64)?;
+    if (top.NextU32() != 0x2675c047u32) { return 12; }
+    var zero = random.Pcg32V1(0u64, 0u64)?;
+    if (zero.NextU32() != 0xe4c14788u32) { return 13; }
+
+    let ticks = 923i64 * 10000000i64;
+    let ns = (ticks / 10000000i64) * 1000000000i64;
+    if (ns != 923000000000i64) { return 14; }
+    let count = 0xffffffffu32;
+    if (count.ToU64() + 1u64 != 4294967296u64) { return 15; }
+    return 0;
+}
+
+int Main() {
+    return match (Draws()) {
+        Ok(code) => code,
+        Err(_) => 16
+    };
+}

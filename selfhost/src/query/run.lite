@@ -187,7 +187,7 @@ int Human(json.Value item, string indent) {
     return 0;
 }
 
-int Reject(string kind, Failure error, bool v2, bool machine) {
+int Reject(string kind, Failure error, bool v2, bool machine, bool agent) {
     var reason = "tool_error";
     var extra = "";
     var message = "";
@@ -213,6 +213,10 @@ int Reject(string kind, Failure error, bool v2, bool machine) {
             extra = $",\"required_bytes\":{n}";
         }
     }
+    if (agent) {
+        return Machine($"{{\"schema\":\"lite.agent/1\",\"operation\":\"query.batch\",\"status\":\"failed\"," +
+                       $"\"reason\":\"{reason}\",\"message\":{json.Quote(message)}{extra}}}",2);
+    }
     if (!machine) { return match (io.WriteErrorLine(message)) { Ok => 2, Err(_) => 2 }; }
     var header = "\"version\":1";
     if (v2) { header = $"\"version\":2,\"command\":{json.Quote(kind)},\"resolution\":\"error\""; }
@@ -226,14 +230,16 @@ pub int Run(List<string> args) {
     let kind = args[0];
     var v2 = NewQuery(kind, "");
     var machine = kind == "query";
+    var agent = false;
     var prev = "";
     foreach (let arg in args) {
+        if (kind == "query" && arg == "--protocol") { agent = true; }
         if (arg == "--json" || arg == "--max-bytes" || arg == "--json-version") { machine = true; }
         if ((prev == "--json-version" && arg != "1") || (prev == "--intent" && arg == "fix")) { v2 = true; }
         prev = arg;
     }
     match (Execute(args)) {
-        Err(error) => { return Reject(kind, error, v2, machine); }
+        Err(error) => { return Reject(kind, error, v2, machine, agent); }
         Ok(out) => {
             if (machine) { return Machine(out.Text, out.Code); }
             match (json.Parse(out.Text)) {

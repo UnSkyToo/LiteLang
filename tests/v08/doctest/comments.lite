@@ -1,0 +1,58 @@
+/// 颜色列表。
+@Derive(EnumName)
+pub enum Color { Red, Green }
+
+pub enum Fault { Missing }
+
+/// 中文示例。文案写着 NoGC。
+///
+/// - [颜色](Color)
+/// - `[忽略](Hidden)`
+/// @param offset 零基偏移
+/// @returns 读取值
+/// @error Fault.Missing 负偏移
+/// @see Color
+pub int Read(int offset) throws Fault {
+    if (offset < 0) { throw Fault.Missing; }
+    return offset;
+}
+
+/// @typeParam T 输入类型
+/// @param input 参数
+pub T Echo<T>(T input) { return input; }
+
+/// 只属于 Left。
+pub type Left {
+    int Secret;
+    pub int Count;
+    pub int Value() { return this.Count; }
+    int HiddenMethod() { return this.Secret; }
+}
+
+pub type Right {
+    pub constructor;
+    pub int Count;
+    pub int Value() { return this.Count; }
+}
+
+int Hidden() { return 0; }
+
+/// 旧注释。
+// 屏障
+pub int Plain() { return 0; }
+
+/// 不得跨空白。
+
+pub int Gap() { return 1; }
+
+/// @param oldOffset 旧参数
+/// @param offset 真参数
+/// @param offset 重复
+/// @see Hidden
+/// @see Value
+/// @error Fault.Absent 错误变体
+/// [断链](Gone)
+pub int Invalid(int offset) throws Fault {
+    if (offset < 0) { throw Fault.Missing; }
+    return offset;
+}

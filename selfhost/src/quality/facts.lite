@@ -1,0 +1,133 @@
+import inspect;
+import json;
+import semantics.check;
+import workspace;
+
+type Fact { string Kind; string Subject; string Value; string At; bool Ambiguous; }
+
+void Put(mut DictionaryBuilder<string,Fact> facts, string kind, string subject, string value, string at) {
+    let key = $"{kind}:{subject}";
+    if (!facts.TryAdd(key, Fact(kind, subject, value, at, false))) {
+        facts.Upsert(key, Fact(kind, subject, "null", at, true));
+    }
+}
+
+type Region { string Path; int Prefix; int Suffix; int Delta; }
+type MatchMap { List<Region> Files; int Unmatched; }
+
+// Match only byte-identical surroundings. An edited middle with multiple
+// possible correspondences cannot establish a change at an unedited use.
+MatchMap Regions(workspace.Snapshot a, workspace.Snapshot b, bool baseline) {
+    var texts = DictionaryBuilder<string,string>();
+    foreach (let file in a.Project.Files) { texts.Add(file.Path, file.Text); }
+    var rows = ListBuilder<Region>();
+    var unmatched = 0;
+    foreach (let file in b.Project.Files) {
+        let y = file.Text;
+        var prefix = 0;
+        var suffix = y.ByteLength;
+        var delta = 0;
+        if (let x = texts.TryGet(file.Path)) {
+            delta = x.ByteLength - y.ByteLength;
+            if (x == y) { prefix = y.ByteLength; }
+            else {
+                while (prefix < x.ByteLength && prefix < y.ByteLength &&
+                       x.ByteAt(prefix) == y.ByteAt(prefix)) { prefix += 1; }
+                while (suffix > prefix && suffix + delta > prefix &&
+                       x.ByteAt(suffix + delta - 1) == y.ByteAt(suffix - 1)) { suffix -= 1; }
+                unmatched += 1;
+            }
+        } else { unmatched += 1; }
+        if (baseline) { delta = 0; }
+        rows.Add(Region(file.Path, prefix, suffix, delta));
+    }
+    return MatchMap(List<Region>.From(move rows), unmatched);
+}
+
+string Anchor(MatchMap map, check.Site at) {
+    if (!map.Files.IsValidIndex(at.File)) { return ""; }
+    let file = map.Files[at.File];
+    var delta = 0;
+    if (at.End > file.Prefix) {
+        if (at.Start < file.Suffix) { return ""; }
+        delta = file.Delta;
+    }
+    return $"{file.Path}@{at.Start + delta}..{at.End + delta}";
+}
+
+string Bound(check.World w, MatchMap map, int def) {
+    if (def < 0) { return ""; }
+    let decl = check.ViewDeclAt(w, def);
+    if (decl.Node.Kind != "Invalid" || check.ViewKind(w, def) == "alias") { return Symbol(w, def); }
+    return $"{check.ViewName(w,def)}@{Anchor(map, check.ViewLocation(w,def))}";
+}
+
+void Uses(workspace.Snapshot snap, check.World w, MatchMap map, mut DictionaryBuilder<string,Fact> facts) {
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let index = i;
+        i += 1;
+        let use = check.ViewUseAt(w, index);
+        let at = check.Site(use.File, use.Start, use.End);
+        let key = Anchor(map, at);
+        if (key == "") { continue; }
+        let binding = check.ViewUseBinding(w, index);
+        let name = Bound(w, map, binding.Def);
+        let info = $"\"declaration\":{Q(name)},\"builtin\":{Q(binding.Builtin)},\"role\":{Q(use.Role)}";
+        let state = $"\"status\":{Q(check.ViewUseStatus(w,index))},\"contracts\":{Defs(w,binding.Contracts)}";
+        Put(mut facts, "binding", key, $"{{{info},{state}}}", inspect.Location(snap, at));
+    }
+    foreach (let at in check.ViewCallSites(w)) {
+        let key = Anchor(map, at);
+        if (key == "") { continue; }
+        if (let call = check.ViewCall(w, at)) {
+            let name = Bound(w, map, call.Def);
+            let fn = $"\"declaration\":{Q(name)},\"builtin\":{Q(call.Builtin)},\"contracts\":{Defs(w,call.Contracts)}";
+            let args = $"\"ownerArgs\":{Types(w,call.OwnerArgs)},\"args\":{Types(w,call.Args)},\"mode\":{Q(call.Mode)}";
+            let inputs = $"\"receiver\":{Q(check.ViewDisplay(w,call.Receiver))},\"modes\":{json.Strings(call.Modes)}";
+            let result = $"\"result\":{Q(check.ViewDisplay(w,call.Result))},\"throws\":{Q(check.ViewDisplay(w,call.Throws))}";
+            Put(mut facts, "call", key, $"{{{fn},{args},{inputs},{result},\"valid\":{call.Valid}}}", inspect.Location(snap,at));
+        }
+    }
+    foreach (let at in check.ViewExprSites(w)) {
+        let key = Anchor(map, at);
+        if (key == "") { continue; }
+        if (let expr = check.ViewExpr(w, at)) {
+            let conversion = check.ViewConversion(w, at);
+            if (conversion == "" || conversion == "identity") { continue; }
+            let info = json.Strings([conversion, check.ViewSourceType(w, at), check.ViewDisplay(w, expr.Expected)]);
+            Put(mut facts, "conversion", key, info, inspect.Location(snap,at));
+        }
+    }
+    i = 0;
+    while (i < check.ViewCaptureCount(w)) {
+        let item = check.ViewCaptureAt(w, i);
+        i += 1;
+        let key = Anchor(map, item.At);
+        if (key == "") { continue; }
+        let value = json.Strings([Bound(w, map, item.Def), item.Mode]);
+        Put(mut facts, "capture", $"{key}:{check.ViewName(w,item.Def)}", value, inspect.Location(snap,item.At));
+    }
+    i = 0;
+    // Several values may be released at one return. Preserve their order.
+    var positions = DictionaryBuilder<string,int>();
+    while (i < check.ViewAccessCount(w)) {
+        let item = check.ViewAccessAt(w, i);
+        i += 1;
+        let key = Anchor(map, item.At);
+        if (key == "") { continue; }
+        let value = json.Strings([Bound(w, map, item.Def), item.Path, Anchor(map, item.Related)]);
+        let position = positions.TryGet(key) ?? 0;
+        positions.Upsert(key, position + 1);
+        Put(mut facts, "access", $"{key}:{position}:{item.Action}", value, inspect.Location(snap,item.At));
+    }
+    i = 0;
+    while (i < check.ViewCleanupCount(w)) {
+        let item = check.ViewCleanupAt(w, i);
+        i += 1;
+        let key = Anchor(map, item.At);
+        if (key == "") { continue; }
+        let origin = Anchor(map, item.Origin);
+        Put(mut facts, "cleanup", $"{key}:{item.Exit}:{origin}", Q(item.Action), inspect.Location(snap,item.At));
+    }
+}

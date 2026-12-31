@@ -193,13 +193,22 @@ fn portable_inventory_matches_the_selected_bytes_and_rejects_old_bindings() {
         let bytes = fs::read(value["path"].as_str().unwrap()).unwrap();
         assert_eq!(entries[name.as_str()], sha(&bytes), "{name}");
     }
-    let mut modules = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("std"))
-        .unwrap()
-        .map(|item| item.unwrap().path())
-        .filter(|p| {
-            p.extension().is_some_and(|s| s == "lite") && p.file_stem().unwrap() != "option"
-        })
-        .collect::<Vec<_>>();
+    // This executable is the historical Rust reference. Preserve the old
+    // inventory assertion against the raw v0.7.0 inputs, also pinned by L0.
+    // The candidate's actual modules are checked separately in v08/baseline.
+    assert_eq!(
+        entries["std"],
+        "401f6a97f7e9c155754ae94c8c07becee0b036a073609d6b10286463e16eefcc"
+    );
+    let mut modules =
+        fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v07/std"))
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .filter(|p| {
+                p.extension().is_some_and(|s| s == "lite") && p.file_stem().unwrap() != "option"
+            })
+            .collect::<Vec<_>>();
+    assert_eq!(modules.len(), 8);
     modules.sort();
     assert_eq!(
         entries["std"],

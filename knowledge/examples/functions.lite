@@ -1,0 +1,2 @@
+int Twice(int value) { return value * 2; }
+int Main() { return Twice(21); }

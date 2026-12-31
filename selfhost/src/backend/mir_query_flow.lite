@@ -8,7 +8,7 @@ type MQAction { int Priority; string Rule; int Loan; MCallee? Callee; }
 MQAction MQClass(MOp op) {
     let value = MQAction(2, "evaluate", -1, None);
     return match (op) {
-        MOp.Integer(_) => value, MOp.Text(_) => value, MOp.Binary(_) => value,
+        MOp.Integer(_) => value, MOp.Decimal(_) => value, MOp.Text(_) => value, MOp.Binary(_) => value,
         MOp.Unary(_) => value, MOp.Convert => value, MOp.Record => value,
         MOp.Variant(_) => value, MOp.Tag => value,
         MOp.Assign => MQAction(1, "initialize", -1, None),

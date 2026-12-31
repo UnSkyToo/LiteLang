@@ -1,0 +1,188 @@
+import syntax.ast;
+
+int? FoldSmall(string text) {
+    if (text == "-2147483648") { return Some(-2147483648); }
+    if (text.ByteLength > 1 && text.ByteAt(0) == b'-') {
+        if (let n = DecimalDigits(text.SliceBytes(1, text.ByteLength))) { return Some(-n); }
+        return None;
+    }
+    return DecimalDigits(text);
+}
+
+string FoldBool(bool value) {
+    if (value) { return "1"; }
+    return "0";
+}
+
+string? FoldValue(World w, int file, ast.Node expr) {
+    let at = At(file, expr);
+    if (let value = w.Folded.TryGet(at)) { return Some(value); }
+    if (expr.Kind == "Integer") { return Some(CoreIntegerDecimal(expr.Data)); }
+    if (expr.Kind == "Byte" || expr.Kind == "String" || expr.Kind == "Char") { return Some(expr.Data); }
+    if (expr.Kind == "Boolean") { return Some(FoldBool(expr.Data == "true")); }
+    if (expr.Kind == "Name") {
+        let def = w.Lookup(BodyIdentifier(w.Project.Files[file].Tree, file, expr));
+        if (let value = w.Named.TryGet(def)) { return Some(value); }
+    }
+    let name = w.Types.Get(w.TypeOf(at)).Name;
+    if (name == "bool") {
+        if (let value = ConstantTruth(w, file, expr)) { return Some(FoldBool(value)); }
+    }
+    if (BodyNumeric(name)) {
+        if (let value = BodyConstant(w, file, expr)) { return Some($"{value}"); }
+    }
+    return None;
+}
+
+string IntegerMin(string name) {
+    if (name == "int") { return "-2147483648"; }
+    if (name == "i64") { return "-9223372036854775808"; }
+    return "0";
+}
+
+string IntegerMax(string name) {
+    if (name == "byte") { return "255"; }
+    if (name == "int") { return "2147483647"; }
+    if (name == "i64") { return "9223372036854775807"; }
+    if (name == "u32") { return "4294967295"; }
+    return "18446744073709551615";
+}
+
+bool FoldCompare(string op, int difference) {
+    if (op == "==") { return difference == 0; }
+    if (op == "!=") { return difference != 0; }
+    if (op == "<") { return difference < 0; }
+    if (op == ">") { return difference > 0; }
+    if (op == "<=") { return difference <= 0; }
+    return difference >= 0;
+}
+
+void FoldOperation(mut World w, Site at, string name, string op, string left, string right) {
+    let a = IntegerRead(left);
+    let b = IntegerRead(right);
+    if (a.Count == 0 || b.Count == 0) { return; }
+    if (name == "bool") {
+        w.Folded.Upsert(at, FoldBool(FoldCompare(op, IntegerCompare(a, b))));
+        return;
+    }
+    var value = IntegerZero();
+    if (op == "+" || op == "WrappingAdd" || op == "SaturatingAdd") {
+        value = IntegerSum(a, b);
+    } else if (op == "-" || op == "WrappingSub") {
+        value = IntegerSum(a, IntegerNegate(b));
+    } else if (op == "*" || op == "WrappingMul") {
+        value = IntegerProduct(a, b);
+    } else if (op == "/" || op == "%") {
+        if (right == "0") { return; }
+        if (right == "-1" && left == IntegerMin(name)) {
+            w.Error(at, "E0007", "integer_overflow", Absent());
+            return;
+        }
+        value = IntegerDivide(a, b, op == "%");
+    } else {
+        var shift = 0;
+        if (op == "<<" || op == ">>") {
+            shift = FoldSmall(right) ?? -1;
+            if (shift < 0 || shift >= IntegerWidth(name)) { return; }
+        }
+        let bits = IntegerBits(op, a, b, shift);
+        w.Folded.Upsert(at, IntegerPrint(IntegerWrap(bits, name)));
+        return;
+    }
+    if (op == "WrappingAdd" || op == "WrappingSub" || op == "WrappingMul") {
+        value = IntegerWrap(value, name);
+    }
+    if (IntegerFits(value, name)) {
+        w.Folded.Upsert(at, IntegerPrint(value));
+    } else if (op == "SaturatingAdd") {
+        if (value[15] >= 128) { w.Folded.Upsert(at, IntegerMin(name)); }
+        else { w.Folded.Upsert(at, IntegerMax(name)); }
+    } else { w.Error(at, "E0007", "integer_overflow", Absent()); }
+}
+
+void FoldCall(mut World w, int file, ast.Node expr, Invocation call, string result) {
+    if (!call.Valid || call.Builtin == "" || Known(call.Throws) || !IntegerType(result)) { return; }
+    let tree = w.Project.Files[file].Tree;
+    let target = Part(tree, expr, "target");
+    let method = Part(tree, target, "name").Data;
+    let at = At(file, expr);
+    let argument = Part(tree, Part(tree, expr, "arg"), "value");
+    if (method == "LowBits" || method == "FromBits") {
+        if (let raw = FoldValue(w, file, argument)) {
+            let bits = IntegerRead(raw);
+            if (bits.Count == 16) { w.Folded.Upsert(at, IntegerPrint(IntegerWrap(bits, result))); }
+        }
+    } else if (IntegerType(w.Types.Get(call.Receiver).Name)) {
+        if (let left = FoldValue(w, file, Part(tree, target, "target"))) {
+            if (method == "ToInt" || method == "ToU32" || method == "ToI64" || method == "ToU64") {
+                w.Folded.Upsert(at, left);
+            } else if (let right = FoldValue(w, file, argument)) {
+                FoldOperation(mut w, at, result, method, left, right);
+            }
+        }
+    }
+}
+
+// Evaluate once after checking the children. The original fast path
+// handles int arithmetic, index bounds and old immutable-local facts.
+void FoldExpression(mut World w, int file, ast.Node expr, Ty t) {
+    let kind = expr.Kind;
+    if (kind != "Unary" && kind != "Binary" && kind != "Member" && kind != "Call") { return; }
+    let tree = w.Project.Files[file].Tree;
+    let at = At(file, expr);
+    let result = w.Types.Get(t);
+    let name = result.Name;
+    if (kind == "Member") {
+        let leaf = Part(tree, expr, "name");
+        let def = w.Lookup(BodyIdentifier(tree, file, leaf));
+        if ((name == "NumericError" && Part(tree, expr, "target").Data == "NumericError") ||
+            (w.Kind(def) == "variant" && w.Get(def).Owner == result.Def)) {
+            w.Folded.Upsert(at, leaf.Data);
+        }
+        return;
+    }
+    if (kind == "Call") {
+        if (let call = w.Calls.TryGet(at)) { FoldCall(mut w, file, expr, call, name); }
+        return;
+    }
+    let op = expr.Data;
+    if (kind == "Unary") {
+        if (op != "~" && !(op == "-" && name == "i64")) { return; }
+        if (let raw = FoldValue(w, file, Part(tree, expr, "operand"))) {
+            if (op == "-") { FoldOperation(mut w, at, name, "-", "0", raw); }
+            else { FoldOperation(mut w, at, name, "~", raw, "0"); }
+        }
+        return;
+    }
+    let lhs = Part(tree, expr, "left");
+    let rhs = Part(tree, expr, "right");
+    let sourceType = w.Types.Get(w.TypeOf(At(file, lhs)));
+    let source = sourceType.Name;
+    if (w.Evaluating.Count > 0 && (source == "string" || source == "char" ||
+        source == "NumericError" || w.Kind(sourceType.Def) == "enum")) {
+        if (let left = FoldValue(w, file, lhs)) {
+            if (let right = FoldValue(w, file, rhs)) {
+                if (op == "+" && source == "string") {
+                    if (left.ByteLength > 65536 - right.ByteLength) {
+                        w.Error(at, "E1812", "constant_budget", Absent());
+                    } else { w.Folded.Upsert(at, left + right); }
+                } else if (op == "==" || op == "!=") {
+                    w.Folded.Upsert(at, FoldBool((left == right) == (op == "==")));
+                } else if (source == "char") {
+                    FoldOperation(mut w, at, name, op, left, right);
+                }
+            }
+        }
+        return;
+    }
+    if (!WideInteger(source) && op != "&" && op != "|" && op != "^" && op != "<<" && op != ">>") {
+        return;
+    }
+    if (let right = FoldValue(w, file, rhs)) {
+        if ((op == "/" || op == "%") && right == "0") {
+            w.Error(at, "E0007", "division_by_zero", At(file, rhs));
+            return;
+        }
+        if (let left = FoldValue(w, file, lhs)) { FoldOperation(mut w, at, name, op, left, right); }
+    }
+}

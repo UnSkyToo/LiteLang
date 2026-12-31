@@ -26,7 +26,7 @@ pub string Describe(Error error) {
 
 // The compatibility command is a real handoff. Its UTF-8 streams may
 // include non-ASCII project names and diagnostics.
-string Decode(process.Output data) throws Error {
+pub string Decode(process.Output data) throws Error {
     if (data.Truncated || data.Bytes.Count != data.Total) { throw Error.Failure("native output truncated"); }
     var text = StringBuilder();
     var i = 0;
@@ -100,15 +100,18 @@ int HandOff(path.Path lite, path.Path root, List<string> args, bool locked) thro
         let receipt = path.Join(root, "builders.txt")?(Error.Path);
         let text = fs.ReadUtf8(receipt, 4096)?(Error.Receipt);
         let current = Digest(lite)?;
-        if (text != $"version=0.7.0\nlite={current}\nnative={hash}\n") {
+        if (text != $"version=0.8.0\nlite={current}\nnative={hash}\n") {
             throw Error.Failure("native or lite does not match this installation");
         }
     }
     let version = Invoke(file, hash, ["--version"])?;
-    if (Exit(version)? != 0 || version.Stderr.Total != 0 || Decode(version.Stdout)? != "native 0.7.0\n") {
-        throw Error.Failure("native 0.7.0 required");
+    if (Exit(version)? != 0 || version.Stderr.Total != 0 || Decode(version.Stdout)? != "native 0.8.0\n") {
+        throw Error.Failure("native 0.8.0 required");
     }
-    let result = Invoke(file, hash, args)?;
+    return Relay(Invoke(file, hash, args)?)?;
+}
+
+int Relay(process.RunResult result) throws Error {
     let status = Exit(result)?;
     let output = Decode(result.Stdout)?;
     let err = Decode(result.Stderr)?;

@@ -1,0 +1,1 @@
+Read(view, 3) → BinaryError.OutOfBounds → -1（仅示例约定）

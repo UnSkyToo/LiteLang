@@ -1,0 +1,132 @@
+import std.fs;
+import std.path;
+import semantics.source;
+import workspace;
+import json;
+
+string Rules() {
+    return "version = 1\nindent = 4\nbrace = \"same-line\"\nwidth = 100\nmax_fix_rounds = 1\n\n" +
+           "[lint]\nL1001 = \"warning\"\nL1002 = \"warning\"\nL1003 = \"warning\"\n" +
+           "L1004 = \"warning\"\nL2001 = \"warning\"\nL4001 = \"warning\"\n" +
+           "L4002 = \"warning\"\nL5001 = \"warning\"\n";
+}
+
+bool ConfigPresent(workspace.Snapshot base, string name) throws source.SourceError {
+    let file = source.Absolute(base.Root, name)?;
+    match (fs.IsReparsePoint(file)) {
+        Err(error) => {
+            match (error) {
+                fs.FsError.NotFound(_) => { return false; }
+                fs.FsError.InvalidUtf8(at) => { throw source.SourceError.InvalidUtf8(at); }
+                fs.FsError.Denied(_) => { throw source.Failure(name,error); }
+                fs.FsError.WrongKind(_) => { throw source.Failure(name,error); }
+                fs.FsError.TooLarge(_) => { throw source.Failure(name,error); }
+                fs.FsError.InvalidLimit(_) => { throw source.Failure(name,error); }
+                fs.FsError.System(_) => { throw source.Failure(name,error); }
+                fs.FsError.InvalidName => { throw source.Failure(name,error); }
+            }
+        }
+        Ok(link) => {
+            if (link) { throw source.SourceError.Failure($"linked {name}"); }
+            return true;
+        }
+    }
+}
+
+string Policy(workspace.Snapshot base) throws source.SourceError {
+    if (!ConfigPresent(base, "lite.quality.toml")?) { return "default"; }
+    let file = source.Absolute(base.Root, "lite.quality.toml")?;
+    match (fs.ReadUtf8(file, 8192)) {
+        Err(error) => { throw source.Failure("lite.quality.toml", error); }
+        Ok(text) => {
+            let eol = LineEnding(text)?;
+            var normalized = StringBuilder();
+            var i = 0;
+            while (i < text.ByteLength) {
+                let c = text.CharAtByte(i);
+                i += c.Utf8Length;
+                if (c != '\r') { normalized.AppendChar(c); }
+            }
+            if (string.From(move normalized) != Rules()) {
+                throw source.SourceError.Failure("lite.quality.toml differs from official policy v1");
+            }
+            return eol;
+        }
+    }
+}
+
+bool Starts(string s, string prefix) {
+    let n = prefix.ByteLength;
+    return n <= s.ByteLength && s.IsBoundary(n) && s.ViewBytes(0,n).Equals(prefix);
+}
+
+bool Contains(string s, string part) {
+    var i = 0;
+    while (i + part.ByteLength <= s.ByteLength) {
+        let end = i + part.ByteLength;
+        if (s.IsBoundary(end) && s.ViewBytes(i,end).Equals(part)) { return true; }
+        i += s.CharAtByte(i).Utf8Length;
+    }
+    return false;
+}
+
+string Lower(string s) {
+    var out = StringBuilder();
+    var i = 0;
+    while (i < s.ByteLength) {
+        let c = s.CharAtByte(i);
+        i += c.Utf8Length;
+        if (c == '\\') { out.Append("/"); }
+        else if (c.ToInt() >= 65 && c.ToInt() <= 90) {
+            let n = c.ToInt() - 65;
+            out.Append("abcdefghijklmnopqrstuvwxyz".SliceBytes(n,n + 1));
+        } else { out.AppendChar(c); }
+    }
+    return string.From(move out);
+}
+
+bool Protected(workspace.Snapshot base, source.File file) {
+    let full = Lower(path.ToString(base.Root) + "/" + file.Path);
+    if (Contains(full, "/fixtures/") || Contains(full, "/corpus/") || Contains(full, "/frozen/") ||
+        Contains(full, "/generated/") || Contains(full, ".generated.") || Contains(full, ".g.lite") ||
+        Contains(full, "/.lite/") || Contains(full, "/semantics/builtin/sources.lite")) { return true; }
+    let raw = file.Text;
+    var i = Bom(raw);
+    while (i < raw.ByteLength) {
+        let b = raw.ByteAt(i);
+        if (b == b' ' || b == b'\t' || b == b'\r' || b == b'\n') { i += 1; continue; }
+        if (b != b'/') { break; }
+        let start = i;
+        while (i < raw.ByteLength && raw.ByteAt(i) != b'\n') { i += 1; }
+        let header = Lower(raw.SliceBytes(start,i));
+        if (Contains(header,"generated") || Contains(header,"do not edit") ||
+            Contains(header,"frozen") || Contains(header,"自动生成") || Contains(header,"冻结")) { return true; }
+    }
+    return false;
+}
+
+type Rule { string Id; string Category; string Message; string Scope; string Fix; }
+
+List<Rule> Catalog() {
+    return [
+        Rule("L1001","binding","未使用的导入","完整绑定的显式别名，删除前须复核依赖","suggested"),
+        Rule("L1002","binding","未使用写权限","无捕获、写入、移交或借用的标量局部绑定","automatic"),
+        Rule("L1003","logic","重复条件","同一逻辑链或 else if 中的稳定比较","suggested"),
+        Rule("L1004","logic","表达式结果未使用","无副作用且不会陷阱的标量表达式","suggested"),
+        Rule("L2001","cost","重复物化字符串","相邻绑定从同一不可变字符串复制相同常量范围","requires_context"),
+        Rule("L4001","test","具名数据重复","同一受检测试的具名行与全部实参","requires_context"),
+        Rule("L4002","test","断言两侧为同一稳定值","标准测试上下文的自反标量 Equal 调用","requires_context"),
+        Rule("L5001","policy","例外已过期或对应问题已消失","同一语句的行末例外与复查版本","none")
+    ];
+}
+
+string Describe(string id) throws source.SourceError {
+    foreach (let r in Catalog()) {
+        if (r.Id == id) {
+            return $"\"rule\":\"{id}\",\"version\":1,\"category\":\"{r.Category}\"," +
+                   $"\"message\":{json.Quote(r.Message)},\"scope\":{json.Quote(r.Scope)}," +
+                   $"\"confidence\":\"high\",\"severity\":\"warning\",\"fix\":\"{r.Fix}\"";
+        }
+    }
+    throw source.SourceError.Failure($"unknown rule {id}");
+}

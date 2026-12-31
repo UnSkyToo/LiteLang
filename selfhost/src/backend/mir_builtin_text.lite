@@ -54,6 +54,13 @@ void LlConvert(mut LlWriter e, check.CoreInput w, AbiPlan abi, MPlace dest, MPla
         let number = LlPromote(mut e, abi, src);
         e.Declare("declare ptr @lite_int(i32)");
         result = e.Let($"call ptr @lite_int(i32 {number})");
+    } else if (from == "i64" || from == "u64" || from == "u32") {
+        let number = e.Value(abi, src);
+        let wide = LlResize(mut e, from, "u64", number);
+        var signed = 0;
+        if (MSigned(from)) { signed = 1; }
+        e.Declare("declare ptr @lite_format_integer(i64, i32)");
+        result = e.Let($"call ptr @lite_format_integer(i64 {wide}, i32 {signed})");
     } else if (from == "bool") {
         let bit = e.Value(abi, src);
         let flag = e.Let($"zext i1 {bit} to i32");

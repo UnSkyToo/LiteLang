@@ -1,0 +1,98 @@
+import std.io;
+
+type Request {
+    string Command;
+    string Name;
+    string File;
+    string Id;
+    bool Examples;
+}
+
+type Reply { int Code; string Text; string Json; }
+
+Request Parse(List<string> args) throws Problem {
+    let cmd = args[0];
+    var name = "";
+    var file = "";
+    var id = "";
+    var seen = SetBuilder<string>();
+    var i = 1;
+    while (i < args.Count) {
+        let flag = args[i];
+        i += 1;
+        if (flag == "") { throw Problem.Invalid("empty argument"); }
+        if (flag.ByteAt(0) != b'-' && cmd == "doc" && name == "") { name = flag; continue; }
+        if (!seen.Add(flag)) { throw Problem.Invalid($"duplicate {flag}"); }
+        if (flag == "--json" || (flag == "--doc" && cmd == "test") ||
+            (flag == "--examples" && cmd == "doc")) { continue; }
+        if ((flag == "--file" && cmd == "doc") || flag == "--example") {
+            if (i == args.Count || args[i] == "" || args[i].ByteAt(0) == b'-') {
+                throw Problem.Invalid($"expected value for {flag}");
+            }
+            if (flag == "--file") { file = args[i]; }
+            else { id = args[i]; }
+            i += 1;
+            continue;
+        }
+        throw Problem.Invalid($"unexpected argument {flag}");
+    }
+    if (cmd == "test" && (!seen.Contains("--doc") || id == "")) {
+        throw Problem.Invalid("expected test --doc --example ID");
+    }
+    if (cmd == "doc" && ((name == "" && id == "") ||
+        (id != "" && (file != "" || name != "" || seen.Contains("--examples"))))) {
+        throw Problem.Invalid("expected doc SYMBOL [--file FILE.lite] [--examples] or doc --example ID");
+    }
+    return Request(cmd, name, file, id, seen.Contains("--examples"));
+}
+
+string Schema(string cmd) {
+    if (cmd == "doc") { return "lite.doc/1"; }
+    return "lite.doc-test/1";
+}
+
+Reply Failure(string cmd, int code, string reason) {
+    let schema = Q(Schema(cmd));
+    var state = "blocked";
+    if (code == 1) { state = "failed"; }
+    let body = $"{{\"schema\":{schema},\"ok\":false,\"status\":{Q(state)},\"error\":{Q(reason)}}}";
+    return Reply(code, reason, body);
+}
+
+Reply Dispatch(List<string> args) throws Problem {
+    let request = Parse(args)?;
+    if (request.Id == "") { return Lookup(request)?; }
+    let sdk = Sdk()?;
+    let item = Example(Catalog(sdk)?, request.Id)?;
+    let raw = ExampleText(sdk, item)?;
+    if (request.Command == "doc") {
+        let example = RenderExample(item, raw)?;
+        return Reply(0, raw, $"{{\"schema\":\"lite.doc/1\",\"ok\":true,\"example\":{example}}}");
+    }
+    let result = Execute(sdk, item, raw)?;
+    let passed = result.Status == "passed";
+    let skipped = result.Status == "skipped";
+    let head = $"\"schema\":\"lite.doc-test/1\",\"ok\":{passed},\"id\":{Q(request.Id)},\"entry\":{item.Raw()}";
+    let status = $"\"status\":{Q(result.Status)},\"stage\":{Q(result.Stage)},\"counted\":{!skipped}";
+    let detail = $"\"firstDifference\":{Q(result.First)},\"observed\":{result.Observed}";
+    var summary = $"{request.Id} {result.Status} ({result.Stage})";
+    if (result.First != "") { summary = summary + " " + result.First; }
+    return Reply(result.Code, summary, $"{{{head},{status},{detail}}}");
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 0 || (args[0] != "test" && args[0] != "doc")) { return 2; }
+    let reply = match (Dispatch(args)) {
+        Ok(value) => value,
+        Err(error) => Failure(args[0], 2, Describe(error))
+    };
+    var text = reply.Text;
+    foreach (let flag in args) {
+        if (flag == "--json") { text = reply.Json; }
+    }
+    if (text == "" || text.ByteAt(text.ByteLength - 1) != b'\n') { text = text + "\n"; }
+    return match (io.Write(text)) {
+        Ok => match (io.FlushStdout()) { Ok => reply.Code, Err(_) => 2 },
+        Err(_) => 2
+    };
+}

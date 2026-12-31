@@ -1,0 +1,200 @@
+import std.fs;
+import std.env;
+import std.time;
+import std.path;
+import std.process;
+import protocol;
+import coverage;
+import propertycheck;
+
+type Work {
+    protocol.TestCase Row;
+    int Sample;
+    string Tape;
+    string Role;
+    int Parent;
+}
+
+type Start {
+    Work Work;
+    int Number;
+    path.Path Cwd;
+    time.Instant Begin;
+    i64 QueueNs;
+    i64 PrepareNs;
+    process.RunSpec Spec;
+}
+
+Start Prepare(Build b, Work w, int index, path.Path cwd, time.Instant prep) throws Fault {
+    let system = env.Get("SystemRoot")?(Fault.Environment) ?? "";
+    if (system == "") { throw Fault.Invalid("missing SystemRoot"); }
+    let dir = path.ToString(cwd);
+    let vars = [
+        process.Variable("SystemRoot", system), process.Variable("TEMP", dir),
+        process.Variable("TMP", dir), process.Variable("LITE_TEST_CANCEL", path.ToString(Join(cwd, "cancel")?))
+    ];
+    var args = [w.Row.Id];
+    if (w.Row.Kind == "property") {
+        var tape = w.Tape;
+        if (tape == "") { tape = "-"; }
+        args = [w.Row.Id, b.S.Opt.Input.ToString(), $"{w.Sample}", tape, path.ToString(Join(cwd, "property")?)];
+    }
+    if (Digest(b.Exe)? != b.Program) { throw Fault.Invalid("test program changed"); }
+    let spec = process.RunSpec(b.Exe, args, cwd, process.Environment.Explicit, vars, [],
+        1048576, 1048576, b.S.Opt.Timeout);
+    let begin = Now()?;
+    let queue = (prep.Since(b.S.Start)?(Fault.Clock)).Nanoseconds - b.CompileNs;
+    return Start(w, index, cwd, begin, queue, (begin.Since(prep)?(Fault.Clock)).Nanoseconds, spec);
+}
+
+type Outcome {
+    string Status;
+    string Stage;
+    int Exit;
+    bool Reaped;
+    bool Truncated;
+    int StdoutTotal;
+    int StderrTotal;
+    List<byte> Stdout;
+    List<byte> Stderr;
+}
+
+Outcome Problem(string stage, string status, bool reaped) {
+    return Outcome(status, stage, -1, reaped, false, 0, 0, [], []);
+}
+
+Outcome FailedProcess(process.ProcessError error) {
+    match (error) {
+        process.ProcessError.Failed(f) => {
+            return Problem($"process.{f.Stage}.{f.Code}", "blocked", f.Stage == 1 || f.Stage == 2);
+        }
+    }
+}
+
+Outcome Decode(process.ChildResult child, string stop) {
+    let r = child.Result;
+    var status = "crashed";
+    var stage = "execution";
+    var code = -1;
+    match (r.Termination) {
+        process.Termination.TimedOut => { status = "timeout"; }
+        process.Termination.Exited(n) => {
+            code = n;
+            if (child.Cancelled) { status = stop; }
+            else if (code == 0) {
+                status = "passed";
+                if (stop != "") { status = stop; }
+            }
+            else if (code == 1) { status = "failed"; stage = "assertion"; }
+            else if (code == 2) { status = "failed"; stage = "throws"; }
+            else if (code == 3) { status = "blocked"; stage = "dispatch"; }
+            else if (code == 4) { status = "blocked"; stage = "property_record"; }
+        }
+    }
+    let truncated = r.Stdout.Truncated || r.Stderr.Truncated;
+    if (truncated && status == "passed") { status = "blocked"; stage = "output"; }
+    return Outcome(status, stage, code, true, truncated, r.Stdout.Total, r.Stderr.Total,
+        r.Stdout.Bytes, r.Stderr.Bytes);
+}
+
+type Observation {
+    Work Work;
+    int Number;
+    int Completion;
+    Outcome Result;
+    i64 QueueNs;
+    i64 PrepareNs;
+    i64 RunNs;
+    i64 CleanupNs;
+    bool Clean;
+    string Coverage;
+    bool Covered;
+    propertycheck.Result Property;
+}
+
+type Cancellation {
+    string Reason;
+    i64 Since;
+}
+
+Cancellation Check(Session s, Cancellation cancel, path.Path cwd, path.Path? other) throws Fault {
+    if (cancel.Reason != "") { return cancel; }
+    let reason = Stop(s)?;
+    if (reason == "") { return cancel; }
+    Save(cwd, "cancel", reason + "\n")?;
+    if (let dir = other) { Save(dir, "cancel", reason + "\n")?; }
+    return Cancellation(reason, Elapsed(s.Start)?);
+}
+
+bool Force(Session s, Cancellation cancel) throws Fault {
+    return cancel.Reason != "" && Elapsed(s.Start)? - cancel.Since >= 2000000000i64;
+}
+
+Outcome JoinChild(move process.Child child, Cancellation cancel, bool force) {
+    if (force) {
+        return match (process.Cancel(move child)) {
+            Ok(r) => Decode(r, cancel.Reason),
+            Err(e) => FailedProcess(e)
+        };
+    }
+    return match (process.Wait(move child)) {
+        Ok(r) => Decode(r, cancel.Reason),
+        Err(e) => FailedProcess(e)
+    };
+}
+
+Outcome PollOne(Session s, Start start, move process.Child handle, Cancellation previous) throws Fault {
+    var child = move handle;
+    var cancel = previous;
+    while (!child.Poll(5)?(Fault.Process)) {
+        cancel = Check(s, cancel, start.Cwd, None)?;
+        if (Force(s, cancel)?) { return JoinChild(move child, cancel, true); }
+    }
+    return JoinChild(move child, cancel, false);
+}
+
+Observation Collect(Build b, Start job, Finished done, move fs.TempDir temp) throws Fault {
+    let duration = done.Duration;
+    let completion = done.Order;
+    let result = done.Result;
+    let cleanup = Now()?;
+    let name = $"{job.Number}";
+    SaveBytes(b.S.Dir, name + ".stdout", result.Stdout)?;
+    SaveBytes(b.S.Dir, name + ".stderr", result.Stderr)?;
+    var raw = "";
+    var r = result;
+    if (job.Work.Row.Kind == "property") {
+        match (fs.ReadUtf8(Join(job.Cwd, "property")?, 32768)) {
+            Ok(text) => { raw = text; }
+            Err(_) => {}
+        }
+        Save(b.S.Dir, name + ".property", raw)?;
+    }
+    let prop = propertycheck.Read(raw);
+    if (job.Work.Row.Kind == "property" && (r.Status == "passed" || r.Stage == "assertion")) {
+        if (!prop.Valid || (job.Work.Tape != "" && prop.Tape != job.Work.Tape) ||
+            ((r.Stage == "assertion") != (prop.Signature != ""))) {
+            r = r with { Status = "blocked", Stage = "property_record" };
+        } else if (prop.Rejected) { r = r with { Status = "skipped", Stage = "rejected" }; }
+    }
+    var cov = "";
+    var covered = true;
+    if (b.S.Opt.Has("--coverage")) {
+        let c = coverage.Collect(job.Work.Row.Id, b.Plan.Target, b.Exe, job.Cwd, r.Status);
+        cov = c.Json;
+        covered = c.Complete;
+        match (fs.ReadBytes(Join(job.Cwd, "lite.coverage")?, 67108864)) {
+            Ok(data) => { SaveBytes(b.S.Dir, name + ".coverage", data)?; }
+            Err(_) => { covered = false; }
+        }
+        Save(b.S.Dir, name + ".coverage.json", cov)?;
+        cov = name + ".coverage.json";
+    }
+    let clean = match (fs.CloseTempDir(move temp)) { Ok => true, Err(_) => false };
+    if (r.Status == "passed" && (!clean || !r.Reaped)) {
+        r = r with { Status = "blocked", Stage = "cleanup" };
+    }
+    if (r.Status == "passed" && !covered) { r = r with { Status = "blocked", Stage = "coverage" }; }
+    return Observation(job.Work, job.Number, completion, r, job.QueueNs, job.PrepareNs,
+        duration, Elapsed(cleanup)?, clean, cov, covered, prop);
+}

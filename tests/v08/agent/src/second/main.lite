@@ -1,0 +1,5 @@
+import sample;
+
+int Main() {
+    return sample.Next(4);
+}

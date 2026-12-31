@@ -100,7 +100,8 @@ void Verify(mut Report report, List<string> args) throws Failure {
     Unchanged(p, p.Root, p.Lock, "")?;
     if (request.Stage == "full") {
         let parent = Parent(p.Root)?;
-        Recheck(parent, "std", p.Standard, "")?;
+        CheckModules(parent)?;
+        Recheck(parent, "std", p.Standard, "", "")?;
         Require(Read(Resolve(parent, "bootstrap/embed.lite")?)? == p.Embed, "embed changed")?;
     }
     report.Verified = p.Targets;

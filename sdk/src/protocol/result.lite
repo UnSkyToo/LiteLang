@@ -1,0 +1,116 @@
+import std.json;
+
+bool StatusKnown(string s) {
+    return s == "passed" || s == "failed" || s == "skipped" || s == "blocked" ||
+        s == "timeout" || s == "crashed" || s == "cancelled" || s == "unsupported" || s == "not_run";
+}
+
+pub type TestResult : Record {
+    pub constructor;
+    pub string RunId;
+    pub int AttemptId;
+    pub string Id;
+    pub string Status;
+    pub string Stage;
+    pub i64 DurationNs;
+    pub int ExitCode;
+    pub string Stdout;
+    pub string Stderr;
+    pub bool Truncated;
+    pub bool Reclaimed;
+
+    pub void Encode(mut json.Writer out) throws json.Error {
+        if (this.AttemptId < 0) { throw FieldError("/attemptId", "negative"); }
+        if (this.DurationNs < 0i64) { throw FieldError("/durationNs", "duration"); }
+        if (!StatusKnown(this.Status)) { throw FieldError("/status", "status"); }
+        if (this.Status == "passed" && !this.Reclaimed) { throw FieldError("/reclaimed", "cleanup"); }
+        Number(mut out, "attemptId", this.AttemptId)?;
+        Text(mut out, "durationNs", this.DurationNs.ToString())?;
+        Number(mut out, "exitCode", this.ExitCode)?;
+        Required(mut out, "id", this.Id)?;
+        Flag(mut out, "reclaimed", this.Reclaimed)?;
+        Required(mut out, "runId", this.RunId)?;
+        Text(mut out, "schema", "lite.test-result/1")?;
+        Required(mut out, "stage", this.Stage)?;
+        Text(mut out, "status", this.Status)?;
+        Text(mut out, "stderr", this.Stderr)?;
+        Text(mut out, "stdout", this.Stdout)?;
+        Flag(mut out, "truncated", this.Truncated)?;
+    }
+}
+
+pub string WriteTestResult(TestResult value, int maxBytes) throws json.Error {
+    return Line(value, maxBytes)?;
+}
+
+pub TestResult ReadTestResult(json.Value v) throws json.Error {
+    Version(v, "lite.test-result/1")?;
+    Fields(v, ["attemptId", "durationNs", "exitCode", "id", "reclaimed", "runId",
+        "schema", "stage", "status", "stderr", "stdout", "truncated"])?;
+    let status = Name(v, "status")?;
+    if (!StatusKnown(status)) { throw Invalid(v.Get("status"), "status"); }
+    let reclaimed = (v.Require("reclaimed")?).AsBool()?;
+    if (status == "passed" && !reclaimed) { throw Invalid(v.Get("reclaimed"), "cleanup"); }
+    return TestResult(Name(v, "runId")?, Natural(v.Require("attemptId")?)?, Name(v, "id")?,
+        status, Name(v, "stage")?, Duration(v.Require("durationNs")?)?, (v.Require("exitCode")?).AsInt()?,
+        (v.Require("stdout")?).AsString()?, (v.Require("stderr")?).AsString()?,
+        (v.Require("truncated")?).AsBool()?, reclaimed);
+}
+
+bool ValidHex(string s) {
+    if (s.ByteLength % 2 != 0) { return false; }
+    var i = 0;
+    while (i < s.ByteLength) {
+        let c = s.ByteAt(i);
+        if (!(c >= b'0' && c <= b'9') && !(c >= b'a' && c <= b'f')) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// These are evidence identities. They do not authorize opening a file or
+// running a program. The caller checks the current snapshot and trusted host.
+pub type ReplayManifest : Record {
+    pub constructor;
+    pub string Id;
+    pub string Snapshot;
+    pub string Toolchain;
+    pub string Program;
+    pub string Plan;
+    pub string Oracle;
+    pub u64 Seed;
+    pub int Sample;
+    pub string Generator;
+    pub string InputHex;
+
+    pub void Encode(mut json.Writer out) throws json.Error {
+        if (this.Sample < 0) { throw FieldError("/sample", "negative"); }
+        if (!ValidHex(this.InputHex)) { throw FieldError("/inputHex", "hex"); }
+        Required(mut out, "generator", this.Generator)?;
+        Required(mut out, "id", this.Id)?;
+        Text(mut out, "inputHex", this.InputHex)?;
+        Required(mut out, "oracle", this.Oracle)?;
+        Required(mut out, "plan", this.Plan)?;
+        Required(mut out, "program", this.Program)?;
+        Number(mut out, "sample", this.Sample)?;
+        Text(mut out, "schema", "lite.replay/1")?;
+        Text(mut out, "seed", this.Seed.ToString())?;
+        Required(mut out, "snapshot", this.Snapshot)?;
+        Required(mut out, "toolchain", this.Toolchain)?;
+    }
+}
+
+pub string WriteReplayManifest(ReplayManifest value, int maxBytes) throws json.Error {
+    return Line(value, maxBytes)?;
+}
+
+pub ReplayManifest ReadReplayManifest(json.Value v) throws json.Error {
+    Version(v, "lite.replay/1")?;
+    Fields(v, ["generator", "id", "inputHex", "oracle", "plan", "program",
+        "sample", "schema", "seed", "snapshot", "toolchain"])?;
+    let hex = (v.Require("inputHex")?).AsString()?;
+    if (!ValidHex(hex)) { throw Invalid(v.Get("inputHex"), "hex"); }
+    return ReplayManifest(Name(v, "id")?, Name(v, "snapshot")?, Name(v, "toolchain")?,
+        Name(v, "program")?, Name(v, "plan")?, Name(v, "oracle")?,
+        Count64(v.Require("seed")?)?, Natural(v.Require("sample")?)?, Name(v, "generator")?, hex);
+}

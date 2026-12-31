@@ -1,0 +1,107 @@
+import std.json;
+
+// Statically dispatched, with a single byte budget including the final LF.
+// Writers emit fields directly. No intermediate document is needed.
+pub interface Record {
+    void Encode(mut json.Writer out) throws json.Error;
+}
+
+pub string Line<T>(T value, int maxBytes) throws json.Error
+    where T : Record
+{
+    var out = json.NewWriter(maxBytes);
+    out.BeginObject()?;
+    value.Encode(mut out)?;
+    out.EndObject()?;
+    return json.FinishLine(move out)?;
+}
+
+json.Error Invalid(json.Value at, string code) {
+    return json.Problem(code, at.Path, at.Start, at.End, at.Line);
+}
+
+string DocumentLine(json.Value value, int maxBytes) throws json.Error {
+    let body = json.Canonical(value);
+    if (body.ByteLength >= maxBytes) { throw FieldError("", "bytes"); }
+    return $"{body}\n";
+}
+
+json.Error FieldError(string field, string code) {
+    return json.Problem(code, field, 0, 0, 0);
+}
+
+void Shape(json.Value v, string kind) throws json.Error {
+    if (v.Kind != kind) { throw Invalid(v, $"expected_{kind}"); }
+}
+
+void Fields(json.Value v, List<string> names) throws json.Error {
+    Shape(v, "object")?;
+    foreach (let key in v.Keys()) {
+        var known = false;
+        foreach (let name in names) {
+            if (key == name) { known = true; break; }
+        }
+        if (!known) { throw Invalid(v.Get(key), "unknown_field"); }
+    }
+}
+
+void Version(json.Value v, string name) throws json.Error {
+    let schema = v.Require("schema")?;
+    if (schema.AsString()? != name) { throw Invalid(schema, "version"); }
+}
+
+string Name(json.Value v, string key) throws json.Error {
+    let item = v.Require(key)?;
+    let text = item.AsString()?;
+    if (text == "") { throw Invalid(item, "empty"); }
+    return text;
+}
+
+int Natural(json.Value v) throws json.Error {
+    let n = v.AsInt()?;
+    if (n < 0) { throw Invalid(v, "negative"); }
+    return n;
+}
+
+// Parsing checks the full range, printing back rejects leading zeros and -0.
+i64 Duration(json.Value v) throws json.Error {
+    let text = v.AsString()?;
+    match (i64.Parse(text)) {
+        Ok(n) => {
+            if (n < 0i64 || n.ToString() != text) { throw Invalid(v, "duration"); }
+            return n;
+        }
+        Err(_) => { throw Invalid(v, "i64"); }
+    }
+}
+
+u64 Count64(json.Value v) throws json.Error {
+    let text = v.AsString()?;
+    match (u64.Parse(text)) {
+        Ok(n) => {
+            if (n.ToString() != text) { throw Invalid(v, "u64"); }
+            return n;
+        }
+        Err(_) => { throw Invalid(v, "u64"); }
+    }
+}
+
+void Text(mut json.Writer out, string key, string value) throws json.Error {
+    out.Field(key)?;
+    out.String(value)?;
+}
+
+void Required(mut json.Writer out, string key, string value) throws json.Error {
+    if (value == "") { throw FieldError($"/{key}", "empty"); }
+    Text(mut out, key, value)?;
+}
+
+void Number(mut json.Writer out, string key, int value) throws json.Error {
+    out.Field(key)?;
+    out.Int(value)?;
+}
+
+void Flag(mut json.Writer out, string key, bool value) throws json.Error {
+    out.Field(key)?;
+    out.Bool(value)?;
+}

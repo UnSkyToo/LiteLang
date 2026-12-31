@@ -24,12 +24,14 @@ function Read-StageLock([string]$Path) {
     ConvertFrom-StringData ([IO.File]::ReadAllText($Path))
 }
 
-function New-StageLock($C0, $Compilers, [string]$Path) {
-    if ($Stage -eq 'C1') {
-        Copy-BootFile "$root/bootstrap/L0.txt" $Path $spec.previous.lock
+function New-StageLock($C0, $Compilers, [string]$Path, [switch]$Child) {
+    if ($Stage -eq 'C1' -and !$Child) {
+        Copy-BootFile "$root/bootstrap/L0-v08.txt" $Path $spec.previous.lock
     } else {
         $fields = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
-        foreach ($name in $C0.Keys) { if ($name -cne 'seed') { $fields.Add($name, $C0[$name]) } }
+        foreach ($name in $C0.Keys) { if (!$name.StartsWith('std.')) { $fields.Add($name, $C0[$name]) } }
+        foreach ($rt in 'rt','gc','rt_test','gc_test') { $fields[$rt] = $spec.runtime["lite_$rt.lib"] }
+        $fields['std'] = $spec.std
         $fields['format'] = '2'
         $fields['lite'] = $Compilers['lite']
         $fields['native'] = $Compilers['native']
@@ -63,6 +65,7 @@ function Invoke-StageCommand {
         $params.Vars = @{LIB = $libs; LITE_TOOLCHAIN = $tools}
     }
     if ($Audit) {
+        if ($Builds) { $params.PlatformInputs = $platformInputs }
         $text = & $observer @params -Inputs $Files -BuildCount $Builds -RequireRead $Reads -Jobs $Workers -WriteRoot $Writes -VsSetupSha256 $spec.platform.setup
         $report = Get-Content -Raw -LiteralPath "$log/audit.json" | ConvertFrom-Json -AsHashtable
         if ($report.status -cne 'passed' -or $report.code -ne 0) { throw "Unaudited action $Label" }
@@ -125,7 +128,7 @@ function Confirm-StageParent([string]$File, [string]$Expected) {
     Assert-BootFile $File $Expected
     $prior = Get-Content -Raw -LiteralPath $File | ConvertFrom-Json -AsHashtable -Depth 64
     $previous = if ($Stage -eq 'C2') { 'C1' } else { 'C2' }
-    if ($prior.format -ne 1 -or $prior.version -cne $spec.version -or $prior.stage -cne $previous -or
+    if ($prior.format -ne 2 -or $prior.version -cne $spec.version -or $prior.stage -cne $previous -or
         $prior.status -cne 'complete' -or $prior.targets.Count -ne $spec.targets.Count -or
         ($Audit -and !$prior.audit)) { throw "Expected a complete $previous build" }
     if ($Stage -notin 'Variant','Next' -and $prior.source -cne $ManifestHash) { throw 'Source identity changed' }
@@ -134,6 +137,11 @@ function Confirm-StageParent([string]$File, [string]$Expected) {
     }
     foreach ($name in $spec.targets) {
         if ($prior.targets[$name].exe.sha256 -cne $prior.install["$name.exe"]) { throw "Parent target mismatch $name" }
+    }
+    if (!$spec.coreOnly) {
+        foreach ($name in $spec.downstream) {
+            if ($prior.clients[$name].exe.sha256 -cne $prior.install["$name.exe"]) { throw "Parent SDK mismatch $name" }
+        }
     }
     $prior
 }
@@ -154,7 +162,7 @@ function Test-BootPrograms($Install) {
         }
         $text = Invoke-StageCommand "probe-$name" $app $argv $probe $use -InputText $stdin
         if ($name -in 'lite','native') {
-            if ($text -cne "$name 0.7.0$([char]10)") { throw "Unexpected version from $name" }
+            if ($text -cne "$name $($spec.version)$([char]10)") { throw "Unexpected version from $name" }
         } elseif ($name -in 'checker','resolver') {
             $summary = $text | ConvertFrom-Json -AsHashtable
             if ($summary.event -cne 'Summary' -or $summary.errors -ne 0 -or $summary.truncated) { throw "$name failed its probe" }
@@ -163,5 +171,63 @@ function Test-BootPrograms($Install) {
                 throw 'lexer failed its probe'
             }
         } elseif ($text -cnotmatch '"version":3' -or $text -cnotmatch 'Main') { throw 'parser failed its probe' }
+    }
+}
+
+# New syntax is confined to clients compiled by this generation, with its
+# own executable pair, runtime and standard library. Never reuse the parent lock.
+function Build-BootClients($Install, $Order) {
+    $tools = [IO.Path]::GetFullPath("$out/install/toolchain")
+    $platformInputs = $systemInputs.Clone()
+    foreach ($key in $Install.Keys) {
+        if ($key.StartsWith('toolchain/')) { $platformInputs["$out/install/$key"] = $Install[$key] }
+    }
+    $compiler = [IO.Path]::GetFullPath("$out/install/lite.exe")
+    $pair = @{lite=$Install['lite.exe']; native=$Install['native.exe']}
+    $childLock = "$out/child.lock"
+    $receipt.childLock = New-StageLock $initial $pair $childLock -Child
+    $receipt.clients = [ordered]@{}
+    $dir = (New-Item -ItemType Directory -Path "$out/clients/probe").FullName
+    Copy-BootFile "$root/bootstrap/probe.lite" "$dir/main.lite" $spec.files['bootstrap/probe.lite']
+    Copy-BootFile $childLock "$dir/lite.toolchain.lock" $receipt.childLock
+    $programs = @{$compiler=$pair.lite; "$out/install/native.exe"=$pair.native}
+    $files = $programs + @{"$dir/main.lite"=$spec.files['bootstrap/probe.lite']; "$dir/lite.toolchain.lock"=$receipt.childLock}
+    $cmd = @('build','main.lite') + $flags
+    $text = Invoke-StageCommand 'client-probe' $compiler $cmd $dir $files 1 @("$dir/main.lite","$dir/lite.toolchain.lock")
+    $products = Get-BootProducts ($text | ConvertFrom-Json -AsHashtable -Depth 80) @('main') $dir
+    $receipt.clients.probe = $products.main
+    $exe = $products.main.exe
+    $use = @{}
+    $use[$exe.file] = $exe.sha256
+    $stdout = Invoke-StageCommand 'run-client' $exe.file @() $dir $use -Expected 42
+    if ($stdout.Length) { throw 'Unexpected client output' }
+    if ($spec.coreOnly) { return }
+    if (($spec.downstream -join ',') -cne 'bench,codec,runner') { throw 'Incomplete SDK target set' }
+    $dir = (New-Item -ItemType Directory -Path "$out/clients/sdk").FullName
+    $inputs = @{}
+    foreach ($name in $Order) {
+        if (!$name.StartsWith('sdk/')) { continue }
+        $dst = Join-Path "$out/clients" $name
+        Copy-BootFile "$root/$name" $dst $spec.files[$name]
+        $inputs[$dst] = $spec.files[$name]
+    }
+    Copy-BootFile $childLock "$dir/lite.toolchain.lock" $receipt.childLock
+    $inputs["$dir/lite.toolchain.lock"] = $receipt.childLock
+    $cmd = @('build','--project','lite.toml','--all-targets','--jobs',"$Jobs") + $flags
+    $text = Invoke-StageCommand 'client-sdk' $compiler $cmd $dir ($programs + $inputs) 3 @($inputs.Keys) -Workers $Jobs
+    $products = Get-BootProducts ($text | ConvertFrom-Json -AsHashtable -Depth 80) $spec.downstream $dir
+    foreach ($name in $spec.downstream) {
+        $receipt.clients[$name] = $products[$name]
+        $exe = $products[$name].exe
+        $app = "$out/install/$name.exe"
+        Copy-BootFile $exe.file $app $exe.sha256
+        $Install["$name.exe"] = $exe.sha256
+        if ($name -in 'runner','bench') {
+            $binding = @("version=$($spec.version)","lite=$($pair.lite)","$name=$($exe.sha256)")
+            [IO.File]::WriteAllText("$out/install/$name.txt", ($binding -join [char]10) + [char]10)
+            $Install["$name.txt"] = Get-Lite07Hash "$out/install/$name.txt"
+        }
+        $text = Invoke-StageCommand "probe-$name" $app @('--version') $dir @{$app=$exe.sha256}
+        if ($text -cne "$name $($spec.version)$([char]10)") { throw "Wrong downstream version $name" }
     }
 }

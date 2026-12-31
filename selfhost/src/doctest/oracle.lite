@@ -1,0 +1,75 @@
+import json;
+import semantics.builtin;
+import std.process;
+
+string At(string text, json.Value site) {
+    let lo = site.Get("start").Integer() ?? -1;
+    let hi = site.Get("end").Integer() ?? -1;
+    if (lo < 0 || hi < lo || hi > text.ByteLength || !text.IsBoundary(lo) || !text.IsBoundary(hi)) { return ""; }
+    return text.SliceBytes(lo, hi);
+}
+
+// Compare the independent rule and byte anchors, never a transient DiagnosticRef.
+string StaticDifference(json.Value item, string text, int exit, json.Value report) {
+    let expected = item.Get("expect");
+    let diagnostics = report.Get("diagnostics");
+    if (report.Get("command").Text != "check" || report.Get("version").Raw() != "2" ||
+        report.Get("resolution").Text != "resolved" || report.Get("page").Get("truncated").Raw() != "false" ||
+        report.Get("result").Get("truncated").Raw() != "false" || diagnostics.Kind != "array" ||
+        report.Get("inputs").At(0).Get("fingerprint").Text != "sha256:" + item.Get("digest").Text) {
+        return "incomplete_check";
+    }
+    if (item.Get("mode").Text == "check") {
+        if (exit != 0 || report.Get("ok").Raw() != "true" ||
+            report.Get("coverage").Get("complete").Raw() != "true" || diagnostics.Count() != 0) { return "check"; }
+        return "";
+    }
+    if (exit != 1 || report.Get("ok").Raw() != "false") { return "exit"; }
+    if (diagnostics.Count() != 1 || report.Get("diagnostics_total").Raw() != "1") { return "diagnostics"; }
+    let d = diagnostics.At(0);
+    foreach (let field in ["phase", "code", "reason"]) {
+        if (d.Get(field).Text != expected.Get(field).Text) { return field; }
+    }
+    if (d.Get("severity").Text != "error" || expected.Get("rule").Text != "errors.unhandled-call" ||
+        d.Get("code").Text != "E0801" || d.Get("reason").Text != "unhandled_error") { return "rule"; }
+    let primary = d.Get("primary");
+    if (primary.Get("file").Text != "main.lite" || primary.Get("start").Raw() != expected.Get("start").Raw() ||
+        primary.Get("end").Raw() != expected.Get("end").Raw() || At(text, primary) != expected.Get("anchor").Text) {
+        return "primary";
+    }
+    let related = d.Get("related");
+    let callee = related.At(0);
+    let module = callee.Get("file").Text;
+    if (related.Count() != 1 || callee.Get("reason").Text != "callee_declaration" ||
+        module != "std.binary" || module + "." + At(builtin.Source(module) ?? "", callee) != expected.Get("callee").Text) {
+        return "callee";
+    }
+    return "";
+}
+
+string Hex(List<byte> bytes) {
+    let digits = "0123456789abcdef";
+    var out = StringBuilder();
+    foreach (let c in bytes) {
+        out.AppendChar(digits.CharAtByte(c / 16));
+        out.AppendChar(digits.CharAtByte(c % 16));
+    }
+    return string.From(move out);
+}
+
+bool Exact(process.Output actual, string expected) {
+    if (actual.Truncated || actual.Total != expected.ByteLength || actual.Bytes.Count != actual.Total) { return false; }
+    var i = 0;
+    foreach (let c in actual.Bytes) {
+        if (c != expected.ByteAt(i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+string RunDifference(json.Value expected, int exit, process.RunResult result) {
+    if (exit != (expected.Get("exit").Integer() ?? -1)) { return "exit"; }
+    if (!Exact(result.Stdout, expected.Get("stdout").Text)) { return "stdout"; }
+    if (!Exact(result.Stderr, expected.Get("stderr").Text)) { return "stderr"; }
+    return "";
+}

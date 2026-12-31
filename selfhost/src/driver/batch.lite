@@ -1,4 +1,29 @@
 import json;
+import std.path;
+import std.fs;
+
+// Project a launch failure before the owner reclaims the isolated working
+// directory. The normal build JSON and the command stream stay unchanged.
+pub string BuildCause(json.Value report) {
+    let message = report.Get("message").Text;
+    let stage = report.Get("stage").Text;
+    let commands = report.Get("commands");
+    var i = 0;
+    while (i < commands.Count()) {
+        let command = commands.At(i);
+        let native = command.Get("failure_stage");
+        let code = command.Get("system");
+        if (native.Kind == "number" && code.Kind == "number") {
+            let exe = command.Get("executable").Text;
+            let action = command.Get("stage").Text;
+            return $"{action} process stage={native.Text} system={code.Text} executable={exe}";
+        }
+        i += 1;
+    }
+    if (stage == "" || Starts(message,stage + " ")) { return message; }
+    if (message == "") { return stage; }
+    return stage + " " + message;
+}
 
 unique mutable type Summary {
     mut int Code;
@@ -121,7 +146,29 @@ int Respond(Summary summary, Request r, bool structured) throws Fault {
     return PrintBuild(report, summary.Code);
 }
 
-pub int BuildProject(List<string> args) {
+// Only the freshly generated test project has an outer, unique run
+// directory. Keep the complete inner generation, publication transaction
+// and evidence. User builds retain their configuration-keyed channel.
+Batch Channel(Request request, bool suite) throws Fault {
+    let batch = SelectBuilds(request)?;
+    if (!suite) { return batch; }
+    let root = batch.Builds[0].Root;
+    if (path.FileName(root) != "generated" || batch.External() || batch.Builds.Count != 1 ||
+        request.Entry != "lite.toml" || request.Target != "suite" || !request.Has("--no-cache") ||
+        !request.Has("--reproducible") || batch.Jobs != 1 || request.Has("--all-targets")) {
+        throw Fault.Invalid("expected isolated generated suite");
+    }
+    let parent = Join(root,".lite")?;
+    if (fs.Generation(parent)?(Fault.Read) != "") { throw Fault.Invalid("expected fresh suite root"); }
+    let dir = Join(parent,"s")?;
+    return batch with { Directory = dir, Pointer = Join(dir,"current.json")? };
+}
+
+pub int BuildProject(List<string> args) { return DispatchBuild(args,false); }
+
+pub int BuildSuite(List<string> args) { return DispatchBuild(args,true); }
+
+int DispatchBuild(List<string> args, bool suite) {
     if (args.Count > 1 && args[1] == "--internal-stage") {
         match (Worker(args)) {
             Ok(code) => { return code; }
@@ -138,7 +185,7 @@ pub int BuildProject(List<string> args) {
         version = arg == "--json-version";
         if (arg == "--all-targets" || arg == "--emit" || arg == "--platform" ||
             arg == "--jobs" || arg == "--profile" || arg == "--debug" || arg == "--optimize" ||
-            arg == "--linker" || arg == "--why" || arg == "--plan" || arg == "--timings" ||
+            arg == "--linker" || arg == "--why" || arg == "--plan" || arg == "--timings" || arg == "--coverage" ||
             arg == "--locked" || arg == "--no-cache" || arg == "--cache-bytes" || arg == "--reproducible") {
             legacy = false;
         }
@@ -148,7 +195,7 @@ pub int BuildProject(List<string> args) {
         Err(e) => { summary.Fail(e); }
         Ok(request) => {
             summary.Stage = "configuration";
-            match (SelectBuilds(request)) {
+            match (Channel(request,suite)) {
                 Err(e) => { summary.Fail(e); }
                 Ok(batch) => {
                     match (Coordinate(mut summary, batch, args)) {

@@ -1,0 +1,10 @@
+pub interface Source { int Read(); }
+type Local : Source { pub int Read() { return 42; } }
+mutable type Node { mut Shared<Node>? Next; }
+type Other : Source {
+    pub int Read() { var p = shared Node(null); p.Next = p; return 9; }
+}
+
+pub int Read<T>(T source) where T : Source { return source.Read(); }
+pub int Wrapped<T>(T source) where T : Source { return Read(source); }
+pub int Actual() { return Read(Other()); }

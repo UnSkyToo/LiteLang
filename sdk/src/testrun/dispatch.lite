@@ -1,0 +1,101 @@
+import std.process;
+import std.fs;
+import std.time;
+import std.path;
+
+type Finished {
+    Outcome Result;
+    int Order;
+    i64 Duration;
+}
+
+Finished Finish(Start job, Outcome r, int order) throws Fault {
+    return Finished(r, order, Elapsed(job.Begin)?);
+}
+
+type Pair {
+    Finished First;
+    Finished Second;
+}
+
+// Observe completion before processing either set of attachments. A cancelled
+// root can already have failed. Wait/Cancel retain its real exit in that case.
+Pair Race(Session s, Start a, Start b, move process.Child x, move process.Child y) throws Fault {
+    var left = move x;
+    var right = move y;
+    var cancel = Cancellation("", 0i64);
+    while (true) {
+        let first = left.Poll(2)?(Fault.Process);
+        let second = right.Poll(0)?(Fault.Process);
+        if (first || second) {
+            if (first) {
+                let one = Finish(a, JoinChild(move left, cancel, false), a.Number)?;
+                let two = Finish(b, PollOne(s, b, move right, cancel)?, b.Number)?;
+                return Pair(one, two);
+            }
+            let two = Finish(b, JoinChild(move right, cancel, false), a.Number)?;
+            let one = Finish(a, PollOne(s, a, move left, cancel)?, b.Number)?;
+            return Pair(one, two);
+        }
+        cancel = Check(s, cancel, a.Cwd, Some(b.Cwd))?;
+        if (Force(s, cancel)?) {
+            let one = Finish(a, JoinChild(move left, cancel, true), a.Number)?;
+            let two = Finish(b, JoinChild(move right, cancel, true), b.Number)?;
+            return Pair(one, two);
+        }
+    }
+    throw Fault.Invalid("unreachable worker state");
+}
+
+Finished Single(Session s, Start job) throws Fault {
+    let reason = Stop(s)?;
+    if (reason != "") { return Finish(job, Problem("queue", "not_run", true), 0)?; }
+    match (process.Start(job.Spec)) {
+        Err(e) => { return Finish(job, FailedProcess(e), 0)?; }
+        Ok(child) => {
+            let r = PollOne(s, job, move child, Cancellation("", 0i64))?;
+            return Finish(job, r, job.Number)?;
+        }
+    }
+}
+
+Pair Both(Session s, Start a, Start b) throws Fault {
+    let idle = Finished(Problem("queue", "not_run", true), 0, 0i64);
+    if (Stop(s)? != "") { return Pair(idle, idle); }
+    match (process.Start(a.Spec)) {
+        Err(e) => { return Pair(Finish(a, FailedProcess(e), 0)?, Single(s, b)?); }
+        Ok(left) => {
+            if (Stop(s)? != "") {
+                return Pair(Finish(a, PollOne(s, a, move left, Cancellation("", 0i64))?, a.Number)?, idle);
+            }
+            match (process.Start(b.Spec)) {
+                Err(e) => {
+                    let two = Finish(b, FailedProcess(e), 0)?;
+                    let one = Finish(a, PollOne(s, a, move left, Cancellation("", 0i64))?, a.Number)?;
+                    return Pair(one, two);
+                }
+                Ok(right) => { return Race(s, a, b, move left, move right)?; }
+            }
+        }
+    }
+}
+
+Observation RunOne(Build b, Work item, int number) throws Fault {
+    let prep = Now()?;
+    let temp = fs.CreateTempDirIn(b.S.Dir, "w-")?(Fault.Temp);
+    let job = Prepare(b, item, number, temp.Path(), prep)?;
+    let done = Single(b.S, job)?;
+    return Collect(b, job, done, move temp)?;
+}
+
+List<Observation> RunTwo(Build b, Work left, Work right, int number) throws Fault {
+    let prep = Now()?;
+    let x = fs.CreateTempDirIn(b.S.Dir, "w-")?(Fault.Temp);
+    let y = fs.CreateTempDirIn(b.S.Dir, "w-")?(Fault.Temp);
+    let a = Prepare(b, left, number, x.Path(), prep)?;
+    let c = Prepare(b, right, number + 1, y.Path(), prep)?;
+    let pair = Both(b.S, a with { Begin = Now()? }, c with { Begin = Now()? })?;
+    let one = Collect(b, a, pair.First, move x)?;
+    let two = Collect(b, c, pair.Second, move y)?;
+    return [one, two];
+}

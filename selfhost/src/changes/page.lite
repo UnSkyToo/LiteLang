@@ -10,14 +10,17 @@ type RenameEnvelope {
     string Resolution;
     string Targets;
     int Diagnostics;
+    string Origin;
+    string External;
+    string Blocks;
 }
 
 RenameEnvelope RenameHeader(RenameRequest r, workspace.Snapshot base, inspect.Navigation nav, bool found, string snapshot) {
     let coverage = nav.Coverage(0,nav.Blocked);
     let diagnostics = ImpactJoin(nav.Errors);
     let inputs = ImpactInputs(base,r.Version == 2);
-    let fields = $"\"snapshot\":{json.Quote(snapshot)}," +
-                 $"\"diagnostics\":{diagnostics},\"coverage\":{coverage}";
+    var fields = $"\"diagnostics\":{diagnostics},\"coverage\":{coverage}";
+    if (!r.Agent) { fields = $"\"snapshot\":{json.Quote(snapshot)},{fields}"; }
     var resolution = "resolved";
     if (!found) { resolution = "missing"; }
     var selection = $"{{\"symbol\":{json.Quote(r.Symbol)}}}";
@@ -26,10 +29,36 @@ RenameEnvelope RenameHeader(RenameRequest r, workspace.Snapshot base, inspect.Na
         if (file == "") { file = base.Entry; }
         selection = $"{{\"file\":{json.Quote(file)},\"offset\":{r.Offset}}}";
     }
-    return RenameEnvelope(fields,inputs,selection,resolution,nav.Targets,nav.Errors.Count);
+    let load = $"\"reads\":{base.Reads},\"listings\":{base.Listings},\"parses\":{base.Parses}";
+    let origin = $"\"workspace\":{{\"view\":\"disk\",\"snapshot\":{json.Quote(snapshot)}}}," +
+                 $"\"toolchain\":\"sha256:{base.Tool}\",\"work\":{{{load}}}";
+    return RenameEnvelope(fields,inputs,selection,resolution,nav.Targets,nav.Errors.Count,origin,"not_applicable","");
 }
 
-string RenameRender(RenameRequest r, RenameEnvelope h, string fields, string page, bool ok) {
+int PreviewError(string reason, int required) {
+    let body = $"\"reason\":{json.Quote(reason)},\"requiredBytes\":{required},\"writeEligible\":false";
+    return RenamePrint($"{{\"schema\":\"lite.agent/1\",\"operation\":\"change.rename\",\"status\":\"failed\",{body}}}",2);
+}
+
+string RenameRender(RenameRequest r, RenameEnvelope h, string fields, string page, bool ok, bool complete) {
+    if (r.Agent) {
+        var state = "completed";
+        var proof = "passed";
+        if (!ok) { state = "blocked"; proof = "unproven"; }
+        var missing = h.Blocks;
+        if (!complete) { missing = missing + "\"complete_plan_required\","; }
+        let blocks = "[" + missing + "\"preview_only\"]";
+        var sources = "";
+        if (complete) { sources = $",\"inputs\":{h.Inputs}"; }
+        let result = $"\"changeSetComplete\":{complete},\"writeEligible\":false,\"blockedBy\":{blocks}," +
+                     $"\"externalCallers\":\"{h.External}\",{fields}";
+        let next = $"{{\"operation\":\"change.rename\",\"arguments\":{{\"mode\":\"preview\",\"detail\":\"full\"," +
+                   $"\"inputs\":{json.Strings(r.Inputs)},\"selection\":{h.Selection},\"to\":{json.Quote(r.To)},\"noGc\":{r.NoGc}}}}}";
+        return $"{{\"schema\":\"lite.agent/1\",\"requestId\":\"rename\",\"operation\":\"change.rename\",\"status\":\"{state}\"," +
+               $"{h.Origin},\"rules\":\"rename/1\",\"resolution\":\"{h.Resolution}\",\"targets\":{h.Targets},{h.Fields}," +
+               $"\"page\":{page},\"selection\":{h.Selection},\"result\":{{{result}}}{sources}," +
+               $"\"verification\":{{\"static\":\"{proof}\",\"behavior\":\"not_run\"}},\"nextActions\":[{next}]}}";
+    }
     let result = $"\"resolution\":\"{h.Resolution}\",{fields}";
     let common = $"\"query\":\"rename\",{h.Fields},\"inputs\":{h.Inputs},\"page\":{page}";
     if (r.Version == 1) { return $"{{\"version\":1,{common},{result}}}"; }
@@ -48,7 +77,8 @@ int RenameRefuse(RenameRequest r, RenameEnvelope header, string fields, string r
     if (r.Apply) { throw source.SourceError.Failure(RenameStale()); }
     if (r.Cursor != "") { throw source.SourceError.Failure(RenameBadCursor()); }
     let detail = fields + $",\"applied\":false,\"apply_blocked\":[{{\"reason\":\"{reason}\"}}]";
-    let text = RenameRender(r,header,detail,RenameWindow(0,0,0,""),false);
+    let denied = header with { Blocks = json.Quote(reason) + "," };
+    let text = RenameRender(r,denied,detail,RenameWindow(0,0,0,""),false,false);
     if (r.Budget >= 0 && text.ByteLength + 1 > r.Budget) {
         return RenameBudget(r,text.ByteLength+1);
     }
@@ -69,11 +99,12 @@ RenameOutput RenamePage(RenameRequest r, workspace.Snapshot base, RenameEnvelope
                   ImpactBatch edits, string plan, bool ok, int declaration) throws source.SourceError {
     let total = edits.Edits.Count;
     let detail = fields + $",\"plan_id\":{json.Quote(plan)},\"changeset\":{edits.Changeset}";
-    let full = RenameRender(r,h,detail,RenameWindow(total,0,total,""),ok);
+    let full = RenameRender(r,h,detail,RenameWindow(total,0,total,""),ok,true);
     if (r.Budget < 0 || (r.Cursor == "" && full.ByteLength + 1 <= r.Budget)) { return RenameOutput(full,0); }
     var partial = fields;
     if (r.Version == 1) { partial = partial + $",\"plan_id\":{json.Quote(plan)}"; }
-    let key = $"{plan}:{r.AllowPublic}:{r.Budget}";
+    var key = $"{plan}:{r.AllowPublic}:{r.Budget}";
+    if (r.Agent) { key = "agent/1:" + key; }
     var start = 0;
     if (r.Cursor != "") {
         var i = 0;
@@ -110,7 +141,7 @@ RenameOutput RenamePage(RenameRequest r, workspace.Snapshot base, RenameEnvelope
             inputList = inputList + "," + allInputs.At(edit.File).Raw();
             proposed = h with { Inputs = "[" + inputList + "]" };
         }
-        let empty = RenameRender(r,proposed,partial + ",\"edits\":[]",page,true);
+        let empty = RenameRender(r,proposed,partial + ",\"edits\":[]",page,true,false);
         let bytes = empty.ByteLength + 1 + length + row.ByteLength;
         if (bytes < required) { required = bytes; }
         if (bytes > r.Budget) { break; }
@@ -122,5 +153,5 @@ RenameOutput RenamePage(RenameRequest r, workspace.Snapshot base, RenameEnvelope
     }
     if (answer == "") { return RenameOutput("",required); }
     let accepted = ImpactJoin(List<string>.From(move rows));
-    return RenameOutput(RenameRender(r,window,partial + ",\"edits\":" + accepted,answer,true),0);
+    return RenameOutput(RenameRender(r,window,partial + ",\"edits\":" + accepted,answer,true,false),0);
 }

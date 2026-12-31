@@ -20,7 +20,9 @@ int? ConstantLocal(World w, int file, ast.Node expr, bool boolean) {
 }
 
 void ConstantBind(mut World w, int file, int def, string name, ast.Node expr) {
-    if (BodyNumeric(name)) {
+    if (WideInteger(name)) {
+        if (let value = FoldValue(w, file, expr)) { w.Named.Insert(def, value); }
+    } else if (BodyNumeric(name)) {
         if (let value = BodyConstant(w, file, expr)) { w.Constants.Insert(def, value); }
     } else if (name == "bool") {
         if (let truth = ConstantTruth(w, file, expr)) {
@@ -36,6 +38,9 @@ void ConstantBind(mut World w, int file, int def, string name, ast.Node expr) {
 bool? ConstantTruth(World w, int file, ast.Node expr) {
     if (expr.Kind == "Boolean") { return Some(expr.Data == "true"); }
     if (w.Probing) { return None; }
+    if (let folded = w.Folded.TryGet(At(file, expr))) {
+        if (w.Types.Get(w.TypeOf(At(file, expr))).Name == "bool") { return Some(folded == "1"); }
+    }
     if (expr.Kind == "Name") {
         if (let bit = ConstantLocal(w, file, expr, true)) { return Some(bit != 0); }
         return None;

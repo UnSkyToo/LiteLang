@@ -1,0 +1,1 @@
+pub int Invoke(fn() -> int f) { return f(); }

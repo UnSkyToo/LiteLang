@@ -1,0 +1,80 @@
+import semantics.resolve;
+
+// Consume only an enum definition from the current world's header table.
+// Identity always comes from the receiver Ty, never its unqualified name.
+bool MetadataDerived(World w, int def) {
+    if (w.Kind(def) != "enum") { return false; }
+    let d = w.Get(def);
+    if (d.Node.Kind != "EnumDecl" || d.Members.Count == 0) { return false; }
+    let tree = w.Project.Files[w.Location(def).File].Tree;
+    let header = resolve.MetadataRead(tree, d.Node);
+    return header.Errors.Count == 0 && header.Items.Count == 1 &&
+           header.Items[0].Rule.Id == "lite.Derive.EnumName";
+}
+
+CallSignature MetadataMethod(mut World w, CallContext ctx, Ty receiver) {
+    // References group by source owner. The backend operation is shared.
+    let info = w.Types.Get(receiver);
+    let module = w.Project.Files[w.Location(info.Def).File].Module;
+    let symbol = module + "." + w.Name(info.Def) + ".EnumName";
+    CallBind(mut w, ctx.Target, -1, symbol, List<int>(), "");
+    let result = w.Types.Basic("string");
+    let sig = CallOperation("enum.EnumName", receiver, "read", List<Ty>(), result);
+    return sig with { OwnerArgs = info.Args };
+}
+
+pub type MetadataBranch {
+    pub string Name;
+    pub Site Origin;
+}
+
+pub List<MetadataBranch> MetadataBranches(CoreInput w, int def) {
+    return MetadataExpansion(w.Data, def);
+}
+
+bool MetadataIssue(mut World w, int i) {
+    let problem = w.Index.ProblemAt(i);
+    let code = problem.Code;
+    var reason = "";
+    if (code == "E1901") { reason = "unknown_annotation"; }
+    if (code == "E1902") { reason = "annotation_target"; }
+    if (code == "E1903") { reason = "annotation_argument"; }
+    if (code == "E1904") { reason = "duplicate_annotation"; }
+    if (code == "E1905") { reason = "enum_name_payload"; }
+    if (code == "E1906") { reason = "derived_member_conflict"; }
+    if (reason == "") { return false; }
+    let links = ViewProblemRelated(w, i);
+    var related = Absent();
+    if (links.Count > 0) { related = links[0]; }
+    w.Error(Site(problem.File, problem.Start, problem.End), code, reason, related);
+    return true;
+}
+
+// Return the original request only for a successfully bound call. A builtin
+// has no source definition of its own and must not authorize a rename.
+pub Site? MetadataOrigin(World w, Site at) {
+    if (let bound = ViewBinding(w, at)) {
+        if (bound.Builtin == "") { return None; }
+        foreach (let row in w.Calls) {
+            let call = row.Value;
+            if (call.Target != at || !call.Valid || call.Builtin != "enum.EnumName") { continue; }
+            let def = w.Types.Get(call.Receiver).Def;
+            if (!MetadataDerived(w, def)) { return None; }
+            let file = w.Location(def).File;
+            let header = resolve.MetadataRead(w.Project.Files[file].Tree, w.Get(def).Node);
+            let request = header.Items[0].Request;
+            return Some(Site(file, request.Start, request.End));
+        }
+    }
+    return None;
+}
+
+pub List<MetadataBranch> MetadataExpansion(World w, int def) {
+    if (!MetadataDerived(w, def)) { return List<MetadataBranch>(); }
+    var branches = ListBuilder<MetadataBranch>();
+    foreach (let variant in w.Get(def).Members) {
+        if (w.Kind(variant) != "variant") { return List<MetadataBranch>(); }
+        branches.Add(MetadataBranch(w.Name(variant), w.Location(variant)));
+    }
+    return List<MetadataBranch>.From(move branches);
+}

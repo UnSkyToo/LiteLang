@@ -1,0 +1,11 @@
+{
+  "schema": "lite.task/1",
+  "operation": "task.plan",
+  "requestId": "公开符号",
+  "project": "lite.toml",
+  "targets": "all",
+  "intent": "change-signature",
+  "subject": "sample.Next",
+  "constraints": {"preserveBehavior": true, "allowPublicChange": false},
+  "budget": {"maxResponseBytes": 4096}
+}

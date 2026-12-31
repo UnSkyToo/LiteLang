@@ -1,0 +1,113 @@
+import std.io;
+
+// Minimal projection of the fields read by ReportLowerBound and ReportHasError.
+// The tested function bodies and merge.Sort are copied verbatim at run time.
+type Source { string Path; }
+type Project { List<Source> Files; }
+type World { Project Project; }
+type Site { int File; int Start; int End; }
+
+ReportKey Example(int ordinal, int row) {
+    let files: List<string> = ["a", "aa", "中"];
+    let codes: List<string> = ["A", "B"];
+    let start = ordinal / 4 % 3;
+    return ReportKey(files[ordinal / 12], start, codes[ordinal / 2 % 2], start + ordinal % 2, row);
+}
+
+// Independent rank order and linear membership. No comparator call here.
+int Rank(ReportKey key) {
+    var file = 0;
+    if (key.File == "aa") { file = 1; }
+    if (key.File == "中") { file = 2; }
+    var code = 0;
+    if (key.Code == "B") { code = 1; }
+    return file * 12 + key.Start * 4 + code * 2 + (key.End - key.Start);
+}
+
+int CheckRange(World w, List<ReportKey> rows, Site body) throws io.OutputError {
+    let file = w.Project.Files[body.File].Path;
+    var count = 0;
+    var found = false;
+    foreach (let row in rows) {
+        if (Rank(row) < body.File * 12 ||
+            (row.File == file && row.Start < body.Start)) { count += 1; }
+        if (row.File == file && row.Start >= body.Start && row.Start < body.End) { found = true; }
+    }
+    let index = ReportLowerBound(w, rows, body);
+    if (index != count) {
+        io.WriteLine($"lower file={file} start={body.Start} expected={count} actual={index}")?;
+        return 41;
+    }
+    let actual = ReportHasError(w, rows, body);
+    if (actual != found) {
+        io.WriteLine($"range file={file} start={body.Start} end={body.End} expected={found} actual={actual}")?;
+        return 42;
+    }
+    return 0;
+}
+
+int Verify(bool strong) throws io.OutputError {
+    let sources: List<Source> = [Source("a"), Source("aa"), Source("中")];
+    let w = World(Project(sources));
+    let single: List<ReportKey> = [Example(4, 0)];
+    if (!strong) {
+        return CheckRange(w, single, Site(0, 0, 2))?;
+    }
+    // The first six public pcg32(42,54) words reduced modulo six. All
+    // are below the rejection threshold. The two end states are absent.
+    let random: List<int> = [3, 3, 2, 1, 1, 4];
+    var seen = SetBuilder<int>();
+    var missed = 0;
+    foreach (let n in random) { if (!seen.Add(n)) { missed += 1; } }
+    if (missed != 2 || seen.Contains(0) || seen.Contains(5)) { return 43; }
+    var i = 0;
+    while (i < 6) {
+        let status = CheckRange(w, single, Site(0, i / 3, i % 3))?;
+        if (status != 0) { return status; }
+        i += 1;
+    }
+    var items = ListBuilder<ReportKey>();
+    i = 0;
+    while (i < 36) {
+        let x = Example(i, 0);
+        if (ReportLess(x, x)) { io.WriteLine($"self rank={i} expected=false actual=true")?; return 44; }
+        var j = 0;
+        while (j < 36) {
+            let y = Example(j, 1);
+            if (ReportLess(x, y) != (i < j) || ReportLess(y, x) != (j < i)) {
+                io.WriteLine($"order x={i} y={j} rows=0,1")?;
+                return 45;
+            }
+            j += 1;
+        }
+        items.Add(Example(35 - i, i));
+        items.Add(Example(35 - i, i + 36));
+        i += 1;
+    }
+    let sorted = ReportSorted(move items);
+    if (sorted.Count != 72) { return 46; }
+    i = 0;
+    while (i < sorted.Count) {
+        let item = sorted[i];
+        if (Rank(item) != i / 2 || item.Row != 35 - i / 2 + (i % 2) * 36) {
+            io.WriteLine($"unstable index={i} rank={Rank(item)} row={item.Row}")?;
+            return 47;
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < 48) {
+        let site = Site(i / 16, i / 4 % 4, i % 4);
+        let populated = CheckRange(w, sorted, site)?;
+        if (populated != 0) { return populated; }
+        let empty = CheckRange(w, List<ReportKey>(), site)?;
+        if (empty != 0) { return empty; }
+        i += 1;
+    }
+    io.WriteLine("pairs=1296 self=36 rows=72 intervals=102 exhaustive=6 random_unique=4")?;
+    return 0;
+}
+
+int Main(List<string> args) {
+    return match (Verify(args.Count == 0)) { Ok(code) => code, Err(_) => 49 };
+}

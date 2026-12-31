@@ -20,6 +20,7 @@ pub unique mutable type CoreInput {
     pub string Name(int def) { return this.Data.Name(def); }
     pub string Kind(int def) { return this.Data.Kind(def); }
     pub Decl Get(int def) { return this.Data.Get(def); }
+    pub string? Constant(Site at) { return this.Data.Folded.TryGet(at); }
     pub Ty TypeOf(Site at) { return this.Data.TypeOf(at); }
     pub bool? Truth(int file, ast.Node expr) { return ConstantTruth(this.Data, file, expr); }
     pub TypeInfo Info(Ty t) { return this.Data.Types.Get(t); }

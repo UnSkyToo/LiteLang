@@ -1,0 +1,6 @@
+@Derive(EnumName)
+enum State { Cold }
+int Main() {
+    let invalid = State.Cold.EnumName(1);
+    return 0;
+}

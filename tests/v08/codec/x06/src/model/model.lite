@@ -1,0 +1,11 @@
+pub type Ticket {
+    pub constructor;
+    pub string Tag;
+    pub bool Ready;
+    pub int Count;
+}
+
+pub type Secret { pub int Value; }
+pub type Clash { pub constructor; pub int Value; }
+pub enum Payload { Data(string), Empty }
+pub type Packet { pub constructor; pub Payload Value; }

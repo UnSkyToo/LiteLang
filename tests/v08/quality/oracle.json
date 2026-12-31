@@ -1,0 +1,20 @@
+{
+  "schema": "lite.quality/1",
+  "targets": ["checker", "lexer", "lite", "native", "parser", "resolver"],
+  "b0": {
+    "inventory": "572dc2bf18583291176f7e16857a075878e0d182e3b7d4915c7df4cc5e906172",
+    "arch": "dadb085c11dd9900fc26d178011474002bf78d9d512d24036375d8ec8e85acb1",
+    "modules": 33,
+    "imports": 474,
+    "distinct": 131,
+    "lexerE0701": 1,
+    "mergedE0701": 7
+  },
+  "input": [239,187,191,52,50],
+  "lexer": {
+    "base": [0,"{\"kind\":\"Digits\",\"start\":3,\"end\":5}\n{\"kind\":\"Eof\",\"start\":5,\"end\":5}\n"],
+    "import": [0,"{\"kind\":\"Digits\",\"start\":3,\"end\":5}\n{\"kind\":\"Eof\",\"start\":5,\"end\":5}\n"],
+    "output": [0,"debug\n{\"kind\":\"Digits\",\"start\":3,\"end\":5}\ndebug\n{\"kind\":\"Eof\",\"start\":5,\"end\":5}\n"],
+    "bom": [1,"{\"kind\":\"Error\",\"code\":\"E0001\",\"start\":0,\"end\":3}\n"]
+  }
+}

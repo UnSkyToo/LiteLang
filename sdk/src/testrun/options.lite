@@ -1,0 +1,158 @@
+import std.ascii;
+import std.json;
+import protocol;
+
+type Options {
+    Dictionary<string, string> Flags;
+    int Jobs;
+    int Repeat;
+    int Retry;
+    int Timeout;
+    int Budget;
+    int Cases;
+    int Sample;
+    u64 Input;
+    u64 Order;
+
+    bool Has(string key) { return this.Flags.ContainsKey(key); }
+    string Get(string key) { return this.Flags.TryGet(key) ?? ""; }
+    string Project() { return this.Flags.TryGet("--project") ?? "lite.toml"; }
+}
+
+bool Switch(string key) {
+    return key == "--json" || key == "--list" || key == "--shuffle" ||
+        key == "--reverse" || key == "--coverage";
+}
+
+bool Parameter(string key) {
+    return key == "--project" || key == "--target" || key == "--module" ||
+        key == "--exact" || key == "--kind" || key == "--filter" || key == "--jobs" ||
+        key == "--repeat" || key == "--retry" || key == "--seed" ||
+        key == "--order-seed" || key == "--input-seed" || key == "--property" ||
+        key == "--cases" || key == "--sample" || key == "--cancel-file" ||
+        key == "--budget-ms" || key == "--timeout-ms" || key == "--report" ||
+        key == "--rerun" || key == "--replay";
+}
+
+int Number(string text, int lower, int upper) throws Fault {
+    var n = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let digit = text.ByteAt(i);
+        if (!ascii.IsDigit(digit) || n > upper / 10 ||
+            (n == upper / 10 && digit - b'0' > upper % 10)) {
+            throw Fault.Invalid($"invalid number {text}");
+        }
+        n = 10 * n + (digit - b'0');
+        i += 1;
+    }
+    if (i == 0 || n < lower) { throw Fault.Invalid($"invalid number {text}"); }
+    return n;
+}
+
+u64 Seed(string value) throws Fault {
+    match (u64.Parse(value)) {
+        Ok(n) => { return n; }
+        Err(_) => { throw Fault.Invalid($"invalid seed {value}"); }
+    }
+}
+
+Options Parse(List<string> args) throws Fault {
+    if (args.Count == 0 || args[0] != "test") { throw Fault.Invalid("expected test"); }
+    var flags = DictionaryBuilder<string, string>();
+    var i = 1;
+    var historical = false;
+    while (i < args.Count) {
+        let key = args[i];
+        i += 1;
+        var value = "true";
+        if (Parameter(key)) {
+            if (i >= args.Count || args[i] == "" || Starts(args[i], "--")) {
+                throw Fault.Invalid($"missing value for {key}");
+            }
+            value = args[i];
+            i += 1;
+        } else if (!Switch(key)) { throw Fault.Invalid($"unknown option {key}"); }
+        if (!flags.TryAdd(key, value)) { throw Fault.Invalid($"duplicate option {key}"); }
+        if (key == "--report" || key == "--rerun" || key == "--replay") { historical = true; }
+    }
+    let f = Dictionary<string, string>.From(move flags);
+    if (historical && (f.Count > 2 || (f.Count == 2 && !f.ContainsKey("--json")))) {
+        throw Fault.Invalid("history accepts only an ID and --json");
+    }
+    let root = Seed(f.TryGet("--seed") ?? "0")?;
+    var sample = -1;
+    if (let s = f.TryGet("--sample")) { sample = Number(s, 0, 2147483646)?; }
+    let o = Options(f, Number(f.TryGet("--jobs") ?? "1", 1, 2)?,
+        Number(f.TryGet("--repeat") ?? "1", 1, 1000000)?,
+        Number(f.TryGet("--retry") ?? "0", 0, 1000000)?,
+        Number(f.TryGet("--timeout-ms") ?? "30000", 1, 30000)?,
+        Number(f.TryGet("--budget-ms") ?? "1800000", 1, 1800000)?,
+        Number(f.TryGet("--cases") ?? "64", 1, 1000000)?, sample,
+        Seed(f.TryGet("--input-seed") ?? root.ToString())?,
+        Seed(f.TryGet("--order-seed") ?? root.ToString())?);
+    if ((o.Has("--repeat") && o.Has("--retry")) || (o.Has("--shuffle") && o.Has("--reverse")) ||
+        (o.Has("--cases") && sample >= o.Cases)) { throw Fault.Invalid("conflicting test options"); }
+    return o;
+}
+
+bool Starts(string text, string prefix) {
+    let n = prefix.ByteLength;
+    return n <= text.ByteLength && text.IsBoundary(n) && text.ViewBytes(0, n).Equals(prefix);
+}
+
+bool Contains(string text, string part) {
+    var i = 0;
+    while (i <= text.ByteLength - part.ByteLength) {
+        let end = i + part.ByteLength;
+        if (text.IsBoundary(i) && text.IsBoundary(end) && text.ViewBytes(i, end).Equals(part)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+string Field(string id, int index) {
+    var k = 0;
+    var start = 0;
+    var i = 0;
+    while (i <= id.ByteLength) {
+        if (i == id.ByteLength || id.ByteAt(i) == b'/') {
+            if (k == index) { return id.SliceBytes(start, i); }
+            start = i + 1;
+            k += 1;
+        }
+        i += 1;
+    }
+    return "";
+}
+
+bool Selected(Options o, protocol.TestCase row) {
+    if (row.Kind != "test" && row.Kind != "property") { return false; }
+    if (o.Has("--kind") && o.Get("--kind") != row.Kind) { return false; }
+    if (o.Has("--module") && o.Get("--module") != Field(row.Id, 1)) { return false; }
+    if (o.Has("--exact") && o.Get("--exact") != row.Id) { return false; }
+    if (o.Has("--filter") && !Contains(row.Id, o.Get("--filter"))) { return false; }
+    if (o.Has("--property") || o.Has("--sample") || o.Has("--cases")) {
+        if (row.Kind != "property") { return false; }
+        if (o.Has("--property") && o.Get("--property") != Field(row.Id, 2) &&
+            o.Get("--property") != row.Id) { return false; }
+    }
+    return true;
+}
+
+bool Compatible(string left, string right) {
+    return left != "*" && right != "*" && (left == "" || left != right);
+}
+
+string Strings(List<string> args) {
+    var b = StringBuilder();
+    b.Append("[");
+    var first = true;
+    foreach (let arg in args) {
+        if (!first) { b.Append(","); }
+        b.Append(json.Quote(arg));
+        first = false;
+    }
+    b.Append("]");
+    return string.From(move b);
+}

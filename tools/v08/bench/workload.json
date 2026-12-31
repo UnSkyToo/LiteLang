@@ -1,0 +1,20 @@
+{
+  "schema": "lite.bench-input/1",
+  "policySha256": "47a38162ebbdc2ca35c89a15a588ca32bc86ccc51e9d4adb2581c342086023e6",
+  "supersededLoadsSha256": "3326316e4c30b1881853c8e558119eebec7814374b8d0a8d2251c24180dbad0a",
+  "files": {
+    "lite.test.toml": "9fe5c77621afbea371b48c95142b9b22b3c19a772c6ecbf4ffffd407b1b03b03",
+    "lite.toml": "7849ace8c9e204e573cf7380beb09cb3a9528d7b95b77d609e4790064072b328",
+    "src/app/main.lite": "e005176ce789f2ae2067fb6a4158dd7659cccdd3ee231965a5297242da708042",
+    "tests/bench/loads.test.lite": "d3e444d834e3ac6444f73541ea8576d36b9fc3b56ae03cc7dc4ec0f289ecc832"
+  },
+  "input": "abcXYZ019-12345",
+  "answers": {"Boundary":4,"Collection":14,"Scan/ascii":1015,"Scan/mixed":2115,"Text":127},
+  "boundary": {
+    "prefix": [1,4,8,12,15,15,17,20,23,30,45,60,72,84,96,100],
+    "inclusiveTail": [101,4180],
+    "items": 4096,
+    "i32LeSha256": "280f9e50e88006a1d788386397b07959babf9d8e9313de566c304d25adfcd6f6",
+    "byteLengthToFirstIndex": {"1":0,"14":4,"15":4,"16":6,"17":6,"100":15,"101":16,"4180":4095,"4181":4096}
+  }
+}

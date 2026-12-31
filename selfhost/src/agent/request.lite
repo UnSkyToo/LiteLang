@@ -1,0 +1,135 @@
+import std.fs;
+import std.env;
+import std.path;
+import std.process;
+import semantics.source;
+import inspect;
+import workspace;
+import json;
+
+enum Fault {
+    Invalid(string), Read(fs.FsError), Write(fs.WriteError), Temporary(fs.TempError),
+    Environment(env.EnvError), Path(path.PathError), Input(source.SourceError),
+    Parse(json.Error), Launch(process.ProcessError), Budget(int)
+}
+
+string Reason(Fault fault) {
+    return match (fault) {
+        Fault.Invalid(reason) => reason,
+        Fault.Parse(e) => match (e) { json.Error.Invalid(at) => $"invalid JSON at byte {at}" },
+        Fault.Environment(_) => "environment unavailable",
+        Fault.Path(_) => "invalid path",
+        Fault.Read(_) => "missing, inaccessible or oversized input",
+        Fault.Write(_) => "evidence write failed",
+        Fault.Temporary(_) => "verification directory creation or cleanup failed",
+        Fault.Input(e) => match (e) {
+            source.SourceError.Failure(message) => message,
+            source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 at byte {at.Start}"
+        },
+        Fault.Launch(e) => match (e) { process.ProcessError.Failed(f) => $"launch failed at {f.Stage} system {f.Code}" },
+        Fault.Budget(_) => "budget_too_small"
+    };
+}
+
+string Hash(string text) throws Fault { return fs.TextDigest(text)?(Fault.Read); }
+string Q(string text) { return json.Quote(text); }
+
+void Keys(json.Value node, List<string> names) throws Fault {
+    if (node.Kind != "object") { throw Fault.Invalid("expected object"); }
+    foreach (let key in node.Keys()) {
+        var known = false;
+        foreach (let name in names) { if (name == key) { known = true; } }
+        if (!known) { throw Fault.Invalid($"unknown field {key}"); }
+    }
+}
+
+string Text(json.Value node, string key) throws Fault {
+    let v = node.Get(key);
+    if (v.Kind != "string" || v.Text == "") { throw Fault.Invalid($"expected nonempty {key}"); }
+    return v.Text;
+}
+
+// A request may narrow the current working directory. Never resolve a
+// path supplied by a saved plan against a different root or through a link.
+path.Path Relative(path.Path root, string name, bool create) throws Fault {
+    var here = root;
+    var i = 0;
+    var start = 0;
+    while (i <= name.ByteLength) {
+        if (i == name.ByteLength || name.ByteAt(i) == b'/' || name.ByteAt(i) == b'\\') {
+            let part = name.SliceBytes(start,i);
+            if (part == "" || part.ByteAt(part.ByteLength-1) == b'.' || part.ByteAt(part.ByteLength-1) == b' ') {
+                throw Fault.Invalid("unsafe path component");
+            }
+            here = path.Join(here,part)?(Fault.Path);
+            if (create && i < name.ByteLength) { fs.EnsureDirectory(here)?(Fault.Write); }
+            if ((!create || i < name.ByteLength) && fs.IsReparsePoint(here)?(Fault.Read)) {
+                throw Fault.Invalid("reparse point refused");
+            }
+            start = i + 1;
+        } else if (name.ByteAt(i) == 0 || name.ByteAt(i) == b':') { throw Fault.Invalid("unsafe path"); }
+        i += 1;
+    }
+    return here;
+}
+
+string Read(string name, int limit) throws Fault {
+    let file = Relative(env.CurrentDirectory()?(Fault.Environment),name,false)?;
+    return fs.ReadUtf8(file,limit)?(Fault.Read);
+}
+
+type Task {
+    json.Value Doc;
+    string Id;
+    string Op;
+    string Project;
+    string Targets;
+    int Budget;
+
+    List<string> Inputs() {
+        if (this.Targets == "all") { return ["--project",this.Project,"--all-targets"]; }
+        return ["--project",this.Project,"--target",this.Targets];
+    }
+
+    workspace.Snapshot Open() throws Fault {
+        Relative(env.CurrentDirectory()?(Fault.Environment),this.Project,false)?;
+        return workspace.Open(this.Inputs(),inspect.Options(false))?(Fault.Input);
+    }
+}
+
+Task ParseTask(json.Value doc, string operation) throws Fault {
+    let fields = ["schema","requestId","operation","project","targets","budget"];
+    if (operation == "task.plan") {
+        Keys(doc,[..fields,"intent","subject","constraints"])?;
+        let intent = Text(doc,"intent")?;
+        if (intent != "rename" && intent != "implement" && intent != "fix" && intent != "change-signature") {
+            throw Fault.Invalid("invalid intent");
+        }
+        Text(doc,"subject")?;
+        let constraints = doc.Get("constraints");
+        if (constraints.Kind != "") {
+            Keys(constraints,["preserveBehavior","allowPublicChange"])?;
+            foreach (let k in constraints.Keys()) {
+                if (constraints.Get(k).Kind != "bool") { throw Fault.Invalid("expected boolean constraint"); }
+            }
+        }
+    } else {
+        Keys(doc,[..fields,"baseline","patch","profile","expected"])?;
+        Text(doc,"baseline")?;
+        Text(doc,"patch")?;
+        if (doc.Get("expected").Kind != "") { Text(doc,"expected")?; }
+        let profile = Text(doc,"profile")?;
+        if (profile != "quick" && profile != "standard" && profile != "full") { throw Fault.Invalid("invalid profile"); }
+    }
+    if (Text(doc,"schema")? != "lite.task/1" || Text(doc,"operation")? != operation) {
+        throw Fault.Invalid("task schema or operation mismatch");
+    }
+    var limit = -1;
+    if (doc.Get("budget").Kind != "") {
+        let budget = doc.Get("budget");
+        Keys(budget,["maxResponseBytes"])?;
+        limit = budget.Get("maxResponseBytes").Integer() ?? -1;
+        if (limit < 1) { throw Fault.Invalid("invalid response budget"); }
+    }
+    return Task(doc,Text(doc,"requestId")?,operation,Text(doc,"project")?,Text(doc,"targets")?,limit);
+}

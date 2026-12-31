@@ -85,16 +85,18 @@ impl Provider for Directory<'_> {
     }
 }
 
+// The Rust reference accepts only the old language. Its library must remain
+// byte-identical to the one used to construct its historical toolchain lock.
 pub fn standard(name: &str) -> Option<&'static str> {
     match name {
-        "std.ascii" => Some(include_str!("../std/ascii.lite")),
-        "std.binary" => Some(include_str!("../std/binary.lite")),
-        "std.process" => Some(include_str!("../std/process.lite")),
-        "std.io" => Some(include_str!("../std/io.lite")),
-        "std.identity" => Some(include_str!("../std/identity.lite")),
-        "std.fs" => Some(include_str!("../std/fs.lite")),
-        "std.path" => Some(include_str!("../std/path.lite")),
-        "std.env" => Some(include_str!("../std/env.lite")),
+        "std.ascii" => Some(include_str!("../tests/fixtures/v07/std/ascii.lite")),
+        "std.binary" => Some(include_str!("../tests/fixtures/v07/std/binary.lite")),
+        "std.process" => Some(include_str!("../tests/fixtures/v07/std/process.lite")),
+        "std.io" => Some(include_str!("../tests/fixtures/v07/std/io.lite")),
+        "std.identity" => Some(include_str!("../tests/fixtures/v07/std/identity.lite")),
+        "std.fs" => Some(include_str!("../tests/fixtures/v07/std/fs.lite")),
+        "std.path" => Some(include_str!("../tests/fixtures/v07/std/path.lite")),
+        "std.env" => Some(include_str!("../tests/fixtures/v07/std/env.lite")),
         _ => None,
     }
 }

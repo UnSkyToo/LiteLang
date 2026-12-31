@@ -1,0 +1,72 @@
+// Keep the public diagnostic, explain and reference views on one catalogue.
+pub type ExtendedRule {
+    pub string Reason;
+    pub string Text;
+    pub string Valid;
+    pub string Invalid;
+    pub string Cost;
+}
+
+pub ExtendedRule? Extended(string code) {
+    if (code == "E0011") {
+        return Some(ExtendedRule("integer_prefix", "进制前缀后需要有效数字。",
+            "0x1f", "0x", "补全数字前先确认要使用的进制。"));
+    }
+    if (code == "E0012") {
+        return Some(ExtendedRule("integer_digit", "数字必须在所选进制范围内。",
+            "0b10", "0b12", "更换进制可能改变数值。"));
+    }
+    if (code == "E0013") {
+        return Some(ExtendedRule("integer_separator_repeated", "两个有效数字之间只能写一个下划线。",
+            "1_000", "1__000", "删除多余的分隔符，保留所有数字。"));
+    }
+    if (code == "E0014") {
+        return Some(ExtendedRule("integer_separator_end", "数字分隔符后需要同一进制的数字。",
+            "42u32", "42_u32", "类型后缀前的分隔符需要去掉。"));
+    }
+    if (code == "E0015") {
+        return Some(ExtendedRule("integer_suffix", "整数后缀须为受支持的整数类型。",
+            "42u64", "42u16", "先确认位宽和符号，不能靠截断消除溢出。"));
+    }
+    if (code == "E1801") {
+        return Some(ExtendedRule("test_declaration_in_product", "普通产品目标不能包含测试、属性或基准声明。",
+            "void Ready() {}", "test void Ready() {}", "将声明移至测试清单登记的根，补齐上下文并核对发现结果。删除标记会失去测试。"));
+    }
+    if (code == "E1810") {
+        return Some(ExtendedRule("constant_required", "常量初始值须在声明的类型和受支持的运算范围内静态求出。",
+            "const int Jobs = 2;", "const int Jobs = Compute();", "改用运行时初始化会改变求值阶段及可能发生的错误。"));
+    }
+    if (code == "E1811") {
+        return Some(ExtendedRule("constant_cycle", "常量依赖形成环。检查关联声明中的引用。",
+            "const int A = 2; const int B = A;", "const int A = B; const int B = A;", "根据真实依赖切断环，不能用默认值掩盖缺失的输入。"));
+    }
+    if (code == "E1812") {
+        return Some(ExtendedRule("constant_budget", "常量求值超出运算预算或 64 层依赖深度。",
+            "独立的整数常量", "需要同时展开 65 层的常量依赖链", "先简化表达式。转到运行期会改变调用方的失败路径。"));
+    }
+    if (code == "E1901") {
+        return Some(ExtendedRule("unknown_annotation", "注解名必须在本版静态注册表内。",
+            "@Derive(EnumName)", "@Generate(EnumName)", "确认注解含义，不能自动略过未知生成请求。"));
+    }
+    if (code == "E1902") {
+        return Some(ExtendedRule("annotation_target", "注解只能用于允许的声明种类。",
+            "@Derive(EnumName) enum Flag { On }", "@Derive(EnumName) type Flag { bool On; }", "改变声明种类会影响构造和调用。"));
+    }
+    if (code == "E1903") {
+        return Some(ExtendedRule("annotation_argument", "按注册规则提供注解参数。",
+            "@Derive(EnumName)", "@Derive(1)", "参数决定生成内容，不自动替换。"));
+    }
+    if (code == "E1904") {
+        return Some(ExtendedRule("duplicate_annotation", "同一声明上不可重复请求同一派生。",
+            "@Derive(EnumName)", "@Derive(EnumName) @Derive(EnumName)", "先核对关联的首处请求。"));
+    }
+    if (code == "E1905") {
+        return Some(ExtendedRule("enum_name_payload", "EnumName 只支持无载荷枚举。",
+            "@Derive(EnumName) enum Flag { On }", "@Derive(EnumName) enum Flag { On(int) }", "保留载荷，必要时手写穷尽匹配。"));
+    }
+    if (code == "E1906") {
+        return Some(ExtendedRule("derived_member_conflict", "生成成员不得与已有成员重名。",
+            "enum Flag { On }", "@Derive(EnumName) enum Flag { EnumName }", "核对已有调用者和请求来源后再决定改名。"));
+    }
+    return None;
+}

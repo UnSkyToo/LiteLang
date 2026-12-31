@@ -229,7 +229,7 @@ Answer Context(check.World w, Question q, string semantic) {
     if (pick.Status != "resolved") { status = "blocked"; }
     else if (!skip) {
         var rows = ListBuilder<string>();
-        let signature = intent == "change-signature";
+        let signature = intent == "change-signature" || intent == "implement";
         foreach (let index in NameReferences(w, def, pick.Builtin)) {
             let u = check.ViewUseAt(w, index);
             if (signature && u.Role != "call" && u.Role != "construct") { continue; }

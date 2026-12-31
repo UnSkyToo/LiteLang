@@ -28,6 +28,12 @@ ValueInfo BodyName(mut World w, int body, ast.Node expr, Ty expected) {
     let def = w.Lookup(site);
     if (w.Kind(def) == "function") { return BodyAddress(mut w, file, expr, def); }
     if (expr.Children.Count > 0) { w.Error(At(file, expr), "E1001", "unexpected_type_arguments", Absent()); }
+    if (w.Kind(def) == "constant") {
+        if (w.Probing) {
+            if (let hint = w.Probes.TryGet(w.Location(def))) { return BodyValue(hint); }
+        }
+        return ConstantReference(mut w, At(file, expr), def);
+    }
     if (def >= 0) {
         if (let local = w.Locals.TryGet(def)) {
             if (frame.Parent >= 0 && w.Location(def).Start < frame.At.Start) {

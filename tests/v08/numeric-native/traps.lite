@@ -1,0 +1,32 @@
+i64 S(i64 x) { return x; }
+u64 U(u64 x) { return x; }
+int I(int x) { return x; }
+u32 W(u32 x) { return x; }
+byte B(byte x) { return x; }
+
+int Main(List<string> args) {
+    if (args.Count != 1) { return 2; }
+    let key = args[0];
+    let min = S(-9223372036854775808i64);
+    let max = U(18446744073709551615u64);
+    print("before");
+    if (key == "divmin") { print((min / -1i64).ToString()); }
+    if (key == "remmin") { print((min % -1i64).ToString()); }
+    if (key == "negmin") { print((-min).ToString()); }
+    if (key == "divzero") { print((max / U(0u64)).ToString()); }
+    if (key == "remzero") { print((W(1u32) % W(0u32)).ToString()); }
+    if (key == "signedzero") { print((min / S(0i64)).ToString()); }
+    if (key == "add") { print((max + 1u64).ToString()); }
+    if (key == "sub") { print((W(0u32) - 1u32).ToString()); }
+    if (key == "mul") { print((min * -1i64).ToString()); }
+    if (key == "negative") { print((max >> I(-1)).ToString()); }
+    if (key == "width") { print((min << I(64)).ToString()); }
+    if (key == "word") { print((W(1u32) >> I(32)).ToString()); }
+    if (key == "byte") { print((B(1u8) << I(8)).ToString()); }
+    if (key == "narrow") { print((B(1u8) >> I(256)).ToString()); }
+    if (key == "div32") { print((I(-2147483648) / I(-1)).ToString()); }
+    if (key == "rem32") { print((I(-2147483648) % I(-1)).ToString()); }
+    if (key == "first") { print(((max + 1u64) / U(0u64)).ToString()); }
+    print("after");
+    return 3;
+}

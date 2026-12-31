@@ -1,0 +1,149 @@
+import std.fs;
+import std.path;
+import std.env;
+import testplan;
+import json;
+import workspace;
+
+// These inputs are outside the ordinary compiler snapshot. Bind the
+// original controls and test bodies before allowing a build of the overlay.
+type Controls {
+    Dictionary<string,string> Files;
+    List<string> Docs;
+    string Identity;
+    bool Tests;
+}
+
+Controls FreezeControls(workspace.Snapshot base, string expected) throws Fault {
+    var files = DictionaryBuilder<string,string>();
+    var tests = false;
+    foreach (let name in ["lite.arch.toml","lite.quality.toml","lite.test.toml"]) {
+        let pathName = path.Join(base.Root,name)?(Fault.Path);
+        if (fs.Generation(pathName)?(Fault.Read) == "") { continue; }
+        let file = Relative(base.Root,name,false)?;
+        files.Add(name,fs.ReadUtf8(file,65536)?(Fault.Read));
+        if (name == "lite.test.toml") {
+            let entry = path.ToString(Relative(base.Root,base.Entry,false)?);
+            let suite = testplan.Lint(entry)?(Fault.Input);
+            foreach (let origin in suite.Origins) {
+                files.TryAdd(origin.Value,suite.Inputs[origin.Value]);
+            }
+            tests = true;
+        }
+    }
+    var docs = ListBuilder<string>();
+    if (expected != "") {
+        let doc = json.Parse(expected)?(Fault.Parse);
+        foreach (let field in ["docs","benchFiles"]) {
+            let list = doc.Get(field);
+            if (list.Kind == "") { continue; }
+            if (list.Kind != "array") { throw Fault.Invalid("expected list of examples or benchmark inputs"); }
+            var i = 0;
+            while (i < list.Count()) {
+                let item = list.At(i);
+                if (item.Kind != "string" || item.Text == "" || item.Text.ByteAt(0) == b'-') { throw Fault.Invalid("invalid selection"); }
+                if (field == "docs") { docs.Add(item.Text); }
+                else {
+                    if (!tests || item.Text.ByteLength < 11 || !item.Text.IsBoundary(item.Text.ByteLength-10) ||
+                        item.Text.SliceBytes(item.Text.ByteLength-10,item.Text.ByteLength) != ".test.lite") {
+                        throw Fault.Invalid("expected a registered benchmark source");
+                    }
+                    let file = Relative(base.Root,item.Text,false)?;
+                    if (!files.TryAdd(item.Text,fs.ReadUtf8(file,1048576)?(Fault.Read))) { throw Fault.Invalid("duplicate benchmark input"); }
+                }
+                i += 1;
+            }
+        }
+    }
+    let frozen = Dictionary<string,string>.From(move files);
+    var material = ListBuilder<string>();
+    foreach (let item in frozen) {
+        material.Add(item.Key);
+        material.Add(Hash(item.Value)?);
+    }
+    return Controls(frozen,List<string>.From(move docs),Hash(json.Strings(List<string>.From(move material)))?,tests);
+}
+
+void StageControls(Controls controls, path.Path root) throws Fault {
+    foreach (let item in controls.Files) {
+        let file = Relative(root,item.Key,true)?;
+        fs.WriteUtf8(file,item.Value,fs.WriteMode.CreateNew)?(Fault.Write);
+    }
+}
+
+string Regressions(path.Path exe, path.Path root, string project, Controls controls,
+                   mut ListBuilder<string> rows) throws Fault {
+    var failure = "";
+    if (controls.Tests) {
+        let result = Invoke(exe,["test","--project",project,"--jobs","1","--json"],root,true)?;
+        rows.Add(ToolOutcome("test",result));
+        if (ExitCode(result) != 0 || result.Stdout.Truncated || result.Stdout.Total == 0) { failure = FailureDetail("tests_incomplete",result); }
+    }
+    foreach (let id in controls.Docs) {
+        let result = Invoke(exe,["test","--doc","--example",id,"--json"],root,true)?;
+        rows.Add(ToolOutcome("doc/" + id,result));
+        if (ExitCode(result) != 0 || result.Stdout.Truncated || result.Stdout.Total == 0) {
+            if (failure == "") { failure = FailureDetail("documentation_failed",result); }
+        }
+    }
+    return failure;
+}
+
+// Use the old entry modules against the candidate's library surface.
+// A renamed public function can break this build even when S1 runs.
+workspace.Snapshot OldClients(workspace.Snapshot base, workspace.Snapshot candidate) throws Fault {
+    var changes = DictionaryBuilder<string,string>();
+    foreach (let file in base.Project.Files) {
+        var entry = false;
+        foreach (let name in base.Project.Entries) { if (name == file.Module) { entry = true; } }
+        if (entry || file.Path == file.Module) { continue; }
+        foreach (let next in candidate.Project.Files) {
+            if (file.Path == next.Path && file.Text != next.Text) { changes.Add(file.Path,next.Text); }
+        }
+    }
+    if (changes.Count == 0) { return base; }
+    return workspace.WithImpactChanges(base,Dictionary<string,string>.From(move changes))?(Fault.Input);
+}
+
+string Benchmarks(workspace.Snapshot base, path.Path candidate, path.Path root, Controls controls,
+                  mut ListBuilder<string> rows) throws Fault {
+    if (!controls.Tests) { return "benchmark_suite_missing"; }
+    let old = path.Join(root,"original")?(Fault.Path);
+    fs.EnsureDirectory(old)?(Fault.Write);
+    Stage(base,old)?;
+    StageControls(controls,old)?;
+    Reopen(base,old)?;
+    let exe = env.ExecutablePath()?(Fault.Environment);
+    let baseline = path.ToString(Relative(old,base.Entry,false)?);
+    let after = path.ToString(Relative(candidate,base.Entry,false)?);
+    let before = Invoke(exe,["bench","--project",baseline,"--json"],root,true)?;
+    if (ExitCode(before) != 0 || before.Stdout.Truncated) {
+        rows.Add(ToolOutcome("bench_baseline",before));
+        return FailureDetail("benchmark_baseline_failed",before);
+    }
+    let first = DecodeBuild(root,before.Stdout)?;
+    let id = Text(first,"runId")?;
+    let test = Invoke(exe,["bench","--project",after,"--baseline",id,"--json"],root,true)?;
+    if (ExitCode(test) != 0 || test.Stdout.Truncated) {
+        rows.Add(ToolOutcome("bench_candidate",test));
+        return FailureDetail("benchmark_candidate_failed",test);
+    }
+    let next = DecodeBuild(old,test.Stdout)?;
+    rows.Add(first.Raw());
+    rows.Add(next.Raw());
+    let cases = next.Get("cases");
+    if (next.Get("schema").Text != "lite.bench-run/1" || next.Get("baseline").Text != id ||
+        Text(first,"program")? != Text(next,"baseProgram")? || Text(first,"key")? != Text(next,"key")? ||
+        cases.Kind != "array" || cases.Count() == 0 || cases.Count() != first.Get("cases").Count()) {
+        return "incomparable_benchmark";
+    }
+    var i = 0;
+    while (i < cases.Count()) {
+        let row = cases.At(i);
+        if (row.Get("batchNs").Get("status").Text != "within" || row.Get("peakBytes").Get("status").Text != "within") {
+            return "performance_unconfirmed";
+        }
+        i += 1;
+    }
+    return "";
+}

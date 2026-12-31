@@ -234,6 +234,12 @@ int32_t lite_fs_text_digest(LiteString **out, LiteFsError *error, LiteString *co
     return digest_result(out, error, code, bytes, NULL);
 }
 
+int32_t lite_fs_bytes_digest(LiteString **out, LiteFsError *error, const LiteListView *data) {
+    unsigned char bytes[32];
+    DWORD code = digest(NULL, data->data, (ULONG)data->count, bytes);
+    return digest_result(out, error, code, bytes, NULL);
+}
+
 int32_t lite_fs_file_digest(LiteString **out, LiteFsError *error, const LitePath *file) {
     wchar_t *wide = lite_fs_native_path(file, error);
     if (!wide) return 0;
@@ -339,6 +345,7 @@ typedef struct {
     HANDLE file;
     wchar_t staging[6 + 32 + 1];
     DWORD fault;
+    int32_t fault_stage;
     int replace;
 } Writer;
 
@@ -359,20 +366,46 @@ int32_t lite_fs_begin_write(LiteResource *out, LiteWriteError *error, const Lite
     return 1;
 }
 
-static int32_t append(LiteWriteError *error, LiteResource *slot, const unsigned char *p, uint64_t n) {
+void lite_fs_write(LiteProgress *out, LiteResource *slot, const LiteListView *bytes) {
     Writer *w = slot->handle;
-    if (!w) return failed(error, WRITE_DATA, ERROR_INVALID_HANDLE);
-    while (n && !w->fault) {
-        DWORD request = n > 65536 ? 65536 : (DWORD)n;
-        DWORD done;
-        if (!WriteFile(w->file, p, request, &done, NULL)) w->fault = GetLastError();
-        else if (!done || done > request) w->fault = ERROR_WRITE_FAULT;
-        else {
-            n -= done;
-            p += done;
-        }
+    *out = (LiteProgress){0, w ? (int32_t)w->fault : ERROR_INVALID_HANDLE};
+    if (!w || w->fault || !bytes->count) return;
+    DWORD request = bytes->count > 65536 ? 65536 : (DWORD)bytes->count;
+    DWORD done;
+    if (!WriteFile(w->file, bytes->data, request, &done, NULL)) w->fault = GetLastError();
+    else if (!done || done > request) w->fault = ERROR_WRITE_FAULT;
+    else {
+        out->written = (int32_t)done;
+        return;
     }
-    return !w->fault || failed(error, WRITE_DATA, w->fault);
+    w->fault_stage = WRITE_DATA;
+    if (!w->fault) w->fault = ERROR_WRITE_FAULT;
+    out->code = (int32_t)w->fault;
+}
+
+int32_t lite_fs_flush(LiteWriteError *error, LiteResource *slot) {
+    Writer *w = slot->handle;
+    if (!w) return failed(error, WRITE_FLUSH, ERROR_INVALID_HANDLE);
+    if (!w->fault && !FlushFileBuffers(w->file)) {
+        w->fault = GetLastError();
+        if (!w->fault) w->fault = ERROR_WRITE_FAULT;
+        w->fault_stage = WRITE_FLUSH;
+    }
+    return !w->fault || failed(error, w->fault_stage, w->fault);
+}
+
+static int32_t append(LiteWriteError *error, LiteResource *slot, const unsigned char *p, uint64_t n) {
+    do {
+        LiteProgress step;
+        lite_fs_write(&step, slot, &(LiteListView){p, n});
+        if (step.code) {
+            Writer *w = slot->handle;
+            return failed(error, w ? w->fault_stage : WRITE_DATA, (DWORD)step.code);
+        }
+        n -= step.written;
+        if (n) p += step.written;
+    } while (n);
+    return 1;
 }
 
 int32_t lite_fs_write_utf8(LiteWriteError *error, LiteResource *writer, LiteString *const *text) {
@@ -407,7 +440,7 @@ static DWORD install(const Writer *w) {
 }
 
 static DWORD publish(Writer *w, int32_t *stage) {
-    *stage = WRITE_DATA;
+    *stage = w->fault_stage;
     if (w->fault) return w->fault;
     *stage = WRITE_FLUSH;
     if (!FlushFileBuffers(w->file)) return GetLastError();
@@ -427,10 +460,10 @@ static DWORD publish(Writer *w, int32_t *stage) {
     return install(w);
 }
 
-static int32_t finish_writer(LiteWriteError *error, LiteResource *slot, int commit) {
+static LiteFinish finish_writer(LiteResource *slot, int commit, int32_t *cleanup_stage) {
     Writer *w = slot->handle;
     slot->handle = NULL;
-    if (!w) return failed(error, WRITE_CLOSE, ERROR_INVALID_HANDLE);
+    if (!w) return (LiteFinish){WRITE_NOT_PUBLISHED, WRITE_CLOSE, ERROR_INVALID_HANDLE, 0};
     int32_t stage = WRITE_CLEANUP;
     DWORD code = commit ? publish(w, &stage) : 0;
     int state = commit && !code ? WRITE_PUBLISHED : WRITE_NOT_PUBLISHED;
@@ -444,27 +477,42 @@ static int32_t finish_writer(LiteWriteError *error, LiteResource *slot, int comm
             state = WRITE_UNCERTAIN;
         }
     }
-    if (state == WRITE_NOT_PUBLISHED) {
-        DWORD cleanup = remove_handle(w->file);
-        if (cleanup) {
-            code = cleanup;
-            stage = WRITE_CLEANUP;
-        }
-    }
+    DWORD cleanup = state == WRITE_NOT_PUBLISHED ? remove_handle(w->file) : 0;
     DWORD closed = free_target(&w->target, close_checked(w->file, 0));
     lite_free(w);
-    if (!code && !closed) return 1;
-    failed(error, code ? stage : WRITE_CLOSE, code ? code : closed);
-    error->state = state;
+    *cleanup_stage = cleanup ? WRITE_CLEANUP : WRITE_CLOSE;
+    return (LiteFinish){state, code ? stage : 0, (int32_t)code, (int32_t)(cleanup ? cleanup : closed)};
+}
+
+void lite_fs_commit_report(LiteFinish *out, LiteResource *slot) {
+    int32_t ignored;
+    *out = finish_writer(slot, 1, &ignored);
+}
+
+void lite_fs_abort_report(LiteFinish *out, LiteResource *slot) {
+    int32_t ignored;
+    *out = finish_writer(slot, 0, &ignored);
+}
+
+// Preserve the old single-error precedence for existing callers.
+static int32_t legacy_finish(LiteWriteError *error, LiteResource *slot, int commit) {
+    int32_t cleanup_stage = 0;
+    LiteFinish result = finish_writer(slot, commit, &cleanup_stage);
+    if (!result.code && !result.cleanup_code) return 1;
+    if (!result.code || cleanup_stage == WRITE_CLEANUP)
+        failed(error, cleanup_stage, (DWORD)result.cleanup_code);
+    else
+        failed(error, result.stage, (DWORD)result.code);
+    error->state = result.state;
     return 0;
 }
 
 int32_t lite_fs_commit(LiteWriteError *error, LiteResource *writer) {
-    return finish_writer(error, writer, 1);
+    return legacy_finish(error, writer, 1);
 }
 
 int32_t lite_fs_abort(LiteWriteError *error, LiteResource *writer) {
-    return finish_writer(error, writer, 0);
+    return legacy_finish(error, writer, 0);
 }
 
 void lite_fs_drop_writer(LiteResource *writer) {

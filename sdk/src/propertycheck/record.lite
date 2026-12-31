@@ -1,0 +1,66 @@
+import std.generator;
+
+pub type Result {
+    pub bool Valid;
+    pub string Tape;
+    pub string Signature;
+    pub bool Rejected;
+    pub int Checks;
+}
+
+Result Invalid() { return Result(false, "", "", false, 0); }
+
+// One framed record, optionally terminated by a single LF. Keep signature
+// bytes opaque. Do not accept a prefix followed by another result.
+pub Result Read(string raw) {
+    var end = raw.ByteLength;
+    if (end > 24576 + 64 || end < 4) { return Invalid(); }
+    if (raw.ByteAt(end - 1) == b'\n') { end -= 1; }
+    var fields = ListBuilder<string>();
+    var start = 0;
+    var i = 0;
+    while (i < end) {
+        let c = raw.ByteAt(i);
+        if (c < 33 || c > 126) { return Invalid(); }
+        if (c == b'|') {
+            if (fields.Count == 4) { return Invalid(); }
+            fields.Add(raw.SliceBytes(start, i));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (fields.Count != 4 || fields[0] != "PV1") { return Invalid(); }
+    let rejected = fields[1] == "reject";
+    if (!rejected && fields[1] != "ok") { return Invalid(); }
+    let checks = generator.Decimal(fields[2]) ?? -1;
+    let signature = fields[3];
+    if (checks < 0 || signature.ByteLength > 8192 || signature.ByteLength % 2 != 0 ||
+        (signature != "" && (rejected || checks == 0))) { return Invalid(); }
+    i = 0;
+    while (i < signature.ByteLength) {
+        let c = signature.ByteAt(i);
+        if (!(c >= b'0' && c <= b'9') && !(c >= b'a' && c <= b'f')) { return Invalid(); }
+        i += 1;
+    }
+    let tape = raw.SliceBytes(start, end);
+    match (generator.Decode(tape)) {
+        Option<List<generator.Draw>>.None => { return Invalid(); }
+        Option<List<generator.Draw>>.Some(draws) => {
+            if (draws.Count == 0) { return Invalid(); }
+            return Result(true, tape, signature, rejected, checks);
+        }
+    }
+}
+
+// checked counts accepted attempts with at least one independent assertion.
+// Failed, incomplete, or unstable execution takes priority in the runner.
+pub bool Enough(int planned, int attempted, int checked) {
+    return planned > 0 && planned == attempted && checked <= attempted &&
+        checked >= planned - planned / 2;
+}
+
+pub bool Reproduced(Result original, Result actual, string requested) {
+    return original.Valid && actual.Valid && !original.Rejected && !actual.Rejected &&
+        original.Signature != "" && original.Signature == actual.Signature &&
+        actual.Tape == requested;
+}

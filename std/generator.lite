@@ -1,0 +1,278 @@
+import std.random;
+
+// lite.generator/1. Each draw has its own tag. Elements of text draws
+// are indices into Alphabet, never arbitrary bytes or UTF-16 units.
+pub type Draw {
+    pub constructor;
+    pub string Kind;
+    pub List<int> Values;
+}
+
+pub string Encode(List<Draw> draws) {
+    var out = StringBuilder();
+    out.Append("G1");
+    foreach (let draw in draws) {
+        out.Append($".{draw.Kind}");
+        foreach (let value in draw.Values) { out.Append($",{value}"); }
+    }
+    return string.From(move out);
+}
+
+// Accumulate in the negative half so INT_MIN has a canonical encoding.
+pub int? Decimal(string text) {
+    let n = text.ByteLength;
+    if (n == 0 || n > 11) { return None; }
+    let negative = text.ByteAt(0) == b'-';
+    var i = 0;
+    if (negative) { i += 1; }
+    if (i == n || (n > 1 && text.ByteAt(i) == b'0')) { return None; }
+    var value = 0;
+    while (i < n) {
+        let digit = text.ByteAt(i) - b'0';
+        if (digit < 0 || digit > 9 || value < -214748364 ||
+            (value == -214748364 && digit > 8)) { return None; }
+        value = value * 10 - digit;
+        i += 1;
+    }
+    if (negative) { return Some(value); }
+    if (value == -2147483648) { return None; }
+    return Some(-value);
+}
+
+pub List<Draw>? Decode(string tape) {
+    if (tape.ByteLength < 2 || tape.ByteLength > 16384 ||
+        tape.ByteAt(0) != b'G' || tape.ByteAt(1) != b'1') { return None; }
+    var draws = ListBuilder<Draw>();
+    var i = 2;
+    var total = 0;
+    while (i < tape.ByteLength) {
+        if (draws.Count >= 256 || tape.ByteAt(i) != b'.' ||
+            i + 1 == tape.ByteLength || tape.ByteAt(i + 1) > 127) { return None; }
+        let kind = tape.SliceBytes(i + 1, i + 2);
+        let scalar = kind == "i" || kind == "b" || kind == "y";
+        if (!scalar && kind != "t" && kind != "s" && kind != "n") { return None; }
+        i += 2;
+        var values = ListBuilder<int>();
+        while (i < tape.ByteLength && tape.ByteAt(i) == b',') {
+            i += 1;
+            let start = i;
+            while (i < tape.ByteLength && tape.ByteAt(i) != b',' && tape.ByteAt(i) != b'.') {
+                if (tape.ByteAt(i) > 127) { return None; }
+                i += 1;
+            }
+            match (Decimal(tape.SliceBytes(start, i))) {
+                Option<int>.None => { return None; }
+                Option<int>.Some(x) => {
+                    if ((kind == "t" && (x < 0 || x >= 8)) ||
+                        (kind == "b" && (x < 0 || x > 1)) ||
+                        ((kind == "y" || kind == "s") && (x < 0 || x > 255))) { return None; }
+                    values.Add(x);
+                }
+            }
+            total += 1;
+            if (total > 1024) { return None; }
+        }
+        if (scalar && values.Count != 1) { return None; }
+        draws.Add(Draw(kind, List<int>.From(move values)));
+    }
+    return Some(List<Draw>.From(move draws));
+}
+
+// Two retained regression rows, truncated to the caller's element limit.
+// Text includes NUL and a combining mark. Raw input includes malformed UTF-8.
+List<int> Corpus(string kind, int sample) {
+    if (kind == "t") {
+        if (sample == 2) { return [5, 6, 3]; }
+        if (sample == 3) { return [0, 7, 1, 4, 2]; }
+    }
+    if (kind == "s") {
+        if (sample == 2) { return [255, 0, 192, 128]; }
+        if (sample == 3) { return [237, 160, 128, 10]; }
+    }
+    return List<int>();
+}
+
+string Hex(string text) {
+    let digits = "0123456789abcdef";
+    var out = StringBuilder();
+    var i = 0;
+    while (i < text.ByteLength) {
+        let value = text.ByteAt(i).ToInt();
+        out.Append($"{digits.CharAtByte(value / 16)}{digits.CharAtByte(value % 16)}");
+        i += 1;
+    }
+    return string.From(move out);
+}
+
+pub unique mutable type Generator {
+    mut random.Rng Rng;
+    int Sample;
+    mut int Index;
+    bool Replay;
+    List<Draw> Saved;
+    mut ListBuilder<Draw> Used;
+    mut int Total;
+    mut bool Invalid;
+    mut bool Rejected;
+
+    // Fixed corpus and boundaries first. Then take mixed-radix digits
+    // (least significant first), exhaustive for a product of <= 28.
+    mut int Pick(int min, int max) {
+        if (this.Sample == 0) { return min; }
+        if (this.Sample == 1) { return max - 1; }
+        if (this.Sample == 2) {
+            if (min > 0) { return min; }
+            if (max <= 0) { return max - 1; }
+            return 0;
+        }
+        if (this.Sample == 3) {
+            if (min < 0 && max >= 0) { return -1; }
+            if (min < max - 1) { return min + 1; }
+            return min;
+        }
+        if (this.Sample < 32) {
+            var radix = 28;
+            if (min > 2147483619 || max <= min + 28) { radix = max - min; }
+            let value = min + this.Index % radix;
+            this.Index = this.Index / radix;
+            return value;
+        }
+        match (this.Rng.NextInt(min, max)) {
+            Ok(x) => { return x; }
+            Err(_) => { this.Invalid = true; return min; }
+        }
+    }
+
+    mut List<int> Take(string kind, bool scalar, int limit, int min, int max) {
+        if (this.Invalid || min >= max || limit < 0 || limit > 1024 || this.Used.Count >= 256) {
+            this.Invalid = true;
+            return List<int>();
+        }
+        var values = List<int>();
+        if (this.Replay) {
+            if (this.Used.Count >= this.Saved.Count) { this.Invalid = true; return values; }
+            let draw = this.Saved[this.Used.Count];
+            if (draw.Kind != kind || draw.Values.Count > limit) { this.Invalid = true; return values; }
+            foreach (let x in draw.Values) {
+                if (x < min || x >= max) { this.Invalid = true; return values; }
+            }
+            values = draw.Values;
+        } else {
+            var count = 1;
+            let corpus = Corpus(kind, this.Sample);
+            if (corpus.Count > 0) {
+                count = corpus.Count;
+                if (count > limit) { count = limit; }
+            } else if (!scalar) { count = this.Pick(0, limit + 1); }
+            if (count > 1024 - this.Total) { this.Invalid = true; return values; }
+            var items = ListBuilder<int>();
+            while (items.Count < count) {
+                if (corpus.Count > 0) { items.Add(corpus[items.Count]); }
+                else { items.Add(this.Pick(min, max)); }
+            }
+            values = List<int>.From(move items);
+        }
+        this.Total += values.Count;
+        this.Used.Add(Draw(kind, values));
+        return values;
+    }
+
+    mut int One(string kind, int min, int max) {
+        let values = this.Take(kind, true, 1, min, max);
+        if (values.Count == 0) { return min; }
+        return values[0];
+    }
+
+    pub mut int Int(int min, int max) { return this.One("i", min, max); }
+    pub mut bool Bool() { return this.One("b", 0, 2) != 0; }
+    pub mut byte Byte() {
+        match (byte.FromInt(this.One("y", 0, 256))) {
+            Ok(x) => { return x; }
+            Err(_) => { this.Invalid = true; return b'\x00'; }
+        }
+    }
+
+    pub mut string Text(int limit) {
+        let values = this.Take("t", false, limit, 0, 8);
+        let alphabet: List<string> = ["a", " ", "\n", "\0", "é", "中", "🚀", "́"];
+        var text = StringBuilder();
+        foreach (let index in values) { text.Append(alphabet[index]); }
+        return string.From(move text);
+    }
+
+    pub mut List<byte> Bytes(int limit) {
+        let values = this.Take("s", false, limit, 0, 256);
+        var bytes = ListBuilder<byte>();
+        foreach (let x in values) {
+            match (byte.FromInt(x)) {
+                Ok(value) => { bytes.Add(value); }
+                Err(_) => { this.Invalid = true; }
+            }
+        }
+        return List<byte>.From(move bytes);
+    }
+
+    pub mut List<int> Ints(int limit, int min, int max) {
+        return this.Take("n", false, limit, min, max);
+    }
+
+    pub mut void Reject() { this.Rejected = true; }
+
+    pub mut string Finish(int checks, string signature) {
+        if (this.Invalid || checks < 0 || signature.ByteLength > 4096 ||
+            (this.Replay && this.Used.Count != this.Saved.Count)) { return "invalid"; }
+        var state = "ok";
+        if (this.Rejected && signature == "") { state = "reject"; }
+        var draws = ListBuilder<Draw>();
+        var i = 0;
+        while (i < this.Used.Count) { draws.Add(this.Used[i]); i += 1; }
+        this.Invalid = true;
+        let tape = Encode(List<Draw>.From(move draws));
+        return $"PV1|{state}|{checks}|{Hex(signature)}|{tape}";
+    }
+}
+
+Generator Begin(move random.Rng rng, int sample, string tape, bool invalid) {
+    let replay = tape != "" && tape != "-";
+    var failed = invalid || sample < 0;
+    var saved = List<Draw>();
+    if (replay) {
+        match (Decode(tape)) {
+            Option<List<Draw>>.Some(values) => { saved = values; }
+            Option<List<Draw>>.None => { failed = true; }
+        }
+    }
+    var index = 0;
+    if (sample >= 4) { index = sample - 4; }
+    return Generator(move rng, sample, index, replay, saved,
+                     ListBuilder<Draw>(), 0, failed, false);
+}
+
+// Name excludes the project segment. Properties have no parameter row.
+pub Generator New(string id, string seed, int sample, string tape) {
+    var i = 0;
+    while (i < id.ByteLength && id.ByteAt(i) != b'/') { i += 1; }
+    if (i > 0 && i < id.ByteLength - 1 && sample >= 0) {
+        match (u64.Parse(seed)) {
+            Ok(root) => {
+                if (tape != "" && tape != "-") {
+                    // Replay consumes saved draws only, even if the stream
+                    // algorithm or the digest provider is no longer available.
+                    var unused = random.FromSeed(random.Seed(root));
+                    return Begin(move unused, sample, tape, false);
+                }
+                let identity = random.Identity(random.Seed(root), random.Purpose.Input,
+                    id.SliceBytes(0, i), id.SliceBytes(i + 1, id.ByteLength), "",
+                    "lite.generator/1", u64.FromBits(sample.ToI64()));
+                match (random.Derive(identity)) {
+                    Ok(stream) => { var rng = stream.Open(); return Begin(move rng, sample, tape, false); }
+                    Err(_) => {}
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    // An invalid context never generates, even when ignored by the caller.
+    var unavailable = random.FromSeed(random.Seed(0u64));
+    return Begin(move unavailable, 0, "", true);
+}

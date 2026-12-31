@@ -1,0 +1,129 @@
+// X06 offline experiment. This is a C0-readable client of the compiler's
+// frozen declaration view. It never loads or executes user generators.
+import semantics.source;
+import semantics.check;
+import metadata;
+import json;
+
+type Field {
+    string Name;
+    string Method;
+    string Schema;
+}
+
+bool Before(string a, string b) {
+    var i = 0;
+    while (i < a.ByteLength && i < b.ByteLength) {
+        if (a.ByteAt(i) != b.ByteAt(i)) { return a.ByteAt(i) < b.ByteAt(i); }
+        i += 1;
+    }
+    return a.ByteLength < b.ByteLength;
+}
+
+string? Expand(check.World w, metadata.Plan plan) {
+    let name = plan.Record.Name;
+    var fields = ListBuilder<Field>();
+    var args = StringBuilder();
+    var keys = StringBuilder();
+    var output = StringBuilder();
+    output.Append("import model;\nimport std.json;\n");
+    foreach (let field in plan.Fields) {
+        if (let t = check.ViewType(w, field.Header.Type)) {
+            var method = "";
+            var schema = "";
+            if (t.Name == "int") {
+                method = "Int";
+                schema = "{\"maximum\":2147483647,\"minimum\":-2147483648,\"type\":\"integer\"}";
+            } else if (t.Name == "string") {
+                method = "String";
+                schema = "{\"type\":\"string\"}";
+            } else if (t.Name == "bool") {
+                method = "Bool";
+                schema = "{\"type\":\"boolean\"}";
+            } else { return None; }
+            if (fields.Count > 0) { args.Append(", "); keys.Append(","); }
+            let key = json.Quote(field.Name);
+            args.Append($"(v.Require({key})?).As{method}()?");
+            keys.Append(key);
+            let at = field.Origin;
+            output.Append($"// model.{name}.{field.Name} [{at.Start},{at.End})\n");
+            let next = Field(field.Name, method, schema);
+            var i = fields.Count;
+            fields.Add(next);
+            while (i > 0 && Before(next.Name, fields[i - 1].Name)) {
+                let prior = fields[i - 1];
+                fields[i] = prior;
+                i -= 1;
+            }
+            fields[i] = next;
+        } else { return None; }
+    }
+    output.Append($"model.{name} Read{name}(json.Value v) throws json.Error {{\n");
+    output.Append($"    if (v.Kind != \"object\" || v.Count() != {fields.Count}) {{\n");
+    output.Append("        throw json.Problem(\"fields\", v.Path, v.Start, v.End, v.Line);\n    }\n");
+    output.Append($"    return model.{name}({string.From(move args)});\n}}\n");
+    output.Append($"string Write{name}(model.{name} value) throws json.Error {{\n");
+    output.Append("    var out = json.NewWriter(4096);\n    out.BeginObject()?;\n");
+    var schemaText = StringBuilder();
+    schemaText.Append("{\"additionalProperties\":false,\"properties\":{");
+    var first = true;
+    foreach (let field in fields) {
+        if (!first) { schemaText.Append(","); }
+        first = false;
+        let key = json.Quote(field.Name);
+        schemaText.Append($"{key}:{field.Schema}");
+        output.Append($"    out.Field({key})?;\n    out.{field.Method}(value.{field.Name})?;\n");
+    }
+    output.Append("    out.EndObject()?;\n    return json.Finish(move out)?;\n}\n");
+    schemaText.Append("},\"required\":[" + string.From(move keys) + "],\"type\":\"object\"}");
+    output.Append($"string Schema{name}() {{ return {json.Quote(string.From(move schemaText))}; }}");
+    return Some(string.From(move output));
+}
+
+string Reason(metadata.PlanError error) {
+    return match (error) {
+        metadata.PlanError.Stale => "stale",
+        metadata.PlanError.Incomplete => "incomplete",
+        metadata.PlanError.Missing => "missing",
+        metadata.PlanError.Unsupported(_) => "unsupported",
+        metadata.PlanError.Inaccessible(_) => "inaccessible",
+        metadata.PlanError.Conflict(_) => "conflict"
+    };
+}
+
+int Probe(source.Project project) {
+    let w = check.Analyze(project, true, false);
+    let snap = metadata.Freeze(w);
+    if (!snap.Complete || check.ViewIssueCount(w) != 0) { return 3; }
+    foreach (let name in ["Secret", "Clash", "Payload", "Packet"]) {
+        var expected = "unsupported";
+        if (name == "Secret") { expected = "inaccessible"; }
+        if (name == "Clash") { expected = "conflict"; }
+        match (metadata.RecordPlan(w, snap, "app", "model", name, "app")) {
+            Ok(_) => { return 4; }
+            Err(e) => {
+                if (Reason(e) != expected) { return 5; }
+                print($"// {name} {expected}");
+            }
+        }
+    }
+    let next = check.Analyze(project, true, false);
+    match (metadata.RecordPlan(next, snap, "app", "model", "Ticket", "app")) {
+        Ok(_) => { return 6; }
+        Err(e) => { if (Reason(e) != "stale") { return 7; } }
+    }
+    return match (metadata.RecordPlan(w, snap, "app", "model", "Ticket", "app")) {
+        Ok(plan) => {
+            if (let text = Expand(w, plan)) { print(text); yield 0; }
+            yield 8;
+        },
+        Err(_) => 9
+    };
+}
+
+int Main(List<string> args) {
+    return match (source.Load(args)) {
+        Ok(project) => Probe(project),
+        Err(_) => 2
+    };
+}

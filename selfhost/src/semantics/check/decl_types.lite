@@ -1,6 +1,7 @@
 import syntax.ast;
 
 int DeclArity(string name) {
+    if (name == "i32" || name == "u8" || WideInteger(name) || name == "NumericError") { return 0; }
     if (name == "byte" || name == "bool" || name == "char" || name == "int" ||
         name == "string" || name == "void" || name == "StringBuilder" || name == "StringView" ||
         name == "ByteError" || name == "ScalarError" || name == "Equatable" || name == "Key") { return 0; }
@@ -118,7 +119,7 @@ Ty DeclRead(mut World w, int file, ast.Node node, bool bound) {
         if (!Known(arg)) { valid = false; }
         args.Add(arg);
     }
-    var name = node.Data;
+    var name = NumericName(node.Data);
     var arity = DeclArity(name);
     let related = w.Location(def);
     if (def >= 0) {

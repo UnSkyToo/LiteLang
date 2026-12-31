@@ -78,7 +78,7 @@ string ChainSummary(ChainInfo info) throws Fault {
     let std = fields["std"];
     let profile = fields["profiles"];
     let tool = $"\"version\":2,\"ok\":true,\"status\":\"resolved\",\"diagnostics\":[],\"sha256\":\"{info.Identity}\"";
-    let header = $"\"format\":2,\"compiler_version\":\"0.7.0\",\"platform\":\"windows-x64\",\"abi\":\"lite-win64-6\"";
+    let header = $"\"format\":2,\"compiler_version\":\"0.8.0\",\"platform\":\"windows-x64\",\"abi\":\"lite-win64-6\"";
     let inputs = $"\"target\":\"x86_64-pc-windows-msvc\",\"llvm\":\"20.1.8\",\"linker\":\"{linker}\",\"std\":\"{std}\"";
     var gc = info.Options.Gc;
     var dev = info.Options.Dev;

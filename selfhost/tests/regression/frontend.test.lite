@@ -1,0 +1,54 @@
+import std.test as testing;
+import syntax.ast;
+import syntax.scanner;
+import syntax.parse;
+
+case plain("word", 0)
+case comment("//猫\nword", 6)
+test void Utf8TokenRange(mut testing.Context t, string input, int begin) throws scanner.Diagnostic {
+    var cursor = scanner.CreateCursor();
+    match (scanner.Next(input, mut cursor)?) {
+        scanner.LexStep.End(_) => { t.Fail("missing token"); }
+        scanner.LexStep.Found(token) => {
+            t.Equal(begin, token.Location.Start);
+            t.Equal(begin + 4, token.Location.End);
+        }
+    }
+}
+
+// A function name also occupies an expression slot. The slot order is
+// private, so follow the public declaration and statement roles instead.
+ast.ExprId? ReturnedValue(ast.Tree tree) {
+    var id = tree.Root;
+    foreach (let role in ["decl", "body", "stmt", "value"]) {
+        var found = false;
+        if (let node = tree.Get(id)) {
+            foreach (let edge in node.Children) {
+                if (edge.Role == role) {
+                    id = edge.Child;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) { return None; }
+    }
+    return id.AsExpr();
+}
+
+test void TreeIsolation(mut testing.Context t) {
+    var session = ast.NewSession();
+    let a = parse.Parse("int Main(){return 7;}", mut session);
+    let b = parse.Parse("int Main(){return 8;}", mut session);
+    t.Equal(0, a.ErrorCount());
+    t.Equal(0, b.ErrorCount());
+    if (let id = ReturnedValue(a)) {
+        if (let value = a.GetExpr(id)) {
+            t.Equal("Integer", value.Kind);
+            t.Equal("7", value.Data);
+        } else { t.Fail("missing same-tree expression"); }
+        if (let foreign = b.GetExpr(id)) { t.Fail("cross-tree expression accepted"); }
+    } else { t.Fail("missing expression"); }
+    let bad = parse.Parse("int Main(){return 7}", mut session);
+    t.True(bad.ErrorCount() > 0);
+}

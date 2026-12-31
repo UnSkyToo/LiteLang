@@ -1,0 +1,127 @@
+// X11 local experiment. A receipt only names evidence. Every request
+// rechecks the document version, disk inputs and all candidate bindings.
+import std.env;
+import std.fs;
+import std.path;
+import json;
+
+string Alternatives(json.Value runs) throws Fault {
+    if (runs.Kind != "array" || runs.Count() == 0 || runs.Count() > 16) { throw Fault.Invalid("expected 1..16 runs"); }
+    var seen = SetBuilder<string>();
+    var rows = ListBuilder<string>();
+    var snapshot = "";
+    var i = 0;
+    while (i < runs.Count()) {
+        let id = runs.At(i).Text;
+        if (!seen.Add(id)) { throw Fault.Invalid("duplicate run"); }
+        let raw = Read(RecordName(id)?,67108864)?;
+        if (Hash(raw)? != id) { throw Fault.Invalid("evidence digest mismatch"); }
+        let record = json.Parse(raw)?(Fault.Parse);
+        let gap = Revalidate(record)?;
+        if (gap != "") { throw Fault.Invalid(gap); }
+        let answer = record.Get("response");
+        let base = Text(answer.Get("workspace"),"snapshot")?;
+        if (i > 0 && snapshot != base) { throw Fault.Invalid("different baselines"); }
+        snapshot = base;
+        let candidate = Text(answer.Get("result"),"candidate")?;
+        let state = Text(answer,"status")?;
+        let verification = answer.Get("verification");
+        let profile = Text(verification,"profile")?;
+        let behavior = Text(verification,"behavior")?;
+        rows.Add($"{{\"runId\":\"{id}\",\"candidate\":{Q(candidate)},\"status\":{Q(state)},\"profile\":{Q(profile)},\"behavior\":{Q(behavior)}}}");
+        i += 1;
+    }
+    return "[" + Join(List<string>.From(move rows)) + "]";
+}
+
+Answer Charge(json.Value session, string id, string operation, path.Path ledger) throws Fault {
+    let limit = session.Get("maxTotalBytes").Integer() ?? -1;
+    if (limit < 1) { throw Fault.Invalid("invalid task budget"); }
+    var previous = 0;
+    var requests = 0;
+    let existing = fs.Generation(ledger)?(Fault.Read) != "";
+    if (existing) {
+        if (fs.IsReparsePoint(ledger)?(Fault.Read)) { throw Fault.Invalid("invalid ledger"); }
+        let value = json.Parse(fs.ReadUtf8(ledger,4096)?(Fault.Read))?(Fault.Parse);
+        previous = value.Get("bytes").Integer() ?? -1;
+        requests = value.Get("requests").Integer() ?? -1;
+        if (Text(value,"session")? != id || previous <= 0 || previous > limit || requests <= 0 || requests > previous) {
+            throw Fault.Invalid("invalid ledger");
+        }
+    } else if (operation == "resume") { throw Fault.Invalid("missing ledger"); }
+    if (previous >= limit) { throw Fault.Invalid("task_budget_exhausted"); }
+    let rows = Alternatives(session.Get("runs"))?;
+    let key = Q(Text(session,"requestId")?);
+    let head = $"\"schema\":\"lite.session-result/1\",\"requestId\":{key},\"session\":\"{id}\",\"experimental\":true";
+    requests += 1;
+    var total = previous;
+    while (true) {
+        let text = $"{{{head},\"candidates\":{rows},\"writeEligible\":false,\"usage\":{{\"requests\":{requests},\"bytes\":{total}}}}}";
+        let length = text.ByteLength + 1;
+        if (length > limit - previous) { throw Fault.Invalid("task_budget_exhausted"); }
+        if (total == previous + length) {
+            let state = $"{{\"session\":\"{id}\",\"requests\":{requests},\"bytes\":{total}}}";
+            fs.WriteUtf8(ledger,state,fs.WriteMode.CreateOrReplace)?(Fault.Write);
+            if (fs.ReadUtf8(ledger,4096)?(Fault.Read) != state) { throw Fault.Invalid("ledger readback failed"); }
+            return Answer(text,0);
+        }
+        total = previous + length;
+    }
+}
+
+Answer Session(List<string> args) throws Fault {
+    let op = args[1];
+    var id = "";
+    var raw = "";
+    if (op == "compare" && args.Count == 6 && args[2] == "--request") {
+        raw = Canonical(Read(args[3],1048576)?)?;
+        id = Hash(raw)?;
+    } else if (op == "resume" && args.Count == 5) {
+        id = args[2];
+        raw = Read(RecordName(id)?,1048576)?;
+        if (Hash(raw)? != id) { throw Fault.Invalid("session digest mismatch"); }
+    } else { throw Fault.Invalid("expected compare --request FILE or resume ID with --editor-version VERSION"); }
+    let doc = json.Parse(raw)?(Fault.Parse);
+    Keys(doc,["schema","requestId","runs","editorVersion","maxTotalBytes"])?;
+    if (Text(doc,"schema")? != "lite.session/1" || args[args.Count-2] != "--editor-version" ||
+        Text(doc,"editorVersion")? != args[args.Count-1]) { throw Fault.Invalid("stale_editor_version"); }
+    if (op == "compare") { Save(raw)?; }
+    let root = env.CurrentDirectory()?(Fault.Environment);
+    let ledger = Relative(root,$".lite/agent/{id}.usage",true)?;
+    let key = Relative(root,$".lite/agent/{id}.lock",true)?;
+    let guard = fs.Lock(key)?(Fault.Write);
+    match (Charge(doc,id,op,ledger)) {
+        Ok(answer) => { fs.Unlock(move guard)?(Fault.Write); return answer; }
+        Err(error) => { fs.Unlock(move guard)?(Fault.Write); throw error; }
+    }
+}
+
+// File-based, read-only JSON-RPC comparison. No listener, shell, write
+// operation or permission propagation. Only the ordinary planner is exposed.
+Answer Bridge(string name) throws Fault {
+    let request = json.Parse(Read(name,1048576)?)?(Fault.Parse);
+    Keys(request,["jsonrpc","id","method","params"])?;
+    let id = request.Get("id");
+    if (Text(request,"jsonrpc")? != "2.0" || (id.Kind != "string" && id.Kind != "number")) {
+        throw Fault.Invalid("invalid JSON-RPC request");
+    }
+    let header = $"\"jsonrpc\":\"2.0\",\"id\":{id.Raw()}";
+    let method = Text(request,"method")?;
+    if (method == "tools/list") {
+        let tool = $"{{\"name\":\"task.plan\",\"inputSchema\":{TaskSchema(true)},\"annotations\":{{\"readOnlyHint\":true}}}}";
+        return Answer($"{{{header},\"result\":{{\"tools\":[{tool}]}}}}",0);
+    }
+    if (method == "tools/call") {
+        let params = request.Get("params");
+        Keys(params,["name","arguments"])?;
+        if (Text(params,"name")? == "task.plan") {
+            let task = ParseTask(params.Get("arguments"),"task.plan")?;
+            let answer = Plan(task,task.Open()?)?;
+            let content = $"[{{\"type\":\"text\",\"text\":{Q(Canonical(answer.Text)?)}}}]";
+            let result = $"{{{header},\"result\":{{\"isError\":{answer.Code != 0},\"content\":{content}}}}}";
+            if (task.Budget >= 0 && result.ByteLength >= task.Budget) { throw Fault.Budget(result.ByteLength+1); }
+            return Answer(result,answer.Code);
+        }
+    }
+    return Answer($"{{{header},\"error\":{{\"code\":-32601,\"message\":\"read-only planner only\"}}}}",2);
+}

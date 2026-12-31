@@ -1,0 +1,29 @@
+import app;
+import std.test as testing;
+
+property void Contains(mut testing.Context t, mut testing.Generator g) {
+    let limit = g.Int(-1, 3);
+    let items = g.Ints(8, -2, 4);
+    var count = 0;
+    foreach (let item in items) {
+        if (item < limit) { count += 1; }
+    }
+    t.Equal(count != items.Count, app.Contains(items, limit));
+}
+
+property void Rejected(mut testing.Context t, mut testing.Generator g) {
+    let x = g.Bool();
+    g.Reject();
+}
+
+// Inject two independent faults. On sample 1 the first assertion fails.
+// A shrink to an empty list or n < 5 must never select the second failure.
+property void Fault(mut testing.Context t, mut testing.Generator g) {
+    let n = g.Int(0, 20);
+    let items = g.Ints(6, 0, 10);
+    if (n >= 5 && app.Contains(items, 3)) {
+        t.True(false);
+    } else {
+        t.False(true);
+    }
+}

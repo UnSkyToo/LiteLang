@@ -1,0 +1,5 @@
+# X07 experimental exclusion checks. These extensions must not become production types.
+u16	E0015	integer_suffix	int Main() { let x = 65535`u16`; return 0; }
+f64	E0103	unresolved_name	int Main() { let x: `f64` = 42; return 0; }
+float-suffix	E0015	integer_suffix	int Main() { let x = 1`f64`; return 0; }
+mixed-float	E0015	integer_suffix	int Main() { let x = 9007199254740993u64 + 1`f64`; return 0; }

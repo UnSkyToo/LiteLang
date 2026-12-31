@@ -1,0 +1,25 @@
+key type Box<T> where T: Key { T Value; }
+enum Item { Word(u64), End }
+
+T Identity<T>(T x) { return x; }
+
+int Main() {
+    let left = Identity<int>(42);
+    let right = Identity<i32>(42i32);
+    let first = Identity<byte>(b'a');
+    let second = Identity<u8>(97u8);
+    let sum: int = first + second;
+    let mask: u8 = ~0b0000_1111u8;
+    let edge = [0, 1, 2, 3, 4];
+    let middle = edge[1..4];
+    let matrix: List<List<u32>> = [[0xffff_ffffu32 >> 31]];
+    let keys = Set<Box<i64>> { Box<i64>(-9223372036854775808i64) };
+    let row = Item.Word(0xffff_ffff_ffff_ffffu64);
+    if (left != right || sum != 194 || mask != 240u8 || middle.Count != 3) { return 1; }
+    if (matrix[0][0] != 1u32 || !keys.Contains(Box<i64>(-0x8000000000000000i64))) { return 2; }
+    match (row) {
+        Item.Word(x) => { if (x != 18446744073709551615u64) { return 3; } }
+        Item.End => { return 4; }
+    }
+    return 0;
+}

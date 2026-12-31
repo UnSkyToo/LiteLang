@@ -34,6 +34,15 @@ string PlatformResource(World w, Decl d, string owner, string mode, string other
 
 string PlatformEffect(World w, Decl d, string module, string name) {
     let path = "std.path.Path";
+    if (module == "std.time" && (name == "RawCounter" || name == "RawFrequency" || name == "RawUtc")) {
+        return InstPlatformSignature(w, d, List<string>(), "i64", "std.time.ClockError", "time.read");
+    }
+    if (module == "std.random" && name == "RawSeed") {
+        return InstPlatformSignature(w, d, List<string>(), "u64", "std.random.SeedError", "random.seed");
+    }
+    if (module == "std.bench" && name == "RawPeak") {
+        return InstPlatformSignature(w, d, List<string>(), "u64", "std.bench.MeasureError", "process.measure");
+    }
     if (module == "std.env") {
         if (name == "RawGet") {
             return InstPlatformSignature(w, d, ["string"], "std.env.EnvValue", "std.env.EnvError", "env.read");
@@ -42,17 +51,51 @@ string PlatformEffect(World w, Decl d, string module, string name) {
             return InstPlatformSignature(w, d, List<string>(), path, "std.env.EnvError", "env.read");
         }
     }
-    if (module == "std.process" && name == "RawRun") {
-        return InstPlatformSignature(w, d, ["std.process.RunSpec"], "std.process.RunResult",
-                                     "std.process.ProcessError", "process.run");
+    if (module == "std.process") {
+        let failure = "std.process.ProcessError";
+        let child = "std.process.Child";
+        if (name == "RawRun" || name == "RawStart") {
+            var result = "std.process.RunResult";
+            if (name == "RawStart") { result = child; }
+            return InstPlatformSignature(w, d, ["std.process.RunSpec"], result, failure, "process.run");
+        }
+        if (name == "RawPoll") {
+            return PlatformResource(w, d, child, "mut", "int", "bool", failure, "process.wait");
+        }
+        if (name == "RawWait" || name == "RawCancel") {
+            var op = "process.wait";
+            if (name == "RawCancel") { op = "process.cancel"; }
+            return PlatformResource(w, d, child, "move", "", "std.process.ChildResult", failure, op);
+        }
     }
     if (module != "std.fs") { return "unknown"; }
     let read = "std.fs.FsError";
     let write = "std.fs.WriteError";
     let temp = "std.fs.TempError";
     let writer = "std.fs.FileWriter";
+    let reader = "std.fs.FileReader";
     let directory = "std.fs.TempDir";
     let guard = "std.fs.FileLock";
+    if (name == "RawOpenReader") {
+        return InstPlatformSignature(w, d, [path], reader, read, "fs.read");
+    }
+    if (name == "RawReadChunk") {
+        return PlatformResource(w, d, reader, "mut", "int", "std.io.Chunk", "std.io.StreamError", "fs.read");
+    }
+    if (name == "RawCloseReader") {
+        return PlatformResource(w, d, reader, "move", "", "void", read, "fs.read");
+    }
+    if (name == "RawWrite") {
+        return PlatformResource(w, d, writer, "mut", "ListView<byte>", "std.io.Progress", "", "fs.write");
+    }
+    if (name == "RawFlush") {
+        return PlatformResource(w, d, writer, "mut", "", "void", write, "fs.write");
+    }
+    if (name == "RawCommitReport" || name == "RawAbortReport") {
+        var op = "fs.publish";
+        if (name == "RawAbortReport") { op = "fs.remove"; }
+        return PlatformResource(w, d, writer, "move", "", "std.fs.Finish", "", op);
+    }
     if (name == "RawReadPrefix") {
         return InstPlatformSignature(w, d, [path, "int"], "List<byte>", read, "fs.read");
     }
@@ -61,6 +104,13 @@ string PlatformEffect(World w, Decl d, string module, string name) {
     }
     if (name == "RawTextDigest") {
         return InstPlatformSignature(w, d, ["string"], "string", read, "");
+    }
+    if (name == "RawBytesDigest" && d.Inputs.Count == 1 && d.Inputs[0].Mode == "read") {
+        let view = w.Types.Get(d.Inputs[0].Type);
+        if (view.Def < 0 && view.Name == "ListView" && view.Args.Count == 1 &&
+            InstPlatformType(w, view.Args[0]) == "byte") {
+            return InstPlatformSignature(w, d, ["ListView"], "string", read, "");
+        }
     }
     if (name == "RawEnsureDirectory") {
         return InstPlatformSignature(w, d, [path], "void", write, "fs.write");
@@ -107,6 +157,11 @@ string PlatformSymbol(World w, int def) {
     let symbol = w.Index.SymbolAt(def);
     if (!PlatformSource(w, symbol.File) || InstPlatform(w, def) == "unknown") { return ""; }
     let key = w.Project.Files[symbol.File].Module + "." + symbol.Name;
+    if (key == "std.time.RawCounter") { return "lite_time_counter"; }
+    if (key == "std.time.RawFrequency") { return "lite_time_frequency"; }
+    if (key == "std.time.RawUtc") { return "lite_time_utc"; }
+    if (key == "std.random.RawSeed") { return "lite_random_seed"; }
+    if (key == "std.bench.RawPeak") { return "lite_bench_peak"; }
     if (key == "std.io.RawRead") { return "lite_io_read_full"; }
     if (key == "std.io.RawWrite") { return "lite_io_write"; }
     if (key == "std.io.RawFlush") { return "lite_io_flush"; }
@@ -121,6 +176,17 @@ string PlatformSymbol(World w, int def) {
     if (key == "std.env.RawGet") { return "lite_env_get"; }
     if (key == "std.env.RawExecutablePath") { return "lite_env_executable_path"; }
     if (key == "std.process.RawRun") { return "lite_process_run"; }
+    if (key == "std.process.RawStart") { return "lite_process_start"; }
+    if (key == "std.process.RawPoll") { return "lite_process_poll"; }
+    if (key == "std.process.RawWait") { return "lite_process_wait"; }
+    if (key == "std.process.RawCancel") { return "lite_process_cancel"; }
+    if (key == "std.fs.RawOpenReader") { return "lite_fs_open_reader"; }
+    if (key == "std.fs.RawReadChunk") { return "lite_fs_read_chunk"; }
+    if (key == "std.fs.RawCloseReader") { return "lite_fs_close_reader"; }
+    if (key == "std.fs.RawWrite") { return "lite_fs_write"; }
+    if (key == "std.fs.RawFlush") { return "lite_fs_flush"; }
+    if (key == "std.fs.RawCommitReport") { return "lite_fs_commit_report"; }
+    if (key == "std.fs.RawAbortReport") { return "lite_fs_abort_report"; }
     if (key == "std.fs.RawReadBytes") { return "lite_fs_read_bytes"; }
     if (key == "std.fs.RawReadUtf8") { return "lite_fs_read_utf8"; }
     if (key == "std.fs.RawReadDir") { return "lite_fs_read_dir"; }
@@ -129,6 +195,7 @@ string PlatformSymbol(World w, int def) {
     if (key == "std.fs.RawReadPrefix") { return "lite_fs_read_prefix"; }
     if (key == "std.fs.RawFileDigest") { return "lite_fs_file_digest"; }
     if (key == "std.fs.RawTextDigest") { return "lite_fs_text_digest"; }
+    if (key == "std.fs.RawBytesDigest") { return "lite_fs_bytes_digest"; }
     if (key == "std.fs.RawGeneration") { return "lite_fs_generation"; }
     if (key == "std.fs.RawEnsureDirectory") { return "lite_fs_ensure_directory"; }
     if (key == "std.fs.RawBeginWrite") { return "lite_fs_begin_write"; }
@@ -152,6 +219,8 @@ string PlatformDrop(World w, Ty ty) {
         return "";
     }
     let name = InstPlatformType(w, ty);
+    if (name == "std.process.Child") { return "lite_process_drop_child"; }
+    if (name == "std.fs.FileReader") { return "lite_fs_drop_reader"; }
     if (name == "std.fs.FileWriter") { return "lite_fs_drop_writer"; }
     if (name == "std.fs.TempDir") { return "lite_fs_drop_temp_dir"; }
     if (name == "std.fs.FileLock") { return "lite_fs_drop_lock"; }

@@ -1,5 +1,4 @@
 import json;
-import std.fs;
 import std.io;
 import std.ascii;
 import semantics.check;

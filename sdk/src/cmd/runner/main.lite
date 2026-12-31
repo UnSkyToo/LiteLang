@@ -1,0 +1,5 @@
+import testrun;
+
+int Main(List<string> args) {
+    return testrun.Run(args);
+}

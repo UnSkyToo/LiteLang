@@ -101,7 +101,12 @@ string VTestWorld(source.Project project, mut VTrials trials) {
     let f = VFixture(main, at, fall, address, generic, graphs);
     let traced = MLocal(handle, MStorage.Temp, -1, "own", at);
     let expanded = main with { Locals = [..main.Locals, traced, traced] };
-    bodies.Set(0, expanded);
+    foreach (let name in ["i64", "u64", "u32", "byte", "NumericError"]) {
+        let t = w.Basic(name);
+        locals.Add(MLocal(t, MStorage.Temp, -1, "own", at));
+    }
+    let numeric = main with { Locals = locals.ToList() };
+    bodies.Set(0, numeric with { Locals = [..numeric.Locals, traced, traced] });
     let abi = MAbi(mut w, signatures.ToList(), bodies.ToList());
     if (abi.Failure != "") { return "fixture ABI " + abi.Failure; }
     let second = check.Analyze(project, false, false);
@@ -110,6 +115,7 @@ string VTestWorld(source.Project project, mut VTrials trials) {
     VTestCalls(w, abi, f, mut trials);
     VTestResources(w, abi, f, mut trials);
     VTestRoots(w, abi, f, expanded, mut trials);
+    VTestNumeric(w, abi, f with { Main = numeric }, mut trials);
     return trials.Failure;
 }
 

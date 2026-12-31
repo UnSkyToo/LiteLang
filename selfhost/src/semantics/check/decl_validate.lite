@@ -36,7 +36,7 @@ void DeclPosition(mut World w, Site at, Ty t, string role, string mode) {
         if (!DeclValidArgs(w, info)) { return; }
         let kind = w.Kind(info.Def);
         if (!Storable(w, t) || (kind != "type" && kind != "enum" &&
-            info.Name != "ByteError" && info.Name != "ScalarError")) {
+            info.Name != "NumericError" && info.Name != "ByteError" && info.Name != "ScalarError")) {
             w.Error(at, "E0802", "invalid_error_type", related);
         }
     } else if (info.Name == "void" && role != "return") {
@@ -220,6 +220,10 @@ void DeclValidate(mut World w, int def, Decl d) {
     let tree = unit.Tree;
     let visible = w.Index.SymbolAt(def).Public && (d.Owner < 0 || w.Index.SymbolAt(d.Owner).Public);
     let at = w.Location(def);
+    if (d.Node.Kind == "Function" && (DeclFlag(d.Node.Flags, "test") ||
+        DeclFlag(d.Node.Flags, "property") || DeclFlag(d.Node.Flags, "bench"))) {
+        w.Error(at, "E1801", "test_declaration_in_product", Absent());
+    }
     if (d.IsKey && (d.Mutable || d.Unique)) { w.Error(at, "E1501", "invalid_key_type", Absent()); }
     if (d.Mode == "mut" && w.Kind(d.Owner) == "type" && !w.Get(d.Owner).Mutable) {
         let related = w.Location(d.Owner);
@@ -237,7 +241,7 @@ void DeclValidate(mut World w, int def, Decl d) {
         if (node.Kind == "Constructor") { DeclConstructor(mut w, def, d, At(file, node)); }
         if (role == "type" || role == "payload") {
             DeclCheckType(mut w, file, node, d.Type, visible);
-            DeclField(mut w, At(file, node), d);
+            if (d.Node.Kind != "Const") { DeclField(mut w, At(file, node), d); }
         } else if (role == "param") {
             let param = d.Inputs[i];
             let ty = Part(tree, node, "type");

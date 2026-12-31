@@ -1,0 +1,41 @@
+import std.json;
+
+bool Overflow(json.Error e, string path) {
+    return match (e) {
+        json.Error.Invalid(issue) => issue.Code == "overflow" && issue.Path == path
+    };
+}
+
+int Check() throws json.Error {
+    let data = json.Parse("[4294967295,-9223372036854775808,18446744073709551615,1798608379042104300," +
+                          "4294967296,9223372036854775808,18446744073709551616,-1,-0]")?;
+    if (data.At(0).AsU32()? != 4294967295u32 ||
+        data.At(1).AsI64()? != -9223372036854775808i64 ||
+        data.At(2).AsU64()? != 18446744073709551615u64 ||
+        data.At(3).AsI64()? != 1798608379042104300i64 ||
+        data.At(8).AsU32()? != 0u32 || data.At(8).AsU64()? != 0u64) { return 1; }
+    match (data.At(4).AsU32()) {
+        Ok(_) => { return 2; }
+        Err(e) => { if (!Overflow(e, "/4")) { return 3; } }
+    }
+    match (data.At(5).AsI64()) {
+        Ok(_) => { return 4; }
+        Err(e) => { if (!Overflow(e, "/5")) { return 5; } }
+    }
+    match (data.At(6).AsU64()) {
+        Ok(_) => { return 6; }
+        Err(e) => { if (!Overflow(e, "/6")) { return 7; } }
+    }
+    match (data.At(7).AsU64()) {
+        Ok(_) => { return 8; }
+        Err(e) => { if (!Overflow(e, "/7")) { return 9; } }
+    }
+    var writer = json.NewWriter(64);
+    writer.String((data.At(3).AsI64()?).ToString())?;
+    if (json.FinishLine(move writer)? != "\"1798608379042104300\"\n") { return 10; }
+    return 0;
+}
+
+int Main() {
+    return match (Check()) { Ok(code) => code, Err(_) => 11 };
+}

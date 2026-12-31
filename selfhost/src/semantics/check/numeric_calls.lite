@@ -1,0 +1,66 @@
+string NumericName(string spelling) {
+    if (spelling == "i32") { return "int"; }
+    if (spelling == "u8") { return "byte"; }
+    return spelling;
+}
+
+bool WideInteger(string name) { return name == "i64" || name == "u32" || name == "u64"; }
+bool IntegerType(string name) { return BodyNumeric(name) || WideInteger(name); }
+bool SignedInteger(string name) { return name == "int" || name == "i64"; }
+
+int IntegerWidth(string name) {
+    if (name == "byte") { return 8; }
+    if (name == "int" || name == "u32") { return 32; }
+    return 64;
+}
+
+bool NumericLossless(string src, string dst) {
+    if (src == dst) { return true; }
+    if (SignedInteger(src) && !SignedInteger(dst)) { return false; }
+    return IntegerWidth(src) < IntegerWidth(dst);
+}
+
+CallSignature NumericMethod(mut World w, Ty t, string src, string name, string id) {
+    if (name == "ToString") {
+        return CallOperation(id, t, "read", [], w.Types.Basic("string"));
+    }
+    var dst = "";
+    if (name == "ToInt") { dst = "int"; }
+    if (name == "ToU32") { dst = "u32"; }
+    if (name == "ToI64") { dst = "i64"; }
+    if (name == "ToU64") { dst = "u64"; }
+    if (dst != "" && src != dst && NumericLossless(src, dst)) {
+        return CallOperation(id, t, "read", [], w.Types.Basic(dst));
+    }
+    if (name == "CheckedAdd" || name == "CheckedSub" || name == "CheckedMul") {
+        let failure = w.Types.Basic("NumericError");
+        return CallOperation(id, t, "read", [t], t) with { Throws = failure };
+    }
+    if (name == "WrappingAdd" || name == "WrappingSub" || name == "WrappingMul" || name == "SaturatingAdd") {
+        return CallOperation(id, t, "read", [t], t);
+    }
+    return CallEmpty(-1) with { Receiver = t };
+}
+
+CallSignature NumericStatic(mut World w, CallContext ctx, Ty t, string dst, string name, string id) {
+    var src = "";
+    if (name == "FromInt") { src = "int"; }
+    if (name == "FromU32") { src = "u32"; }
+    if (name == "FromI64") { src = "i64"; }
+    if (name == "FromU64") { src = "u64"; }
+    if (name == "Parse") { src = "string"; }
+    if (src != "" && (name == "Parse" || !NumericLossless(src, dst))) {
+        let failure = w.Types.Basic("NumericError");
+        return CallOperation(id, Unknown(), "read", [w.Types.Basic(src)], t) with { Throws = failure };
+    }
+    if ((name == "LowBits" || name == "FromBits") && ctx.Values.Count == 1) {
+        let arg = Probe(mut w, ctx.Body, ctx.Values[0].Value);
+        let n = w.Types.Get(arg).Name;
+        let narrow = IntegerWidth(n) > IntegerWidth(dst);
+        let opposite = IntegerWidth(n) == IntegerWidth(dst) && SignedInteger(n) != SignedInteger(dst);
+        if (IntegerType(n) && ((name == "LowBits" && narrow) || (name == "FromBits" && opposite))) {
+            return CallOperation(id, Unknown(), "read", [arg], t);
+        }
+    }
+    return CallEmpty(-1);
+}

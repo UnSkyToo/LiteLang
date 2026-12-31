@@ -1,0 +1,4 @@
+@Derive(EnumName)
+pub enum PartEnd { Different, Again }
+
+pub type Diagnostic { pub string Message; }

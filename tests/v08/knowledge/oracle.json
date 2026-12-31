@@ -1,0 +1,20 @@
+[
+  {"id":"lexical.byte-literal","topic":"lexical","negative":{"phase":"lexer","code":"E0010","reason":"non_ascii_byte","start":22,"end":25},"positive":{"exit":65,"stdout":"","stderr":""}},
+  {"id":"program.entry","topic":"first-program","negative":{"phase":"type","code":"E0102","reason":"invalid_entry_point","start":5,"end":9},"positive":{"exit":42,"stdout":"","stderr":""}},
+  {"id":"bindings.write","topic":"mutability","negative":{"phase":"ownership","code":"E0201","reason":"write_permission","start":117,"end":118},"positive":{"exit":2,"stdout":"","stderr":""}},
+  {"id":"numbers.divisor","topic":"numbers","negative":{"phase":"type","code":"E0302","reason":"division_by_zero","start":24,"end":25},"positive":{"exit":3,"stdout":"","stderr":""}},
+  {"id":"strings.bytes","topic":"unicode","negative":{"phase":"type","code":"E0008","reason":"text_index","start":36,"end":37},"positive":{"exit":228,"stdout":"","stderr":""}},
+  {"id":"records.field","topic":"records","negative":{"phase":"type","code":"E0108","reason":"invalid_member","start":106,"end":112},"positive":{"exit":0,"stdout":"","stderr":""}},
+  {"id":"functions.argument","topic":"functions","negative":{"phase":"type","code":"E0104","reason":"argument_type_mismatch","start":69,"end":73},"positive":{"exit":42,"stdout":"","stderr":""}},
+  {"id":"loops.break","topic":"control-flow","negative":{"phase":"type","code":"E1303","reason":"loop_target","start":13,"end":19},"positive":{"exit":0,"stdout":"","stderr":""}},
+  {"id":"match.exhaustive","topic":"matching","negative":{"phase":"type","code":"E0701","reason":"non_exhaustive_match","start":36,"end":60},"positive":{"exit":1,"stdout":"","stderr":""}},
+  {"id":"options.none","topic":"options","negative":{"phase":"type","code":"E1101","reason":"optional_type","start":21,"end":25},"positive":{"exit":7,"stdout":"","stderr":""}},
+  {"id":"errors.unhandled-call","topic":"errors","negative":{"phase":"type","code":"E0801","reason":"unhandled_error","start":93,"end":100},"positive":{"exit":7,"stdout":"","stderr":""}},
+  {"id":"ownership.moved","topic":"ownership","negative":{"phase":"ownership","code":"E0205","reason":"use_after_move","start":98,"end":99},"positive":{"exit":1,"stdout":"","stderr":""}},
+  {"id":"lists.index","topic":"collections","negative":{"phase":"type","code":"E1302","reason":"list_bounds","start":24,"end":25},"positive":{"exit":5,"stdout":"","stderr":""}},
+  {"id":"interfaces.method","topic":"generics","negative":{"phase":"type","code":"E1502","reason":"interface_method_mismatch","start":72,"end":75},"positive":{"exit":0,"stdout":"","stderr":""}},
+  {"id":"visibility.signature","topic":"modules","negative":{"phase":"name","code":"E0604","reason":"private_declaration","start":27,"end":32},"positive":{"exit":2,"stdout":"","stderr":""}},
+  {"id":"memory.tracing","topic":"memory","negative":{"phase":"codegen","code":"E0501","reason":"gc_dependency","start":67,"end":84},"positive":{"exit":1,"stdout":"","stderr":""}},
+  {"id":"testing.product","topic":"testing","negative":{"phase":"type","code":"E1801","reason":"test_declaration_in_product","start":10,"end":15},"positive":{"exit":0,"stdout":"","stderr":""}},
+  {"id":"library.read-u16","topic":"binary-io","negative":{"phase":"type","code":"E0801","reason":"unhandled_error","start":63,"end":88},"positive":{"exit":0,"stdout":"16961 -1\n","stderr":""}}
+]

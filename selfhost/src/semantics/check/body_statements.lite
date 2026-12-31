@@ -187,7 +187,7 @@ void BodyAssign(mut World w, int body, ast.Node stmt) {
         w.Error(site, "E0201", "invalid_assignment_target", Absent());
     }
     let info = w.Types.Get(dst.Type);
-    if (stmt.Data != "=" && Known(dst.Type) && info.Name != "int") {
+    if (stmt.Data != "=" && Known(dst.Type) && info.Name != "int" && !WideInteger(info.Name)) {
         w.Error(site, "E0104", "compound_assignment_requires_int", Absent());
     }
     if ((info.Name == "Shared" || info.Name == "Shared?") && dst.Writable &&
@@ -293,6 +293,7 @@ bool BodyStatement(mut World w, mut BodyScope scope, ast.Node stmt, bool reachab
         }
         return false;
     }
+    if (kind == "Const") { LocalConstant(mut w, body, stmt); return true; }
     if (kind == "Bind") { BodyBind(mut w, body, stmt); return true; }
     if (kind == "Destructure") { BodyDestructure(mut w, body, stmt); return true; }
     if (kind == "Assign") {

@@ -126,7 +126,11 @@ string ImpactRead(string name) throws source.SourceError {
 // None is a stale reference. Malformed edits and inaccessible files take
 // the ordinary request-error path instead, independent of message wording.
 ImpactBatch? ImpactLoad(workspace.Snapshot base, string name, bool noGc) throws source.SourceError {
-    var raw = ImpactRead(name)?;
+    return ImpactDecode(base,ImpactRead(name)?,noGc)?;
+}
+
+ImpactBatch? ImpactDecode(workspace.Snapshot base, string text, bool noGc) throws source.SourceError {
+    var raw = text;
     if (raw.ByteLength > 0 && raw.CharAtByte(0) == '\uFEFF') { raw = raw.SliceBytes(3, raw.ByteLength); }
     let patch = ImpactJson(raw)?;
     let files = patch.Get("files");

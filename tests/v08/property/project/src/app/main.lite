@@ -1,0 +1,8 @@
+pub bool Contains(List<int> items, int limit) {
+    foreach (let x in items) {
+        if (x >= limit) { return true; }
+    }
+    return false;
+}
+
+int Main() { return 0; }

@@ -41,3 +41,53 @@ pub void FlushStdout() throws OutputError {
 pub void WriteErrorLine(string text) throws OutputError {
     RawWriteErrorLine(text)?;
 }
+
+// A successful read owns its bytes. A short nonempty read is not EOF.
+pub type Chunk {
+    pub constructor;
+    pub List<byte> Bytes;
+    pub bool Eof;
+}
+
+pub enum StreamError { InvalidLimit(int), System(int), InvalidProgress }
+
+pub interface Reader {
+    mut Chunk ReadChunk(int maxBytes) throws StreamError;
+}
+
+pub Chunk Read<borrow R>(mut R reader, int maxBytes) throws StreamError
+    where R : Reader
+{
+    if (maxBytes <= 0) { throw StreamError.InvalidLimit(maxBytes); }
+    let chunk = reader.ReadChunk(maxBytes)?;
+    if (chunk.Bytes.Count > maxBytes || chunk.Eof != (chunk.Bytes.Count == 0)) {
+        throw StreamError.InvalidProgress;
+    }
+    return chunk;
+}
+
+// Code 0 means success. Written counts accepted bytes even on failure.
+// Negative codes are reserved for violations of the synchronous contract.
+pub type Progress {
+    pub constructor;
+    pub int Written;
+    pub int Code;
+}
+
+pub interface Writer {
+    mut Progress Write(ListView<byte> data);
+}
+
+pub Progress WriteAll<borrow W>(mut W writer, ListView<byte> data)
+    where W : Writer
+{
+    var done = 0;
+    while (done < data.Count) {
+        let step = writer.Write(data[done..]);
+        if (step.Written < 0 || step.Written > data.Count - done) { return Progress(done, -2); }
+        done += step.Written;
+        if (step.Code != 0) { return Progress(done, step.Code); }
+        if (step.Written == 0) { return Progress(done, -1); }
+    }
+    return Progress(done, 0);
+}

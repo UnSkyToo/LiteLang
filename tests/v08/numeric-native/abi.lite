@@ -1,0 +1,12 @@
+type Row { byte Mark; i64 Signed; u32 Word; u64 Wide; int Count; }
+enum Packet { Empty, Data(Row) }
+
+// Win64 passes the hidden out and first three inputs in registers.
+Packet Bridge(int count, u32 word, i64 n, u64 wide, byte flag, i32 delta) {
+    return Packet.Data(Row(flag, n + count.ToI64(), word >> 1, wide ^ word.ToU64(), count + delta));
+}
+
+int Main() {
+    let reply = Bridge(-2, 4294967295u32, -5i64, 9223372036854775808u64, 255u8, 7);
+    return match (reply) { Packet.Empty => 1, Packet.Data(row) => row.Count - 5 };
+}

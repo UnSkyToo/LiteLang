@@ -1,0 +1,244 @@
+// Exact, reduced fractions. Denominators are positive. Sizes and elapsed
+// times are nonnegative, but observations and paired differences may be signed.
+pub enum Error {
+    Empty,
+    LengthMismatch,
+    ZeroBaseline,
+    InvalidArgument,
+    Overflow(NumericError)
+}
+
+pub type Ratio {
+    pub i64 Numerator;
+    pub i64 Denominator;
+    pub string Unit;
+}
+
+pub type Summary {
+    pub int Count;
+    pub i64 Min;
+    pub i64 Max;
+    pub i64 Sum;
+    pub Ratio Mean;
+    pub Ratio Median;
+    pub Ratio Mad;
+}
+
+// The initial remainder fits even when n is the minimum signed value.
+i64 Gcd(i64 n, i64 d) {
+    var a = d;
+    var b = n % d;
+    if (b < 0i64) { b = -b; }
+    while (b != 0i64) {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+pub Ratio Fraction(i64 numerator, i64 denominator, string unit) throws Error {
+    if (denominator <= 0i64) { throw Error.InvalidArgument; }
+    let g = Gcd(numerator, denominator);
+    return Ratio(numerator / g, denominator / g, unit);
+}
+
+// (candidate - baseline) / baseline * 100, reduced before scaling.
+pub Ratio PercentChange(i64 baseline, i64 candidate) throws Error {
+    if (baseline == 0i64) { throw Error.ZeroBaseline; }
+    if (baseline < 0i64 || candidate < 0i64) { throw Error.InvalidArgument; }
+    let ratio = Fraction(candidate - baseline, baseline, "%")?;
+    let g = Gcd(100i64, ratio.Denominator);
+    let scaled = ratio.Numerator.CheckedMul(100i64 / g)?(Error.Overflow);
+    return Ratio(scaled, ratio.Denominator / g, "%");
+}
+
+// Quotient and remainder of a nonnegative product divided by d. Add
+// reduced remainders without forming the product or overflowing the sum.
+type Parts {
+    i64 Whole;
+    i64 Remainder;
+}
+
+Parts Combine(Parts a, Parts b, i64 d) throws Error {
+    let q = a.Whole.CheckedAdd(b.Whole)?(Error.Overflow);
+    let gap = d - b.Remainder;
+    if (a.Remainder >= gap) {
+        return Parts(q.CheckedAdd(1i64)?(Error.Overflow), a.Remainder - gap);
+    }
+    return Parts(q, a.Remainder + b.Remainder);
+}
+
+Parts Scale(i64 a, i64 b, i64 d) throws Error {
+    var result = Parts(0i64, 0i64);
+    var step = Parts(a / d, a % d);
+    var count = b;
+    while (count > 0i64) {
+        if (count % 2i64 == 1i64) { result = Combine(result, step, d)?; }
+        count = count / 2i64;
+        if (count > 0i64) { step = Combine(step, step, d)?; }
+    }
+    return result;
+}
+
+// candidate - baseline - max(absolute, baseline * numerator / denominator).
+pub Ratio BudgetDeltaIn(i64 baseline, i64 candidate, i64 absolute,
+                        i64 numerator, i64 denominator, string unit) throws Error {
+    if (baseline < 0i64 || candidate < 0i64 || absolute < 0i64 ||
+        numerator < 0i64 || denominator <= 0i64) { throw Error.InvalidArgument; }
+    let delta = candidate - baseline;
+    let cost = Scale(baseline, numerator, denominator)?;
+    if (cost.Whole < absolute) {
+        return Ratio(delta.CheckedSub(absolute)?(Error.Overflow), 1i64, unit);
+    }
+    let whole = delta.CheckedSub(cost.Whole)?(Error.Overflow);
+    if (cost.Remainder == 0i64) { return Ratio(whole, 1i64, unit); }
+    let part = Fraction(cost.Remainder, denominator, unit)?;
+    let d = part.Denominator;
+    // Borrow one unit on the positive side so the intermediate never
+    // exceeds the final numerator in magnitude.
+    if (whole > 0i64) {
+        let adjusted = whole - 1i64;
+        let base = adjusted.CheckedMul(d)?(Error.Overflow);
+        return Ratio(base.CheckedAdd(d - part.Numerator)?(Error.Overflow), d, unit);
+    }
+    let base = whole.CheckedMul(d)?(Error.Overflow);
+    return Ratio(base.CheckedSub(part.Numerator)?(Error.Overflow), d, unit);
+}
+
+pub Ratio BudgetDelta(i64 baseline, i64 candidate, i64 absolute,
+                      i64 numerator, i64 denominator) throws Error {
+    return BudgetDeltaIn(baseline, candidate, absolute, numerator, denominator, "ns")?;
+}
+
+// Heap sort uses the one private sample buffer. Child indices are formed
+// only for internal nodes, including at the maximum list length.
+void Sift(mut ListBuilder<i64> items, int root, int count) {
+    var parent = root;
+    let value = items[root];
+    while (parent < count / 2) {
+        var child = parent * 2 + 1;
+        if (child + 1 < count && items[child] < items[child + 1]) { child += 1; }
+        if (items[child] <= value) { break; }
+        let next = items[child];
+        items[parent] = next;
+        parent = child;
+    }
+    items[parent] = value;
+}
+
+void Sort(mut ListBuilder<i64> items) {
+    var end = items.Count;
+    var root = end / 2;
+    while (root > 0) {
+        root -= 1;
+        Sift(mut items, root, end);
+    }
+    while (end > 1) {
+        end -= 1;
+        let top = items[0];
+        let last = items[end];
+        items[0] = last;
+        items[end] = top;
+        Sift(mut items, 0, end);
+    }
+}
+
+// Choose the opposite sign while available. If the total fits, no prefix
+// overflows simply because all positive or all negative values came first.
+i64 Total(ListView<i64> sorted) throws Error {
+    var lo = 0;
+    var hi = sorted.Count;
+    var sum = 0i64;
+    while (lo < hi) {
+        if (sum >= 0i64) {
+            sum = sum.CheckedAdd(sorted[lo])?(Error.Overflow);
+            lo += 1;
+        } else {
+            hi -= 1;
+            sum = sum.CheckedAdd(sorted[hi])?(Error.Overflow);
+        }
+    }
+    return sum;
+}
+
+Ratio Midpoint(i64 a, i64 b, string unit) throws Error {
+    let r = a % 2i64 + b % 2i64;
+    let q = a / 2i64 + b / 2i64;
+    if (r % 2i64 == 0i64) { return Ratio(q + r / 2i64, 1i64, unit); }
+    return Ratio(a.CheckedAdd(b)?(Error.Overflow), 2i64, unit);
+}
+
+// Read deviations in ascending order by merging the two halves outwards.
+// They all have the same fractional part (0 or 1/2). Keep the integral
+// distances unsigned, since even one outlier can span the signed range.
+Ratio Deviation(ListView<i64> sorted, Ratio center) throws Error {
+    let half = center.Denominator == 2i64;
+    var floor = center.Numerator / center.Denominator;
+    var ceil = floor;
+    if (half) {
+        if (center.Numerator < 0i64) { floor -= 1i64; }
+        else { ceil += 1i64; }
+    }
+    let middle = sorted.Count / 2;
+    var left = middle - 1;
+    var right = middle;
+    var previous = 0u64;
+    var current = 0u64;
+    var i = 0;
+    while (i <= middle) {
+        previous = current;
+        var a = 0u64;
+        var b = 0u64;
+        if (left >= 0) { a = u64.FromBits(floor).WrappingSub(u64.FromBits(sorted[left])); }
+        if (right < sorted.Count) { b = u64.FromBits(sorted[right]).WrappingSub(u64.FromBits(ceil)); }
+        if (left >= 0 && (right == sorted.Count || a <= b)) {
+            current = a;
+            left -= 1;
+        } else {
+            current = b;
+            right += 1;
+        }
+        i += 1;
+    }
+    if (sorted.Count % 2 == 1) {
+        return Ratio(i64.FromU64(current)?(Error.Overflow), 1i64, center.Unit);
+    }
+    let base = previous / 2u64 + current / 2u64;
+    var rest = previous % 2u64 + current % 2u64;
+    if (half) { rest += 1u64; }
+    let whole = i64.FromU64(base + rest / 2u64)?(Error.Overflow);
+    if (rest % 2u64 == 0u64) { return Ratio(whole, 1i64, center.Unit); }
+    let twice = whole.CheckedMul(2i64)?(Error.Overflow);
+    return Ratio(twice + 1i64, 2i64, center.Unit);
+}
+
+Summary Compute(move ListBuilder<i64> buffer, string unit) throws Error {
+    var items = move buffer;
+    if (items.Count == 0) { throw Error.Empty; }
+    Sort(mut items);
+    let sorted = List<i64>.From(move items);
+    let n = sorted.Count;
+    let sum = Total(sorted[..])?;
+    let mean = Fraction(sum, n.ToI64(), unit)?;
+    let median = Midpoint(sorted[(n - 1) / 2], sorted[n / 2], unit)?;
+    let mad = Deviation(sorted[..], median)?;
+    return Summary(n, sorted[0], sorted[n - 1], sum, mean, median, mad);
+}
+
+pub Summary Summarize(ListView<i64> samples, string unit) throws Error {
+    var items = ListBuilder<i64>();
+    foreach (let sample in samples) { items.Add(sample); }
+    return Compute(move items, unit)?;
+}
+
+pub Summary Paired(ListView<i64> baseline, ListView<i64> candidate, string unit) throws Error {
+    if (baseline.Count != candidate.Count) { throw Error.LengthMismatch; }
+    var items = ListBuilder<i64>();
+    var i = 0;
+    while (i < baseline.Count) {
+        items.Add(candidate[i].CheckedSub(baseline[i])?(Error.Overflow));
+        i += 1;
+    }
+    return Compute(move items, unit)?;
+}

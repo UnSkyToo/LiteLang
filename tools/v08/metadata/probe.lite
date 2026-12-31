@@ -1,0 +1,125 @@
+import syntax.ast;
+import syntax.parse;
+import semantics.source;
+import semantics.resolve;
+import semantics.check;
+import metadata;
+
+bool Registered() {
+    let text = "/// 中文\r\n@Category(\"text\")\r\n@Resource(\"db\")\r\ncase Foo(1) test void T(int i) {}";
+    var session = ast.NewSession();
+    let tree = parse.Parse(text, mut session);
+    let root = check.Child(tree, tree.Root);
+    if (tree.Diagnostics.Count != 0 || root.Children.Count != 1) { return false; }
+    let node = check.Part(tree, root, "decl");
+    if (node.Flags != "test" || node.Location.Start != 12 || check.Part(tree, node, "case").Data != "Foo") {
+        return false;
+    }
+    let h = resolve.MetadataRead(tree, node);
+    if (h.Errors.Count != 0 || h.Items.Count != 2 ||
+        h.Items[0].Rule.Id != "lite.Category" || h.Items[0].Value != "text" ||
+        h.Items[1].Rule.Id != "lite.Resource" || h.Items[1].Value != "db") { return false; }
+    if (let doc = metadata.Documentation(text, check.At(0, node))) {
+        return doc.Start == 0 && doc.End == 10 && h.Items[0].Request.Start == 12;
+    }
+    return false;
+}
+
+bool Types(metadata.Snapshot snapshot, metadata.Snapshot next) {
+    if (let left = metadata.Find(snapshot, "app", "left", "", "Diagnostic")) {
+        if (let right = metadata.Find(snapshot, "app", "right", "", "Diagnostic")) {
+            if (left.Def == right.Def || left.Header.Type == right.Header.Type ||
+                !metadata.CanConstruct(snapshot, left, "app") ||
+                metadata.CanConstruct(snapshot, right, "app") ||
+                metadata.CanConstruct(next, left, "app") ||
+                !metadata.CanConstruct(snapshot, right, "right")) { return false; }
+            if (let code = metadata.Find(snapshot, "app", "left", "Diagnostic", "Code")) {
+                return left.Header.Members.Count == 2 && left.Header.Members[0] == code.Def;
+            }
+        }
+    }
+    return false;
+}
+
+string PlanResult(check.World w, metadata.Snapshot snapshot, string name) {
+    return match (metadata.RecordPlan(w, snapshot, "app", "left", name, "app")) {
+        Ok(plan) => {
+            if (plan.Fields.Count != 2) { yield "wrong fields"; }
+            yield plan.Fields[0].Name + "," + plan.Fields[1].Name;
+        },
+        Err(error) => match (error) {
+            metadata.PlanError.Stale => "stale",
+            metadata.PlanError.Incomplete => "incomplete",
+            metadata.PlanError.Missing => "missing",
+            metadata.PlanError.Unsupported(_) => "unsupported",
+            metadata.PlanError.Inaccessible(_) => "inaccessible",
+            metadata.PlanError.Conflict(at) => "conflict " + check.ViewName(w, check.ViewLookup(w, at))
+        }
+    };
+}
+
+int Probe(source.Project project) {
+    let w = check.Analyze(project, true, false);
+    if (check.ViewIssueCount(w) > 0) {
+        foreach (let diagnostic in check.ViewDiagnostics(w)) {
+            let at = diagnostic.At;
+            let input = project.Files[at.File].Text;
+            print($"{diagnostic.Code} {at.Start} {at.End} {input.SliceBytes(at.Start, at.End)}");
+            foreach (let link in diagnostic.Related) {
+                print($"related {link.Start} {link.End} {project.Files[link.File].Text.SliceBytes(link.Start, link.End)}");
+            }
+        }
+        return 1;
+    }
+    if (!Registered()) { return 10; }
+    let snapshot = metadata.Freeze(w);
+    if (!snapshot.Complete) { return 11; }
+    if (let item = metadata.Find(snapshot, "app", "left", "", "Count")) {
+        if (!item.Public || (item.Constant ?? "") != "2") { return 26; }
+    } else { return 27; }
+    let other = check.Analyze(project, true, false);
+    let next = metadata.Freeze(other);
+    if (!Types(snapshot, next)) { return 12; }
+    if (PlanResult(w, snapshot, "Diagnostic") != "Code,Byte" ||
+        PlanResult(w, snapshot, "Opaque") != "inaccessible" ||
+        PlanResult(w, snapshot, "PartEnd") != "unsupported" ||
+        PlanResult(w, snapshot, "Conflict") != "conflict SchemaConflict" ||
+        PlanResult(w, next, "Diagnostic") != "stale") { return 23; }
+    var calls = 0;
+    foreach (let at in check.ViewCallSites(w)) {
+        if (let call = check.ViewCall(w, at)) {
+            if (call.Builtin != "enum.EnumName") { continue; }
+            if (let site = check.MetadataOrigin(w, call.Target)) {
+                let file = project.Files[site.File];
+                if (file.Text.SliceBytes(site.Start, site.End) != "@Derive(EnumName)") { return 13; }
+                if (let binding = check.ViewBinding(w, call.Target)) {
+                    if (binding.Builtin != file.Module + ".PartEnd.EnumName") { return 24; }
+                } else { return 25; }
+                if (let info = check.ViewType(w, call.Receiver)) {
+                    if (check.ViewLocation(w, info.Def).File != site.File) { return 14; }
+                } else { return 15; }
+                calls += 1;
+            } else { return 16; }
+        }
+    }
+    if (calls != 4) { return 17; }
+    if (let row = metadata.Find(snapshot, "app", "left", "", "PartEnd")) {
+        if (row.Branches.Count != 2 || row.Annotations.Count != 1 ||
+            row.Branches[0].Name != "Quote" || row.Branches[1].Name != "Hole") { return 18; }
+        if (let doc = row.Doc) {
+            if (project.Files[doc.File].Text.SliceBytes(doc.Start, doc.End) != "/// 声明来自左模块。") { return 19; }
+        } else { return 20; }
+        let core = check.CoreTake(move w);
+        let plan = check.MetadataBranches(core, row.Def);
+        if (plan.Count != 2 || plan[1].Origin != row.Branches[1].Origin) { return 21; }
+        return 0;
+    }
+    return 22;
+}
+
+int Main(List<string> args) {
+    return match (source.Load(args)) {
+        Ok(input) => Probe(input),
+        Err(_) => 2
+    };
+}

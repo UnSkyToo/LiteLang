@@ -1,0 +1,32 @@
+import std.test as testing;
+import semantics.source;
+import semantics.check;
+
+source.Project Fixture(string text) throws source.SourceError {
+    var files = DictionaryBuilder<string,string>();
+    files.Add("main.lite", text);
+    return source.LoadFrom(source.Memory(Dictionary<string,string>.From(move files)), ["main.lite"])?;
+}
+
+test void GenericIdentity(mut testing.Context t) throws source.SourceError {
+    let project = Fixture("T Id<T>(T x){return x;} int Main(){return Id(42);}")?;
+    let world = check.Analyze(project, false, false);
+    t.Equal(0, check.ViewIssueCount(world));
+    t.Equal(2, check.ViewInstanceCount(world));
+    let sites = check.ViewCallSites(world);
+    if (!t.Require(sites.Count == 1)) { return; }
+    if (let call = check.ViewCall(world, sites[0])) {
+        t.Equal("Id", check.ViewName(world, call.Def));
+        t.Equal("int", check.ViewDisplay(world, call.Result));
+    } else { t.Fail("missing call"); }
+}
+
+case name("int Main(){return missing;}", "E0103")
+case typeerror("int Main(){return true;}", "E0104")
+case ownership("int Main(){var b=StringBuilder(); let s=string.From(move b); b.Append(s); return 0;}", "E0205")
+test void InvalidPrograms(mut testing.Context t, string text, string expected) throws source.SourceError {
+    let world = check.Analyze(Fixture(text)?, false, false);
+    let errors = check.ViewDiagnostics(world);
+    if (!t.Require(errors.Count > 0)) { return; }
+    t.Equal(expected, errors[0].Code);
+}

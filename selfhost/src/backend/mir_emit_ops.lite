@@ -19,29 +19,67 @@ void LlGuard(mut LlWriter e, check.CoreInput w, string bad, int kind) {
     e.Raw(ok + ":\n");
 }
 
-string LlArithmetic(mut LlWriter e, check.CoreInput w, string op, string x, string y) {
+string LlSign(string typeName) {
+    if (MSigned(typeName)) { return "s"; }
+    return "u";
+}
+
+// The overflow bit drives either a trap or the caller's recoverable edge.
+// Do not annotate the arithmetic nsw/nuw: the wrapped result is defined.
+type LlCheckedPair { string Value; string Overflow; }
+
+LlCheckedPair LlOverflow(mut LlWriter e, string kind, string ll, string x, string y) {
+    let name = $"@llvm.{kind}.with.overflow.{ll}";
+    let shape = "{ " + ll + ", i1 }";
+    e.Declare($"declare {shape} {name}({ll}, {ll})");
+    let pair = e.Let($"call {shape} {name}({ll} {x}, {ll} {y})");
+    let bad = e.Let($"extractvalue {shape} {pair}, 1");
+    let value = e.Let($"extractvalue {shape} {pair}, 0");
+    return LlCheckedPair(value, bad);
+}
+
+string LlArithmetic(mut LlWriter e, check.CoreInput w, string typeName, string op, string x, string y) {
+    let ll = $"i{MWidth(typeName)}";
+    let sign = LlSign(typeName);
     if (op == "/" || op == "%") {
-        let zero = e.Let($"icmp eq i32 {y}, 0");
+        let zero = e.Let($"icmp eq {ll} {y}, 0");
         LlGuard(mut e, w, zero, 2);
-        // Both sdiv and srem require the quotient to be representable.
-        let minimum = e.Let($"icmp eq i32 {x}, -2147483648");
-        let negative = e.Let($"icmp eq i32 {y}, -1");
-        let overflow = e.Let($"and i1 {minimum}, {negative}");
-        LlGuard(mut e, w, overflow, 1);
-        if (op == "/") { return e.Let($"sdiv i32 {x}, {y}"); }
-        return e.Let($"srem i32 {x}, {y}");
+        if (MSigned(typeName)) {
+            // Both sdiv and srem require a representable quotient.
+            let minimum = e.Let($"icmp eq {ll} {x}, -{MMinimumMagnitude(typeName)}");
+            let negative = e.Let($"icmp eq {ll} {y}, -1");
+            let overflow = e.Let($"and i1 {minimum}, {negative}");
+            LlGuard(mut e, w, overflow, 1);
+        }
+        if (op == "/") { return e.Let($"{sign}div {ll} {x}, {y}"); }
+        return e.Let($"{sign}rem {ll} {x}, {y}");
     }
     var kind = "";
-    if (op == "+") { kind = "sadd"; }
-    else if (op == "-") { kind = "ssub"; }
-    else if (op == "*") { kind = "smul"; }
+    if (op == "+") { kind = "add"; }
+    else if (op == "-") { kind = "sub"; }
+    else if (op == "*") { kind = "mul"; }
     else { e.Fail("invalid arithmetic operation " + op); return "0"; }
-    let name = $"@llvm.{kind}.with.overflow.i32";
-    e.Declare("declare { i32, i1 } " + name + "(i32, i32)");
-    let pair = e.Let($"call {{ i32, i1 }} {name}(i32 {x}, i32 {y})");
-    let bad = e.Let($"extractvalue {{ i32, i1 }} {pair}, 1");
+    let pair = LlOverflow(mut e, sign + kind, ll, x, y);
+    LlGuard(mut e, w, pair.Overflow, 1);
+    return pair.Value;
+}
+
+string LlBits(mut LlWriter e, check.CoreInput w, string typeName, string op, string x, string y) {
+    let width = MWidth(typeName);
+    let ll = $"i{width}";
+    if (op == "&") { return e.Let($"and {ll} {x}, {y}"); }
+    if (op == "|") { return e.Let($"or {ll} {x}, {y}"); }
+    if (op == "^") { return e.Let($"xor {ll} {x}, {y}"); }
+    // Check the original i32 before narrowing it. Unsigned compare also
+    // catches negatives, including those whose low byte is a valid count.
+    let bad = e.Let($"icmp uge i32 {y}, {width}");
     LlGuard(mut e, w, bad, 1);
-    return e.Let($"extractvalue {{ i32, i1 }} {pair}, 0");
+    var count = y;
+    if (width == 8) { count = e.Let($"trunc i32 {y} to i8"); }
+    if (width == 64) { count = e.Let($"zext i32 {y} to i64"); }
+    if (op == "<<") { return e.Let($"shl {ll} {x}, {count}"); }
+    if (MSigned(typeName)) { return e.Let($"ashr {ll} {x}, {count}"); }
+    return e.Let($"lshr {ll} {x}, {count}");
 }
 
 string LlPromote(mut LlWriter e, AbiPlan abi, MPlace p) {
@@ -50,13 +88,15 @@ string LlPromote(mut LlWriter e, AbiPlan abi, MPlace p) {
     return value;
 }
 
-string LlPredicate(string op) {
+string LlPredicate(string op, string typeName) {
     if (op == "==") { return "eq"; }
     if (op == "!=") { return "ne"; }
-    if (op == "<") { return "slt"; }
-    if (op == ">") { return "sgt"; }
-    if (op == "<=") { return "sle"; }
-    if (op == ">=") { return "sge"; }
+    var sign = "s";
+    if (typeName == "u32" || typeName == "u64") { sign = "u"; }
+    if (op == "<") { return sign + "lt"; }
+    if (op == ">") { return sign + "gt"; }
+    if (op == "<=") { return sign + "le"; }
+    if (op == ">=") { return sign + "ge"; }
     return "";
 }
 
@@ -75,24 +115,32 @@ void LlBinary(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst, string
         e.Put(abi, inst.Out, equal);
         return;
     }
+    if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+        let a = e.Value(abi, left);
+        let b = e.Value(abi, right);
+        let value = LlBits(mut e, w, w.Info(left.Type).Name, op, a, b);
+        e.Put(abi, inst.Out, value);
+        return;
+    }
     let x = LlPromote(mut e, abi, left);
     let y = LlPromote(mut e, abi, right);
-    let pred = LlPredicate(op);
+    let pred = LlPredicate(op, w.Info(left.Type).Name);
     var result = "";
     if (pred != "") {
         var ll = layout.Ll;
         if (ll == "i8") { ll = "i32"; }
         result = e.Let($"icmp {pred} {ll} {x}, {y}");
-    } else { result = LlArithmetic(mut e, w, op, x, y); }
+    } else { result = LlArithmetic(mut e, w, w.Info(inst.Out.Type).Name, op, x, y); }
     e.Put(abi, inst.Out, result);
 }
 
 void LlUnary(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst, string op) {
-    let input = LlPromote(mut e, abi, inst.Args[0].Place);
+    let input = e.Value(abi, inst.Args[0].Place);
     var result = input;
     if (op == "!") { result = e.Let($"xor i1 {input}, true"); }
-    else if (op == "-") { result = LlArithmetic(mut e, w, "-", "0", input); }
-    else if (op != "+") { e.Fail("invalid unary operation " + op); }
+    else if (op == "~") { result = e.Let($"xor {abi.Get(inst.Out.Type).Ll} {input}, -1"); }
+    else if (op == "-") { result = LlArithmetic(mut e, w, w.Info(inst.Out.Type).Name, "-", "0", input); }
+    else { e.Fail("invalid unary operation " + op); }
     e.Put(abi, inst.Out, result);
 }
 

@@ -1,0 +1,133 @@
+import syntax.ast;
+
+// A constant has a declaration and a typed initializer, but no runtime
+// storage or invocation. Cache only successful values by this World's def.
+ValueInfo ConstantReference(mut World w, Site at, int def) {
+    let t = w.Get(def).Type;
+    if (!w.Probing && (w.Skipped == 0 || w.Evaluating.Count == 0)) {
+        if (w.ConstantBodies.ContainsKey(def)) { CheckConstant(mut w, def); }
+        if (let value = w.Named.TryGet(def)) { w.Folded.Upsert(at, value); }
+    }
+    return BodyValue(t);
+}
+
+void CheckConstant(mut World w, int def) {
+    let row = w.ConstantBodies[def];
+    if (row == -1) { return; }
+    let origin = w.Location(def);
+    if (row == -2) {
+        var cycle = false;
+        var prior = origin;
+        let chain = w.Evaluating.ToList();
+        foreach (let id in chain) {
+            let at = w.Location(id);
+            if (cycle) { w.Error(prior, "E1811", "constant_cycle", at); }
+            if (id == def) { cycle = true; }
+            prior = at;
+        }
+        w.Error(prior, "E1811", "constant_cycle", origin);
+        return;
+    }
+    if (w.Evaluating.Count >= 64) {
+        w.Error(origin, "E1812", "constant_budget", Absent());
+        return;
+    }
+    w.ConstantBodies.Upsert(def, -2);
+    let d = w.Get(def);
+    ConstantInitializer(mut w, row, def, d.Type, d.Node);
+    w.ConstantBodies.Upsert(def, -1);
+}
+
+void LocalConstant(mut World w, int body, ast.Node node) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let def = DeclId(w, file, Part(tree, node, "name"));
+    let t = ParseType(mut w, file, Part(tree, node, "type"));
+    if (def < 0) {
+        w.Error(At(file, node), "E0101", "declaration_name_required", Absent());
+        return;
+    }
+    if (w.Probing) {
+        let site = w.Location(def);
+        w.Probes.Upsert(site, t);
+        return;
+    }
+    w.Decls.Set(def, EmptyDecl() with { Node = node, Type = t });
+    ConstantInitializer(mut w, body, def, t, node);
+}
+
+// Reject dynamic constructs even in a skipped branch. Evaluating the
+// operands of a short circuit is a separate decision made by BodyBinary.
+mutable type ConstantBudget { mut int Left; }
+
+bool ConstantSource(World w, int file, ast.Node expr, mut ConstantBudget budget) {
+    budget.Left -= 1;
+    if (budget.Left < 0) { return false; }
+    let tree = w.Project.Files[file].Tree;
+    let kind = expr.Kind;
+    if (kind == "Boolean" || kind == "Byte" || kind == "Integer" || kind == "Char") { return true; }
+    if (kind == "String") { return true; }
+    if (kind == "Name") { return w.Kind(w.Lookup(BodyIdentifier(tree, file, expr))) == "constant"; }
+    if (kind == "Member") {
+        let leaf = Part(tree, expr, "name");
+        let def = w.Lookup(BodyIdentifier(tree, file, leaf));
+        return w.Kind(def) == "constant" || w.Kind(def) == "variant" ||
+               Part(tree, expr, "target").Data == "NumericError";
+    }
+    if (kind == "Call") {
+        if (let call = w.Calls.TryGet(At(file, expr))) {
+            if (call.Builtin == "" || Known(call.Throws) || !IntegerType(w.Types.Get(call.Result).Name)) {
+                return false;
+            }
+            let target = Part(tree, expr, "target");
+            if (Known(call.Receiver)) {
+                if (!IntegerType(w.Types.Get(call.Receiver).Name) ||
+                    !ConstantSource(w, file, Part(tree, target, "target"), mut budget)) { return false; }
+            }
+            foreach (let edge in expr.Children) {
+                if (edge.Role == "arg" &&
+                    !ConstantSource(w, file, Part(tree, Child(tree, edge.Child), "value"), mut budget)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+    if (kind != "Unary" && kind != "Binary") { return false; }
+    foreach (let edge in expr.Children) {
+        if (!ConstantSource(w, file, Child(tree, edge.Child), mut budget)) { return false; }
+    }
+    return true;
+}
+
+void ConstantInitializer(mut World w, int body, int def, Ty t, ast.Node node) {
+    let file = w.Bodies[body].At.File;
+    let tree = w.Project.Files[file].Tree;
+    let expr = Part(tree, node, "value");
+    let at = At(file, expr);
+    let before = w.Errors.Count;
+    w.Evaluating.Add(def);
+    Eval(mut w, body, expr, t, "initializer");
+    w.Evaluating.RemoveLast();
+    if (w.Errors.Count != before || !Known(t)) { return; }
+    let info = w.Types.Get(t);
+    let name = info.Name;
+    var valid = IntegerType(name) || name == "bool" || name == "string" ||
+                name == "char" || name == "NumericError";
+    if (w.Kind(info.Def) == "enum") {
+        valid = true;
+        foreach (let member in w.Get(info.Def).Members) {
+            if (Known(w.Get(member).Type)) { valid = false; }
+        }
+    }
+    var budget = ConstantBudget(4096);
+    if (valid && ConstantSource(w, file, expr, mut budget)) {
+        if (let value = FoldValue(w, file, expr)) {
+            w.Named.Upsert(def, value);
+            return;
+        }
+    }
+    if (budget.Left < 0) { w.Error(at, "E1812", "constant_budget", Absent()); }
+    else { w.Error(at, "E1810", "constant_required", Absent()); }
+}

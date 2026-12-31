@@ -1,0 +1,3 @@
+@Derive(Codec)
+enum State { Cold }
+int Main() { return 0; }

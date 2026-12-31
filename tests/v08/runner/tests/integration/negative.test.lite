@@ -1,0 +1,50 @@
+import std.test as testing;
+import std.env;
+import std.path;
+import std.io;
+import std.fs;
+import std.process;
+
+enum Fault { Expected, Env(env.EnvError), Path(path.PathError), Write(fs.WriteError), Out(io.OutputError), Process(process.ProcessError) }
+
+test void Assertion(mut testing.Context t) {
+    t.Equal(42, 41);
+    t.Fail("second");
+}
+
+test void Throws(mut testing.Context t) throws Fault { throw Fault.Expected; }
+
+test void FailOnce(mut testing.Context t) throws Fault {
+    let here = env.CurrentDirectory()?(Fault.Env);
+    if (let parent = path.Parent(here)) {
+        let file = path.Join(parent, "once")?(Fault.Path);
+        match (fs.WriteUtf8(file, "failed", fs.WriteMode.CreateNew)) {
+            Ok => { t.Fail("first failure"); }
+            Err(_) => { t.True(true); }
+        }
+    } else { throw Fault.Expected; }
+}
+
+test void OverflowOutput(mut testing.Context t) throws Fault {
+    var data = "x";
+    var n = 0;
+    while (n < 16) { data = data + data; n += 1; }
+    n = 0;
+    while (n < 17) { io.Write(data)?(Fault.Out); n += 1; }
+    t.True(true);
+}
+
+test void CancelFail(mut testing.Context t) { t.Fail("before cancel"); }
+
+test void CancelSpin(mut testing.Context t) {
+    while (true) {}
+}
+
+test void Descendant(mut testing.Context t) throws Fault {
+    let exe = env.ExecutablePath()?(Fault.Env);
+    let here = env.CurrentDirectory()?(Fault.Env);
+    let spec = process.RunSpec(exe, ["rprobe/negative/CancelSpin"], here,
+        process.Environment.Inherit, [], [], 1024, 1024, 10000);
+    process.Run(spec)?(Fault.Process);
+    t.Fail("unexpected return");
+}

@@ -122,6 +122,7 @@ void MFInstruction(mut MFPass s, check.CoreInput w, MInst inst) {
         MOp.Tag => {}
         MOp.Convert => {}
         MOp.Integer(_) => {}
+        MOp.Decimal(_) => {}
         // String literals have static storage and may back longer views.
         MOp.Text(_) => { literal = true; }
         MOp.Unary(_) => {}

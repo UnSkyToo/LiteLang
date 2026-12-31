@@ -4,7 +4,6 @@
 param(
     [Parameter(Mandatory)][string]$Kit,
     [Parameter(Mandatory)][string]$Destination,
-    [string]$Std = (Join-Path $PSScriptRoot '../std'),
     [string]$Vc = "$([Environment]::GetFolderPath('ProgramFilesX86'))\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.52.37025",
     [string]$Sdk = "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows Kits\10\Lib\10.0.26100.0"
 )
@@ -21,8 +20,8 @@ function Assert-InputHash([string]$File, [string]$Expected) {
     }
 }
 
-$lock = Join-Path $PSScriptRoot 'L0.txt'
-$lockHash = 'c69b223c68569e80f45b28b8099dae7837dc8ba8841055f8a8828333e3b7eeab'
+$lock = Join-Path $PSScriptRoot 'L0-v08.txt'
+$lockHash = '2e680c7ec581b542ffc9d68ba903ed3cea4ee2d7c80cdfe31de6f732ada8a1d6'
 Assert-InputHash $lock $lockHash
 $expected = ConvertFrom-StringData ([IO.File]::ReadAllText($lock))
 $libs = @("$Vc\lib\x64", "$Sdk\ucrt\x64", "$Sdk\um\x64") | ForEach-Object {
@@ -43,20 +42,10 @@ foreach ($key in $expected.Keys) {
     Assert-InputHash $file $expected[$key]
 }
 
-$modules = 'ascii','binary','env','fs','identity','io','option','path','process'
-$src = Get-Item -LiteralPath $Std -Force
-$items = @(Get-ChildItem -LiteralPath $src.FullName -Force)
-if ($items.Count -ne $modules.Count -or ($src.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw 'Expected exactly nine standard sources including implicit option'
-}
-foreach ($item in $items) {
-    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $modules -cnotcontains $item.BaseName -or $item.Extension -cne '.lite') {
-        throw "Unexpected std entry $($item.Name)"
-    }
-}
-
 $files = [ordered]@{
+    'lite.exe' = 'lite'
+    'toolchain/bin/lite-jobs.exe' = 'jobs'
+    'toolchain/bin/lite-legacy.exe' = ''
     'toolchain/bin/opt.exe' = 'opt'
     'toolchain/bin/llc.exe' = 'llc'
     'toolchain/bin/lld-link.exe' = 'link'
@@ -73,30 +62,26 @@ $files['native.exe'] = 'native'
 $stream = [IO.File]::OpenRead((Get-Item -LiteralPath $Kit).FullName)
 try {
     if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne
-        'f0fc2e008a704a830c91d7ff44cb5e1b344743d8218255e95b2f6fb86a33287c') {
-        throw 'Unexpected v0.6.0 Windows x64 kit SHA-256'
+        'c50b19c3844293471aba67fbb52465d7f761bd7d7ca325560ed539de56abc435') {
+        throw 'Unexpected v0.7.0 Windows x64 kit SHA-256'
     }
     $stream.Position = 0
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read)
     try {
-        # Validate the supplied tree against the pinned kit before staging any executable.
-        $sources = [ordered]@{}
-        foreach ($module in $modules) {
-            $name = "$module.lite"
-            $member = $zip.GetEntry("std/$name").Open()
-            try { $sources[$name] = (Get-FileHash -InputStream $member -Algorithm SHA256).Hash }
-            finally { $member.Dispose() }
-            Assert-InputHash (Join-Path $src.FullName $name) $sources[$name]
-        }
+        # C0.native requires the matching lite.exe for format 2 lock checks.
+        # Never source C0 modules from the candidate's std directory.
         $root = (New-Item -ItemType Directory -Path $Destination).FullName
-        $stagedLock = Join-Path $root 'L0.txt'
+        $stagedLock = Join-Path $root 'L0-v08.txt'
         [IO.File]::Copy($lock, $stagedLock)
         Assert-InputHash $stagedLock $lockHash
-        $stagedStd = (New-Item -ItemType Directory -Path (Join-Path $root 'std')).FullName
-        foreach ($name in $sources.Keys) {
-            $out = Join-Path $stagedStd $name
-            [IO.File]::Copy((Join-Path $src.FullName $name), $out)
-            Assert-InputHash $out $sources[$name]
+        foreach ($key in $expected.Keys) {
+            if (!$key.StartsWith('std.')) { continue }
+            $leaf = $key.Substring(4)
+            $entry = $zip.GetEntry("std/$leaf")
+            $inputFile = $entry.Open()
+            try { $digest = (Get-FileHash -InputStream $inputFile).Hash.ToLowerInvariant() }
+            finally { $inputFile.Dispose() }
+            if ($expected[$key] -cne "$($entry.Length):$digest") { throw "Wrong C0 member $leaf" }
         }
         foreach ($name in $files.Keys) {
             $out = Join-Path $root $name
@@ -111,6 +96,6 @@ try {
     Native = Join-Path $root 'native.exe'
     Toolchain = Join-Path $root 'toolchain'
     Lock = $stagedLock
-    Std = Join-Path $root 'std'
+    Lite = Join-Path $root 'lite.exe'
     Lib = $libs -join ';'
 }

@@ -115,6 +115,9 @@ ast.NodeId Statement(mut Parser p, int depth) {
     if (p.At("{")) { return Block(mut p, depth, ast.NodeKind.BlockNode); }
     if (p.At("match")) { return MatchNode(mut p, depth, false); }
     if (p.At("if") || p.At("while") || p.At("foreach")) { return Control(mut p, depth); }
+    if (p.At("const") && Identifier(p.Source, Peek(p))) {
+        return ConstantDeclaration(mut p, at.Start, depth, "");
+    }
     if (p.At("let") || p.At("var")) { return Bind(mut p, depth); }
     if (p.At("return") || p.At("throw") || p.At("yield") || p.At("break") || p.At("continue")) {
         return Exit(mut p, depth);
@@ -141,7 +144,7 @@ ast.NodeId Block(mut Parser p, int depth, ast.NodeKind kind) {
     var statements = ListBuilder<ast.Edge>();
     p.Need("{");
     while (!p.Done() && !p.At("}") && !p.At("else")) {
-        if (DeclarationStart(p)) { break; }
+        if (!p.At("const") && DeclarationStart(p)) { break; }
         let before = p.Start();
         let checkpoint = p.Tree.ErrorCount();
         let item = Statement(mut p, depth + 1);

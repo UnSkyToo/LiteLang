@@ -1,0 +1,149 @@
+import std.json;
+
+bool Code(json.Error e, string code) {
+    return match (e) { json.Error.Invalid(issue) => issue.Code == code };
+}
+
+int WriterCases() throws json.Error {
+    var w = json.NewWriter(128);
+    w.BeginObject()?;
+    w.Field("a")?;
+    w.BeginArray()?;
+    w.String("中\n")?;
+    w.Int(-4)?;
+    w.Bool(false)?;
+    w.Null()?;
+    w.EndArray()?;
+    w.Field("b")?;
+    w.Number("1798608379042104300")?;
+    w.EndObject()?;
+    let line = json.FinishLine(move w)?;
+    if (line != "{\"a\":[\"中\\n\",-4,false,null],\"b\":1798608379042104300}\n") { return 31; }
+    var open = json.NewWriter(128);
+    open.BeginObject()?;
+    open.Field("pending")?;
+    match (json.Finish(move open)) {
+        Ok(_) => { return 32; }
+        Err(e) => { if (!Code(e, "unfinished")) { return 33; } }
+    }
+    var wrong = json.NewWriter(128);
+    wrong.BeginObject()?;
+    wrong.Field("😀")?;
+    wrong.Null()?;
+    match (wrong.Field("\uE000")) {
+        Ok => { return 34; }
+        Err(e) => { if (!Code(e, "key_order")) { return 35; } }
+    }
+    match (json.Finish(move wrong)) {
+        Ok(_) => { return 36; }
+        Err(e) => { if (!Code(e, "closed")) { return 37; } }
+    }
+    var dup = json.NewWriter(24);
+    dup.BeginObject()?;
+    dup.Field("")?;
+    dup.Bool(true)?;
+    match (dup.Field("")) {
+        Ok => { return 38; }
+        Err(e) => { if (!Code(e, "duplicate")) { return 39; } }
+    }
+    foreach (let bad in [" 1", "01", "-", "1.0 ", "1]", "true", "1e-"]) {
+        var num = json.NewWriter(16);
+        match (num.Number(bad)) {
+            Ok => { return 40; }
+            Err(e) => { if (!Code(e, "number")) { return 41; } }
+        }
+    }
+    var short = json.NewWriter(5);
+    short.String("中")?;
+    match (json.FinishLine(move short)) {
+        Ok(_) => { return 42; }
+        Err(e) => { if (!Code(e, "bytes")) { return 43; } }
+    }
+    var exact = json.NewWriter(6);
+    exact.String("中")?;
+    if (json.FinishLine(move exact)? != "\"中\"\n") { return 44; }
+    var control = json.NewWriter(7);
+    match (control.String("\u0001")) {
+        Ok => { return 45; }
+        Err(e) => { if (!Code(e, "bytes")) { return 46; } }
+    }
+    return 0;
+}
+
+List<byte> Bytes(string text) {
+    var data = ListBuilder<byte>();
+    var i = 0;
+    while (i < text.ByteLength) { data.Add(text.ByteAt(i)); i += 1; }
+    return List<byte>.From(move data);
+}
+
+int Replay(List<byte> data, int width) throws json.Error {
+    var lines = json.NewLines(json.Limits(32, 2, 3));
+    var start = 0;
+    var count = 0;
+    while (start < data.Count) {
+        var end = start + width;
+        if (end > data.Count) { end = data.Count; }
+        foreach (let b in data[start..end]) {
+            if (let value = lines.Push(b)?) {
+                count += 1;
+                if (count == 1) {
+                    if (value.Line != 1 || value.Start != 0 || value.End != 17 ||
+                        value.AsString()? != "中😀" || value.Raw() != "\"中\\ud83d\\ude00\"") { return 51; }
+                } else {
+                    if (value.Line != 2 || value.Start != 19 || value.End != 32 ||
+                        (value.Require("summary")?).AsInt()? != 1) { return 52; }
+                    lines.MarkSummary()?;
+                }
+            }
+        }
+        start = end;
+    }
+    lines.FinishReport()?;
+    if (count != 2) { return 53; }
+    return 0;
+}
+
+void Report(string text, int max) throws json.Error {
+    var lines = json.NewLines(json.Limits(max, 4, 8));
+    let data = Bytes(text);
+    foreach (let b in data) {
+        if (let value = lines.Push(b)?) {
+            if (value.Kind == "string" && value.Text == "done") { lines.MarkSummary()?; }
+        }
+    }
+    lines.FinishReport()?;
+}
+
+bool Broken(string text, int max, string code, int start, int end, int line) {
+    return match (Report(text, max)) {
+        Ok => false, Err(e) => At(e, code, "", start, end, line)
+    };
+}
+
+int LineCases() throws json.Error {
+    let data = Bytes("\"中\\ud83d\\ude00\"\r\n{\"summary\":1}\n");
+    var width = 1;
+    while (width <= data.Count) {
+        let code = Replay(data, width)?;
+        if (code != 0) { return code; }
+        width += 1;
+    }
+    Report("0\n\"done\"\n", 7)?;
+    if (!Broken("0\n\"done\"", 7, "missing_lf", 8, 8, 2) ||
+        !Broken("0\n", 7, "missing_summary", 2, 2, 2) ||
+        !Broken("\"done\"\n1\n", 7, "after_summary", 7, 7, 2) ||
+        !Broken("\"done\"\n", 6, "bytes", 6, 7, 1) ||
+        !Broken("0\n\r\n", 7, "expected_value", 3, 3, 2)) { return 54; }
+    var lines = json.NewLines(json.DefaultLimits());
+    foreach (let b in [b'0', b'\n', b'"', b'\xE2']) { lines.Push(b)?; }
+    match (lines.Push(b'\n')) {
+        Ok(_) => { return 55; }
+        Err(e) => { if (!At(e, "utf8", "", 3, 4, 2)) { return 56; } }
+    }
+    match (lines.Finish()) {
+        Ok => { return 57; }
+        Err(e) => { if (!Code(e, "closed")) { return 58; } }
+    }
+    return 0;
+}

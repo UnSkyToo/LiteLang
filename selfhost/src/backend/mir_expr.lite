@@ -77,6 +77,9 @@ MPlace MExprUnary(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.Ty
     let at = check.At(b.File, node);
     let child = check.Part(b.Tree, node, "operand");
     if (node.Data == "-" && child.Kind == "Integer" && check.CoreBodyMinimum(child.Data)) {
+        if (w.Info(t).Name == "i64") {
+            return MExprResult(mut b, t, MOp.Decimal("-9223372036854775808"), [], at, "minimum");
+        }
         return MExprResult(mut b, t, MOp.Integer(-2147483647 - 1), [], at, "minimum");
     }
     let value = MExprInput(mut w, mut b, child);
@@ -96,6 +99,11 @@ MPlace MExpr(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
         return MNone();
     }
     if (kind == "Integer" || kind == "Byte" || kind == "Char") {
+        let name = w.Info(t).Name;
+        if (name == "i64" || name == "u64" || name == "u32") {
+            let value = check.CoreIntegerDecimal(node.Data);
+            return MExprResult(mut b, t, MOp.Decimal(value), [], at, "literal");
+        }
         if (let n = check.CoreBodyDigits(node.Data)) {
             return MExprResult(mut b, t, MOp.Integer(n), [], at, "literal");
         }
@@ -111,6 +119,19 @@ MPlace MExpr(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
         return MExprResult(mut b, t, MOp.Text(node.Data), [], at, "literal");
     }
     if (kind == "Name" || kind == "Member" || kind == "Lambda") {
+        if (let value = w.Constant(at)) {
+            let name = w.Info(t).Name;
+            if (name == "string") { return MExprResult(mut b, t, MOp.Text(value), [], at, "constant"); }
+            if (MWidth(name) > 0) { return MExprResult(mut b, t, MOp.Decimal(value), [], at, "constant"); }
+            if (name == "bool" || name == "char") {
+                if (let n = check.CoreBodyDigits(value)) {
+                    return MExprResult(mut b, t, MOp.Integer(n), [], at, "constant");
+                }
+                b.Fail(at, "invalid scalar constant");
+                return MNone();
+            }
+            return MExprVariant(w, mut b, at, t, value, []);
+        }
         return MExprReference(mut w, mut b, node, t);
     }
     if (kind == "Unary") { return MExprUnary(mut w, mut b, node, t); }

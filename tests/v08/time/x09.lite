@@ -1,0 +1,56 @@
+import std.time;
+
+// Experimental virtual time belongs to one batch. The parent process
+// deadline must continue to use the non-replaceable platform clock.
+mutable type Batch : time.MonotonicClock, time.WallClock {
+    i64 Domain;
+    mut i64 Position;
+    mut i64 Wall;
+
+    pub mut void Reset() {
+        this.Position = 0i64;
+        this.Wall = 100i64;
+    }
+
+    pub mut time.Instant MonotonicNow() throws time.Error {
+        return time.FromTicks(this.Domain, this.Position, 1000000000i64)?;
+    }
+
+    pub mut time.Timestamp UtcNow() throws time.Error {
+        return time.FromUnixNanoseconds(this.Wall);
+    }
+}
+
+int Trial(mut Batch batch, i64 work) throws time.Error {
+    batch.Reset();
+    let start = time.ReadMonotonic(mut batch)?;
+    let limit = time.DeadlineAfter(start, time.FromNanoseconds(10i64))?;
+    batch.Position = work;
+    batch.Wall -= work;
+    let finish = time.ReadMonotonic(mut batch)?;
+    let wall = time.ReadUtc(mut batch)?;
+    if (wall.Nanoseconds.ToI64() != 100i64 - work) { return 2; }
+    if (limit.Expired(finish)?) { return 1; }
+    return 0;
+}
+
+int Check() throws time.Error {
+    var worker = Batch(1i64, 0i64, 100i64);
+    var other = Batch(2i64, 0i64, 100i64);
+    if (Trial(mut worker, 9i64)? != 0) { return 1; }
+    if (Trial(mut worker, 10i64)? != 1) { return 2; }
+    if (Trial(mut other, 10i64)? != 1) { return 3; }
+    if (Trial(mut worker, 9i64)? != 0) { return 4; }
+    if (Trial(mut other, 9i64)? != 0) { return 5; }
+    let a = time.ReadMonotonic(mut worker)?;
+    let b = time.ReadMonotonic(mut other)?;
+    match (b.Since(a)) {
+        Ok(_) => { return 6; }
+        Err(e) => { if (e != time.Error.DifferentClock) { return 7; } }
+    }
+    return 0;
+}
+
+int Main() {
+    return match (Check()) { Ok(n) => n, Err(_) => 90 };
+}

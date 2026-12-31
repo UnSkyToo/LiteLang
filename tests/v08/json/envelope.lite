@@ -1,0 +1,47 @@
+import std.json;
+import std.fs;
+import std.path;
+
+enum Failure { Data(json.Error), Path(path.PathError), Write(fs.WriteError), Read(fs.FsError) }
+
+bool InvalidSize(ListView<byte> raw, int limit, string code) {
+    return match (PayloadSize(raw, limit)) { Ok(_) => false, Err(e) => At(e, code, 3, 7) };
+}
+
+int SnapshotCases() throws Failure {
+    var builder = SnapshotBuffer(ListBuilder<byte>());
+    let data = Bytes("\"中😀\"\n{\"summary\":1}\n");
+    let original = builder.Capture(data[..], 24)?(Failure.Data);
+    let second = Bytes("0\n");
+    let updated = builder.Capture(second[..], 2)?(Failure.Data);
+    if (PayloadSize(original[..], 24)?(Failure.Data) != 24 ||
+        PayloadSize(updated[..], 2)?(Failure.Data) != 2 || updated[7] != b'0') { return 91; }
+    if (!InvalidSize(original[..30], 24, "size") || !InvalidSize(original[..], 23, "length")) { return 92; }
+    let negative = [b'L', b'J', b'\x01', b'\xFF', b'\xFF', b'\xFF', b'\xFF'];
+    if (!InvalidSize(negative[..], 24, "length")) { return 93; }
+    let stale = [b'L', b'J', b'\x02', b'\x00', b'\x00', b'\x00', b'\x00'];
+    match (PayloadSize(stale[..], 24)) {
+        Ok(_) => { return 94; }
+        Err(e) => { if (!At(e, "version", 0, 3)) { return 95; } }
+    }
+    let file = path.Parse("sample.lj")?(Failure.Path);
+    fs.WriteBytes(file, original[..], fs.WriteMode.CreateNew)?(Failure.Write);
+    // Independent SHA-256 over 4c4a0118000000 followed by the exact 24 bytes.
+    let digest = "e7506598fa35c1c71193a1470efa32984a8e66e09658453d475237db8d415428";
+    if (fs.FileDigest(file)?(Failure.Read) != digest) { return 96; }
+    let disk = fs.ReadBytes(file, 31)?(Failure.Read);
+    let size = PayloadSize(disk[..], 24)?(Failure.Data);
+    var lines = json.NewLines(json.DefaultLimits());
+    var i = 0;
+    while (i < size) {
+        if (disk[i + 7] != data[i]) { return 97; }
+        if (let value = lines.Push(disk[i + 7])?(Failure.Data)) {
+            if (value.Line == 2 && value.Get("summary").AsInt()?(Failure.Data) == 1) {
+                lines.MarkSummary()?(Failure.Data);
+            }
+        }
+        i += 1;
+    }
+    lines.FinishReport()?(Failure.Data);
+    return 0;
+}

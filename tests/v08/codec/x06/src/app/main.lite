@@ -1,0 +1,8 @@
+import model;
+
+string SchemaClash() { return "occupied"; }
+
+int Main() {
+    let item = model.Ticket("ok", true, 2);
+    return item.Count;
+}

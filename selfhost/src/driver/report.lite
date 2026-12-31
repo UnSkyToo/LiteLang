@@ -51,7 +51,7 @@ string ConfigFields(Build build) {
     let mir = r.Value("--mir-opt", "on");
     let locked = r.Has("--locked");
     let config = $"\"profile\":\"{c.Profile}\",\"optimize\":\"{c.Optimize}\",\"platform\":\"{c.Platform}\"";
-    let modes = $"\"no_gc\":{c.NoGc},\"test_runtime\":{probe},\"reproducible\":{repro}";
+    let modes = $"\"no_gc\":{c.NoGc},\"test_runtime\":{probe},\"reproducible\":{repro}" + CoverageConfig(r);
     return $"{config},{modes},\"debug\":\"{debug}\",\"mir_opt\":\"{mir}\",\"linker\":\"{linker}\",\"locked\":{locked},\"emit\":\"{r.Emit()}\"";
 }
 

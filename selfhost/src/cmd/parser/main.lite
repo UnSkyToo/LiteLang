@@ -17,9 +17,9 @@ int OutputFailure(io.OutputError error) {
     };
 }
 
-int InputFailure(io.InputError error) {
+int InputFailure(io.InputError error, encode.Version version) {
     return match (error) {
-        io.InputError.InvalidUtf8(at) => match (encode.InvalidUtf8(at.Start, at.End, at.InputLength)) {
+        io.InputError.InvalidUtf8(at) => match (encode.InvalidUtf8Version(at.Start, at.End, at.InputLength, version)) {
             Ok(status) => status,
             Err(reason) => OutputFailure(reason)
         },
@@ -31,21 +31,30 @@ int InputFailure(io.InputError error) {
     };
 }
 
-int Run(string source) {
+int Run(string source, encode.Version version) {
     var session = ast.NewSession();
     let tree = parse.Parse(source, mut session);
-    return match (encode.WriteTree(tree)) {
+    return match (encode.WriteVersion(tree, version)) {
         Ok(status) => status,
         Err(error) => match (error) {
             encode.Failure.Output(reason) => OutputFailure(reason),
-            encode.Failure.InvalidTree => ToolFailure("invalid parser node ID")
+            encode.Failure.InvalidTree => ToolFailure("invalid parser node ID"),
+            encode.Failure.VersionMismatch => ToolFailure("parser: syntax requires --events-version 4")
         }
     };
 }
 
-int Main() {
+int Main(List<string> args) {
+    var version = encode.Version.Auto;
+    if (args.Count != 0) {
+        if (args.Count != 2 || args[0] != "--events-version" || (args[1] != "3" && args[1] != "4")) {
+            return ToolFailure("usage: parser [--events-version 3|4]");
+        }
+        version = encode.Version.V3;
+        if (args[1] == "4") { version = encode.Version.V4; }
+    }
     return match (io.ReadStdinUtf8()) {
-        Ok(source) => Run(source),
-        Err(error) => InputFailure(error)
+        Ok(source) => Run(source, version),
+        Err(error) => InputFailure(error, version)
     };
 }

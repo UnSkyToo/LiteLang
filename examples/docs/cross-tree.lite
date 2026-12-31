@@ -1,0 +1,20 @@
+import syntax.ast;
+import syntax.scanner;
+
+ast.Tree Make(mut ast.Session session) {
+    var builder = ast.Start(mut session);
+    let root = builder.Add(ast.Node("Name", scanner.Span(0, 1), List<ast.Edge>(), "x", ""));
+    return ast.Finish(move builder, "x", root, false);
+}
+
+int Main() {
+    var session = ast.NewSession();
+    let left = Make(mut session);
+    let right = Make(mut session);
+    if (let foreign = right.Get(left.Root)) { return 1; }
+    if (let local = right.Get(right.Root)) {
+        print(local.Data);
+        return 0;
+    }
+    return 2;
+}

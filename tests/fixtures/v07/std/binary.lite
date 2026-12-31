@@ -1,0 +1,29 @@
+pub enum BinaryError { OutOfBounds }
+
+pub int ReadU16LE(ListView<byte> data, int offset) throws BinaryError {
+    if (offset < 0 || offset > data.Count - 2) { throw BinaryError.OutOfBounds; }
+    return data[offset] + 256 * data[offset + 1];
+}
+
+pub int ReadI32LE(ListView<byte> data, int offset) throws BinaryError {
+    if (offset < 0 || offset > data.Count - 4) { throw BinaryError.OutOfBounds; }
+    var high = data[offset + 3].ToInt();
+    if (high >= 128) { high -= 256; }
+    return ((high * 256 + data[offset + 2]) * 256 + data[offset + 1]) * 256 + data[offset];
+}
+
+pub void AppendI32LE(mut ListBuilder<byte> output, int value) {
+    var remaining = value;
+    var i = 0;
+    while (i < 4) {
+        var low = remaining % 256;
+        if (low < 0) { low += 256; }
+        // 0..255 by construction. Subtraction rounds down even for INT_MIN.
+        match (byte.FromInt(low)) {
+            Ok(part) => { output.Add(part); }
+            Err(_) => { return; }
+        }
+        remaining = (remaining - low) / 256;
+        i += 1;
+    }
+}

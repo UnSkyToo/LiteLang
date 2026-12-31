@@ -1,0 +1,9 @@
+import std.binary;
+
+int Main() {
+    let bytes = [b'A', b'B'];
+    return match (binary.ReadU16LE(bytes[..], 0)) {
+        Ok(value) => value,
+        Err(_) => -1
+    };
+}

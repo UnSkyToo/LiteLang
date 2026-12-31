@@ -1,0 +1,175 @@
+import std.json;
+import std.path;
+import std.fs;
+import std.env;
+import std.io;
+import std.time;
+import protocol;
+
+type Reading {
+    int Answer;
+    i64 Ns;
+    i64 Peak;
+}
+
+type Work {
+    Session Host;
+    Program Base;
+    Program Current;
+    string Id;
+    string Input;
+    int Number;
+
+    Reading Take(int lane, int n, string phase, int? expected) throws Error {
+        var file = this.Base.Exe;
+        if (lane == 2) { file = this.Current.Exe; }
+        let name = $"{this.Number}-{phase}-{lane}";
+        let row = this.Host.Invoke(file, [this.Id, $"{n}", this.Input], name, false)?;
+        let answer = row.Get("answer").AsInt()?(Error.Json);
+        let hz = i64.Parse(row.Get("frequency").AsString()?(Error.Json))?(Error.Number);
+        let ns = i64.Parse(row.Get("ns").AsString()?(Error.Json))?(Error.Number);
+        let peak = i64.Parse(row.Get("peak").AsString()?(Error.Json))?(Error.Number);
+        if (row.Count() != 5 || row.Get("operations").AsInt()?(Error.Json) != n ||
+            hz != this.Host.Start.Frequency() || ns < 0i64 || ns > 30000000000i64 || peak <= 0i64) {
+            throw Error.Invalid($"{name}: incomparable measurement");
+        }
+        if (let wanted = expected) {
+            if (answer != wanted) { throw Error.Invalid($"{name}: expected {wanted}, got {answer}"); }
+        }
+        return Reading(answer, ns, peak);
+    }
+
+    int Calibrate(int expected) throws Error {
+        var n = 1;
+        while (n <= 1048576) {
+            let sample = this.Take(0, n, $"calibrate-{n}", Some(expected))?;
+            if (sample.Ns >= 10000000i64) { return n; }
+            n = n * 2;
+        }
+        throw Error.Invalid("batch too short at iteration limit");
+    }
+
+    string Lane(int lane, int n, List<i64> times, List<i64> peaks) throws Error {
+        var peak = 0i64;
+        var raw = StringBuilder();
+        foreach (let p in peaks) {
+            if (peak != 0i64) { raw.Append(","); }
+            raw.Append($"\"{p}\"");
+            if (p > peak) { peak = p; }
+        }
+        let operations = u64.FromInt(n)?(Error.Number);
+        let top = u64.FromI64(peak)?(Error.Number);
+        let id = path.FileName(this.Host.Dir);
+        let result = protocol.BenchmarkResult(this.Id, id, this.Input, "QPC",
+            this.Host.Start.Frequency(), operations, times, Some(top), true);
+        let record = protocol.WriteBenchmarkResult(result, 1048576)?(Error.Json);
+        let samples = string.From(move raw);
+        return $"{{\"lane\":{lane},\"peakBytes\":[{samples}],\"summary\":{Summary(times)?},\"result\":{record}}}";
+    }
+
+    string Measure() throws Error {
+        let expected = (this.Take(0, 1, "precheck", None)?).Answer;
+        let control = this.Take(1, 1, "precheck", Some(expected))?;
+        let current = this.Take(2, 1, "precheck", Some(expected))?;
+        let n = this.Calibrate(expected)?;
+        var lane = 0;
+        while (lane < 3) {
+            let warm = this.Take(lane, n, "warm", Some(expected))?;
+            lane += 1;
+        }
+        var a = ListBuilder<i64>();
+        var aa = ListBuilder<i64>();
+        var b = ListBuilder<i64>();
+        var pa = ListBuilder<i64>();
+        var paa = ListBuilder<i64>();
+        var pb = ListBuilder<i64>();
+        var order = StringBuilder();
+        var round = 0;
+        while (round < 12) {
+            let seq = Order(round);
+            if (round > 0) { order.Append(","); }
+            order.Append(json.Quote(seq));
+            var slot = 0;
+            while (slot < 3) {
+                lane = seq.ByteAt(slot) - b'0';
+                let sample = this.Take(lane, n, $"sample-{round}-{slot}", Some(expected))?;
+                if (lane == 0) { a.Add(sample.Ns); pa.Add(sample.Peak); }
+                else if (lane == 1) { aa.Add(sample.Ns); paa.Add(sample.Peak); }
+                else { b.Add(sample.Ns); pb.Add(sample.Peak); }
+                slot += 1;
+            }
+            round += 1;
+        }
+        let left = List<i64>.From(move a);
+        let same = List<i64>.From(move aa);
+        let right = List<i64>.From(move b);
+        let p = List<i64>.From(move pa);
+        let q = List<i64>.From(move paa);
+        let r = List<i64>.From(move pb);
+        let timing = Compare(left, same, right, 1000000i64)?;
+        let memory = Compare(p, q, r, 4194304i64)?;
+        let first = this.Lane(0, n, left, p)?;
+        let second = this.Lane(1, n, same, q)?;
+        let third = this.Lane(2, n, right, r)?;
+        let seqs = string.From(move order);
+        let head = $"\"id\":{json.Quote(this.Id)},\"answer\":{expected},\"order\":[{seqs}]";
+        let comparisons = $"\"batchNs\":{timing},\"peakBytes\":{memory}";
+        return $"{{{head},{comparisons},\"lanes\":[{first},{second},{third}]}}";
+    }
+}
+
+string Execute(List<string> args) throws Error {
+    let opts = Parse(args)?;
+    let home = env.CurrentDirectory()?(Error.Env);
+    let windows = env.Get("SystemRoot")?(Error.Env) ?? "";
+    if (windows == "") { throw Error.Invalid("missing SystemRoot"); }
+    let root = Join(Join(home, ".lite")?, "bench-runs")?;
+    fs.EnsureDirectory(Parent(root)?)?(Error.Write);
+    fs.EnsureDirectory(root)?(Error.Write);
+    let temp = fs.CreateTempDirIn(root, "run")?(Error.Temp);
+    let dir = fs.KeepTempDir(move temp)?(Error.Temp);
+    let session = Session(home, dir, time.MonotonicNow()?(Error.Clock), windows);
+    let plan = Build(session, opts)?;
+    let key = Identity(plan, opts)?;
+    let program = Load(dir, plan, true)?;
+    var base = program;
+    if (opts.Baseline != "") { base = Previous(root, opts.Baseline, key)?; }
+    var cases = StringBuilder();
+    var count = 0;
+    foreach (let item in plan.Cases) {
+        if (item.Kind != "bench") { throw Error.Invalid("non-benchmark plan"); }
+        if (opts.Exact != "" && opts.Exact != item.Id) { continue; }
+        let work = Work(session, base, program, item.Id, opts.Input, count);
+        if (count > 0) { cases.Append(","); }
+        cases.Append(work.Measure()?);
+        count += 1;
+    }
+    if (count == 0) { throw Error.Invalid("no matching benchmarks"); }
+    program.Verify()?;
+    base.Verify()?;
+    let remaining = session.Remaining()?;
+    let run = json.Quote(path.FileName(dir));
+    let header = $"\"schema\":\"lite.bench-run/1\",\"runId\":{run},\"key\":\"{key}\"";
+    let pairing = $"\"baseline\":{json.Quote(opts.Baseline)},\"baseProgram\":\"{base.Digest}\",\"baseBytes\":{base.Size}";
+    let current = $"\"snapshot\":{json.Quote(plan.Snapshot)},\"program\":\"{program.Digest}\",\"bytes\":{program.Size}";
+    let scope = "\"peakScope\":\"process-working-set\",\"allocationProbe\":\"not_collected\"";
+    let rows = string.From(move cases);
+    let report = $"{{{header},{pairing},{current},{scope},\"cases\":[{rows}]}}";
+    Save(dir, "result.json", $"{report}\n")?;
+    return report;
+}
+
+int Print(string text, int code) {
+    return match (io.WriteLine(text)) {
+        Ok => match (io.FlushStdout()) { Ok => code, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 1 && args[0] == "--version") { return Print("bench 0.8.0", 0); }
+    return match (Execute(args)) {
+        Ok(report) => Print(report, 0),
+        Err(e) => Print($"{{\"ok\":false,\"error\":{json.Quote(Describe(e))}}}", 2)
+    };
+}

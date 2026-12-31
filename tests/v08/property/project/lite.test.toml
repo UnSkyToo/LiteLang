@@ -1,0 +1,9 @@
+[test]
+root = "tests"
+target = "app"
+
+[integration]
+"integration/property.test.lite" = "checks"
+
+[retry]
+"pv/checks/Fault" = "safe"

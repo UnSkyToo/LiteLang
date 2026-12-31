@@ -6,6 +6,12 @@ import query;
 import rebuild;
 import launcher;
 import json;
+import agent;
+import maintenance;
+import quality;
+import knowledge;
+import doctest;
+import testplan;
 
 int Print(string text, int status) {
     return match (io.WriteLine(text)) {
@@ -16,7 +22,11 @@ int Print(string text, int status) {
 
 int Help(int status) {
     var b = StringBuilder();
-    b.Append("LiteLang 0.7.0  Windows x64\n");
+    b.Append("LiteLang 0.8.0  Windows x64\n");
+    b.Append("lite --version\n");
+    b.Append("Start with lite learn --topic first-program --json, then check and build the file.\n");
+    b.Append("Use the build report's output or outputs[].output after successful publication.\n");
+    b.Append(agent.Help());
     b.Append("lite check FILE.lite [--no-gc] [--json] [--json-version 1|2]\n");
     b.Append("lite api FILE.lite|std.MODULE [--json-version 1|2]\n");
     b.Append("lite build FILE.lite [--backend selfhost] [--test-runtime] [--no-gc]\n");
@@ -90,11 +100,31 @@ int Build(List<string> args) {
     }
 }
 
+bool Includes(List<string> args, string flag) {
+    foreach (let arg in args) { if (arg == flag) { return true; } }
+    return false;
+}
+
 int Main(List<string> args) {
     if (args.Count == 0) { return Help(2); }
     let cmd = args[0];
-    if ((cmd == "--version" || cmd == "-V") && args.Count == 1) { return Print("lite 0.7.0", 0); }
+    if ((cmd == "--version" || cmd == "-V") && args.Count == 1) { return Print("lite 0.8.0", 0); }
     if ((cmd == "--help" || cmd == "-h") && args.Count == 1) { return Help(0); }
+    if (cmd == "capabilities" || cmd == "agent") { return agent.Run(args); }
+    if (cmd == "fmt" || cmd == "lint") { return maintenance.Run(args); }
+    if (cmd == "explain" && args.Count > 1 && args[1].ByteLength == 5 && args[1].ByteAt(0) == b'L' &&
+        !Includes(args,"--project") && !Includes(args,"--diagnostic")) { return maintenance.Run(args); }
+    if (cmd == "diff" || cmd == "arch" || cmd == "quality" ||
+        (cmd == "api" && Includes(args, "--compare"))) { return quality.Run(args); }
+    if (cmd == "learn" || cmd == "spec") { return knowledge.Run(args); }
+    if (cmd == "doc" || (cmd == "test" && Includes(args, "--doc"))) { return doctest.Run(args); }
+    if (cmd == "test-plan") { return testplan.Run(args); }
+    if (cmd == "test" || cmd == "bench") {
+        match (launcher.Downstream(args)) {
+            Ok(status) => { return status; }
+            Err(error) => { return Failure(args, launcher.Describe(error)); }
+        }
+    }
     if (cmd == "check" || cmd == "api") { return inspect.Run(args); }
     if (cmd == "build") { return Build(args); }
     if (cmd == "toolchain") { return driver.Toolchain(args); }

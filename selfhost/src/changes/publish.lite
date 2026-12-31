@@ -252,7 +252,10 @@ string TxLocked(workspace.Snapshot base, workspace.Snapshot candidate, Dictionar
     }
 }
 
-string Publish(workspace.Snapshot base, workspace.Snapshot candidate, Dictionary<string, string> replacements) {
+pub string Publish(workspace.Snapshot base, workspace.Snapshot candidate, Dictionary<string, string> replacements) {
+    if (base.Candidate || base.AnalysisOnly || !candidate.Candidate || candidate.AnalysisOnly) {
+        return "publication requires a disk baseline and a local candidate";
+    }
     match (path.Join(base.Root, "lite-changes.lock")) {
         Err(_) => { return "invalid publication root"; }
         Ok(key) => {

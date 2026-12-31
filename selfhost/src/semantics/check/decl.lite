@@ -153,6 +153,10 @@ void DeclSignature(mut World w, int def, Decl d) {
         Bounds = List<Requirement>.From(move bounds), Implements = List<Ty>.From(move interfaces)
     };
     w.Decls.Set(def, complete);
+    if (d.Node.Kind == "Const") {
+        w.ConstantBodies.Add(def, w.Bodies.Count);
+        w.Bodies.Add(Body(def, At(file, d.Node), d.Node, ty, Unknown(), -1));
+    }
     if (body) {
         let row = w.Bodies.Count;
         w.Functions.Add(def, row);
@@ -188,5 +192,8 @@ void DeclareAll(mut World w) {
         let d = w.Get(id);
         DeclValidate(mut w, id, d);
         DeclContracts(mut w, id, d);
+    }
+    foreach (let id in headers) {
+        if (w.ConstantBodies.ContainsKey(id)) { CheckConstant(mut w, id); }
     }
 }

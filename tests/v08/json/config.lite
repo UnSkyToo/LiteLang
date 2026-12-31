@@ -1,0 +1,76 @@
+import std.toml;
+
+bool Syntax(toml.Error e, string code, int start) {
+    return match (e) { toml.Error.Invalid(issue) => issue.Code == code && issue.Start == start };
+}
+
+bool RejectConfig(string text, string code, int start) {
+    return match (toml.Parse(text)) { Ok(_) => false, Err(e) => Syntax(e, code, start) };
+}
+
+bool RejectLegacy(string text, string code, int start) {
+    return match (toml.ParseManifest(text)) { Ok(_) => false, Err(e) => Syntax(e, code, start) };
+}
+
+bool Policy(string text, string code, int start) throws toml.Error {
+    let result = Project(toml.ParseManifest(text)?);
+    return result.Code == code && result.At == start;
+}
+
+int ConfigCases() throws toml.Error {
+    let old = "\uFEFF#中\r\n[project]\r\nname = \"p\"\r\nsource=\"lib/src\" #x\r\n" +
+              "[targets]\nz=\"cmd.last\"\na=\"cmd.first\"\n[build]\ngc=\"auto\"\nplatform=\"windows-x64\"\n" +
+              "[profile.dev]\noptimize=\"fast-build\"\n[profile.release]\noptimize=\"speed\"";
+    let manifest = toml.ParseManifest(old)?;
+    let name = manifest.Tables[1].Fields[0];
+    if (manifest.Source != old || manifest.Tables[1].Start != 9 || name.Start != 20 ||
+        name.End != 24 || name.Value.Start != 27 || name.Value.End != 30) { return 61; }
+    let project = Project(manifest);
+    if (project.Code != "ok" || project.Targets.Count != 2 || project.Targets[0] != "a" ||
+        project.Targets[1] != "z" || manifest.Tables[2].Fields[0].Name != "z") { return 62; }
+    if (!Policy("[project]\nsource=\"../src\"", "path", 18)? ||
+        !Policy("[targets]\nx=\"std.io\"", "module", 13)? ||
+        !Policy("[project]\nextra=\"x\"", "unknown_key", 10)? ||
+        !Policy("[build]\n", "empty_table", 0)? ||
+        !Policy("[other]", "unknown_table", 0)? ||
+        !Policy("[project]\nname=\"p\"", "missing", 18)?) { return 63; }
+    if (!RejectLegacy("[targets]\n[targets]", "duplicate_table", 10) ||
+        !RejectLegacy("a=\"x\"\na=\"y\"", "duplicate_key", 6) ||
+        !RejectLegacy("a=\"x\"\r", "expected_crlf", 5) ||
+        !RejectLegacy("[project]\nname=\"p\"\r", "expected_crlf", 18) ||
+        !RejectLegacy("a=true", "expected_quoted_value", 2) ||
+        !RejectLegacy("a=\"x", "unterminated_value", 3) ||
+        !RejectLegacy("#\u007F", "control", 1) ||
+        !RejectLegacy("\uFEFF[project]\r\nName=\"bad\"", "invalid_key", 14)) { return 64; }
+    let literal = toml.ParseManifest("name=\"\\n\"")?;
+    if (literal.Tables[0].Fields[0].Value.Text != "\\n") { return 65; }
+
+    let config = toml.Parse("version = 1 # v1\n[[rule]]\nid=\"a#\\n\\u4e2d\\U0001F600\" # !\n" +
+        "modules=[ \"std.io\", \"syntax.ast\", ]\n[[rule]]\nactive=true\nlimit=-9_223_372_036_854_775_808\n" +
+        "[unit]\n\"unit/foo.test.lite\" = \"foo\"\n")?;
+    let rule = config.Tables[1];
+    let second = config.Tables[2];
+    if (config.Tables.Count != 4 || !rule.Repeated || !second.Repeated || rule.Name != "rule" ||
+        rule.Fields[0].Value.Text != "a#\n中😀" || rule.Fields[1].Value.Kind != "array" ||
+        rule.Fields[1].Value.Items[1].Text != "syntax.ast" || second.Fields[0].Value.Kind != "bool" ||
+        second.Fields[1].Value.Text != "-9_223_372_036_854_775_808" ||
+        config.Tables[3].Fields[0].Name != "unit/foo.test.lite") { return 66; }
+    let typed = Project(toml.Parse("[project]\nsource=true")?);
+    if (typed.Code != "type" || typed.At != 17) { return 67; }
+    if (!RejectConfig("[a]\n[[a]]", "duplicate_table", 4) ||
+        !RejectConfig("[[a]]\n[a]", "duplicate_table", 6) ||
+        !RejectConfig("a=1\n[a]", "duplicate_table", 4) ||
+        !RejectConfig("a=1\n\"\\u0061\"=2", "duplicate_key", 4) ||
+        !RejectConfig("a=1.0", "unsupported_value", 2) ||
+        !RejectConfig("a='ok'", "unsupported_value", 2) ||
+        !RejectConfig("a=[[1]]", "unsupported_nested_array", 3) ||
+        !RejectConfig("a.b=1", "unsupported_dotted_key", 1) ||
+        !RejectConfig("[a.b]", "unsupported_dotted_table", 2)) { return 68; }
+    if (!RejectConfig("a=\"\\ud800\"", "scalar", 3) ||
+        !RejectConfig("a=\"\\UFFFFFFFF\"", "scalar", 3) ||
+        !RejectConfig("a=9223372036854775808", "overflow", 2) ||
+        !RejectConfig("a=-9223372036854775809", "overflow", 2) ||
+        !RejectConfig("a=01", "leading_zero", 2) ||
+        !RejectConfig("a=1__0", "integer", 3)) { return 69; }
+    return 0;
+}

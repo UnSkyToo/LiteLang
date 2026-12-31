@@ -1,0 +1,31 @@
+// PCG XSH RR 64/32, initial state 42 and stream 54.
+// Independent output vector, starting after both initialization steps.
+const u64 Step = 6_364_136_223_846_793_005u64;
+const u64 Increment = (54u64 << 1) | 1u64;
+const u64 Initial = (Increment + 42u64).WrappingMul(Step).WrappingAdd(Increment);
+
+u32 Output(u64 old) throws NumericError {
+    let word = u32.LowBits(((old >> 18) ^ old) >> 27);
+    let rotation = int.FromU64(old >> 59)?;
+    return (word >> rotation) | (word << ((32 - rotation) & 31));
+}
+
+int Main() {
+    if (Initial != 1_753_877_967_969_059_832u64) { return 1; }
+    let expected = [0xa15c02b7u32, 0x7b47f409u32, 0xba1d3330u32,
+                    0x83d2f293u32, 0xbfa4784bu32, 0xcbed606eu32];
+    var state = Initial;
+    var i = 0;
+    foreach (let item in expected) {
+        match (Output(state)) {
+            Ok(word) => { if (word != item) { return 10 + i; } }
+            Err(_) => { return 2; }
+        }
+        state = state.WrappingMul(Step).WrappingAdd(Increment);
+        i += 1;
+    }
+    let ticks = 9_230_000_000i64;
+    let ns = (ticks / 10_000_000i64) * 1_000_000_000i64;
+    if (ns != 923_000_000_000i64 || i != 6) { return 3; }
+    return 0;
+}

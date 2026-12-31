@@ -86,6 +86,7 @@ pub string Code(check.Issue issue) {
 pub string Reason(check.Issue issue) {
     let code = Code(issue);
     let reason = issue.Reason;
+    if (code == "E0007" && reason == "shift_out_of_range") { return reason; }
     if (code == "E0301") { return "integer_overflow"; }
     if (code == "E0302") { return "division_by_zero"; }
     if (code == "E1002") {
@@ -115,6 +116,12 @@ string DetailReason(workspace.Snapshot snap, check.Issue issue) {
 }
 
 string Phase(workspace.Snapshot snap, check.Issue issue, string code, bool v2) {
+    if (code == "E0011" || code == "E0012" || code == "E0013" || code == "E0014" || code == "E0015") {
+        return "lexer";
+    }
+    if (code == "E0007" && issue.Reason == "shift_out_of_range") { return "type"; }
+    if (code == "E1901" || code == "E1902" || code == "E1903" || code == "E1904" ||
+        code == "E1905" || code == "E1906") { return "name"; }
     if (code == "E0005" || code == "E0006" || (v2 && code == "E0007")) { return "parser"; }
     if (code == "E0000" || code == "E0001" || code == "E0002" || code == "E0003" ||
         code == "E0004" || code == "E0009" || (v2 && code == "E0010")) { return "lexer"; }

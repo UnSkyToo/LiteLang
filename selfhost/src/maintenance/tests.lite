@@ -1,0 +1,99 @@
+import syntax.ast;
+import syntax.parse;
+import semantics.source;
+import semantics.check;
+
+// The test planner has validated the same function signature, every
+// generated argument and every case name before this projection is used.
+// Compare the entire vector, including the expected result. Prefix lengths
+// prevent a string containing separators from changing tuple boundaries.
+string CaseKey(ast.Tree tree, ast.Node row) {
+    var key = StringBuilder();
+    foreach (let edge in row.Children) {
+        let arg = check.Child(tree, edge.Child);
+        let value = check.Part(tree,arg,"value");
+        var data = value.Data;
+        if (value.Kind == "Unary") {
+            let operand = check.Part(tree,value,"operand");
+            if (value.Data != "-" || operand.Kind != "Integer") { return ""; }
+            data = "-" + check.CoreIntegerDecimal(operand.Data);
+        } else if (value.Kind == "Integer") { data = check.CoreIntegerDecimal(data); }
+        else if (value.Kind != "String" && value.Kind != "Boolean" && value.Kind != "Byte" &&
+                 value.Kind != "Char" && value.Kind != "Null") { return ""; }
+        key.Append($"{value.Kind}:{data.ByteLength}:{data}");
+    }
+    return string.From(move key);
+}
+
+bool ContextEqual(check.World w, int file, ast.Node node) {
+    if (let call = check.ViewCall(w,check.At(file,node))) {
+        if (!call.Valid || call.Def < 0 || check.ViewKind(w,call.Def) != "method" ||
+            check.ViewName(w,call.Def) != "Equal") { return false; }
+        let owner = check.ViewDeclAt(w,call.Def).Owner;
+        let at = check.ViewLocation(w,call.Def);
+        return owner >= 0 && check.ViewName(w,owner) == "Context" &&
+               check.ViewProject(w).Files[at.File].Module == "std.test";
+    }
+    return false;
+}
+
+void Assertions(check.World w, int file, ast.Tree tree, ast.Node node, mut ListBuilder<Finding> rows) {
+    if (node.Kind == "Call" && node.Children.Count == 3 && ContextEqual(w,file,node)) {
+        let a = check.Part(tree,check.Child(tree,node.Children[1].Child),"value");
+        let b = check.Part(tree,check.Child(tree,node.Children[2].Child),"value");
+        if (SameValue(w,file,a,b)) {
+            rows.Add(Finding("L4002",b.Location.Start,b.Location.End,a.Location.Start));
+        }
+    }
+    foreach (let edge in node.Children) {
+        Assertions(w,file,tree,check.Child(tree,edge.Child),mut rows);
+    }
+}
+
+List<Finding> TestRows(check.World w, int file, string raw) throws source.SourceError {
+    var session = ast.NewSession();
+    let tree = parse.Parse(raw,mut session);
+    if (tree.Truncated || tree.ErrorCount() > 0) { throw source.SourceError.Failure("invalid test syntax"); }
+    var rows = ListBuilder<Finding>();
+    let root = check.Child(tree,tree.Root);
+    foreach (let edge in root.Children) {
+        let decl = check.Child(tree,edge.Child);
+        if (decl.Kind != "Function" || decl.Flags != "test") { continue; }
+        var seen = DictionaryBuilder<string,int>();
+        foreach (let member in decl.Children) {
+            if (member.Role != "case") { continue; }
+            let row = check.Child(tree,member.Child);
+            let key = CaseKey(tree,row);
+            if (key == "") { throw source.SourceError.Failure("unanalysed test input"); }
+            if (let prior = seen.TryGet(key)) {
+                rows.Add(Finding("L4001",row.Location.Start,row.Location.End,prior));
+            } else { seen.Add(key,row.Location.Start); }
+        }
+        let name = Lower(check.Part(tree,decl,"name").Data);
+        if (!Contains(name,"reflexiv")) {
+            Assertions(w,file,tree,check.Part(tree,decl,"body"),mut rows);
+        }
+    }
+    return List<Finding>.From(move rows);
+}
+
+void TestFindings(source.Project project, Dictionary<string,string> origins,
+                  Dictionary<string,string> inputs, string target, mut ListBuilder<string> findings)
+    throws source.SourceError
+{
+    let w = check.Analyze(project,false,false);
+    Ready(w)?;
+    var i = 0;
+    var count = 0;
+    foreach (let file in project.Files) {
+        if (let path = origins.TryGet(file.Path)) {
+            if (let raw = inputs.TryGet(path)) {
+                let rows = TestRows(w,i,raw)?;
+                foreach (let hit in rows) { findings.Add(Report(hit,path,[target])?); }
+                count += 1;
+            } else { throw source.SourceError.Failure($"missing test source {path}"); }
+        }
+        i += 1;
+    }
+    if (count != origins.Count) { throw source.SourceError.Failure("incomplete test projection"); }
+}

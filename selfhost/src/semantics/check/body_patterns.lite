@@ -128,6 +128,9 @@ BodyPattern BodyVariant(mut World w, int file, ast.Node pattern, Ty subject, Ty 
     if (!exact || count != info.Args.Count) {
         w.Error(at, "E0702", "pattern_type_arguments", Absent());
     }
+    if (info.Name == "NumericError" && (path == "NumericError.Invalid" || path == "NumericError.Overflow")) {
+        return BodyPattern(path, Unknown(), true);
+    }
     if ((info.Name == "Option" || info.Name == "InsertResult") && info.Args.Count == 1) {
         let hasValue = path == "Option.Some" || path == "InsertResult.Existing";
         let empty = path == "Option.None" || path == "InsertResult.Inserted";
@@ -213,7 +216,7 @@ bool BodyMatch(mut World w, mut BodyScope scope, ast.Node node, bool reachable) 
     }
     let info = w.Types.Get(subject.Type);
     let result = Known(failure);
-    let builtin = info.Name == "Option" || info.Name == "InsertResult";
+    let builtin = info.Name == "NumericError" || info.Name == "Option" || info.Name == "InsertResult";
     let enumeration = w.Kind(info.Def) == "enum";
     if (Known(subject.Type) && !result && !builtin && !enumeration) {
         w.Error(site, "E0702", "match_requires_enum", Absent());

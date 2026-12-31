@@ -16,7 +16,9 @@ LiteLang v0.7.0 已实现完整工具链，见[实测与放行边界](docs/exper
 
 [v0.5.0](docs/design/v0.5.0/README.md) 的决策 0033–0040、[语言规则](docs/design/v0.5.0/language.md)与[迁移清单](docs/design/v0.5.0/migration.md)是现有语言基线。类型与实例身份限于同一快照。分别验证所属类型和方法实参、全部契约来源、具体调用边、捕获权限、循环回边与退出清理。用 [batch.lite 的完整示例](docs/design/v0.5.0/README.md)核对调用、反例与原生行为。
 
-本轮按 [v0.7.0 开工方案](docs/design/v0.7.0/README.md)、[决策 0078](docs/decisions/0078-self-hosting-release-scope.md) 和[整合契约](docs/design/v0.7.0/integration.md)实施。按 [M0–M5 分工](docs/design/v0.7.0/implementation.md)与 [A01–A36 验收](docs/design/v0.7.0/acceptance.md)定位任务。X01–X03 单列，P2 只作后续设计。区分规划、实现和实测结果。
+本轮按 [v0.8.0 开工方案](docs/design/v0.8.0/README.md)、[决策 0079](docs/decisions/0079-ai-maintenance-release-scope.md)和[整合契约](docs/design/v0.8.0/integration.md)实施。按 [M0–M7 分工](docs/design/v0.8.0/implementation.md)与 [A01–A64 验收](docs/design/v0.8.0/acceptance.md)定位任务。X01–X12 单列，P2 只作后续设计。区分规划、实现和实测结果。
+
+以 v0.7.0 正式包为 C0。启动核心、准备器和必经依赖只用前版支持的能力，新语言由 C1 起消费。保留上版的[离线重建规则](docs/design/v0.7.0/rebuild.md)，本轮另核对 C0、阶段锁和下游工具。各线临时工作放在 `target/v08/<工作线>/<任务>/<运行号>`。只读已交接的材料，开发与[新会话评估](docs/design/v0.8.0/ai-evaluation.md)隔离，禁止扫描私有题库、答案和其他任务的副本。
 
 [v0.6.0](docs/design/v0.6.0/README.md) 和决策 0041–0050 保留为原生生成基线。`2bbf492` 的 9,747 处补全只对应四目标冻结输入。`5593cf4` 的 127 份工程源码、135 份合并输入和 16,964 处补全只对应五目标。增加 `lite = "cmd.lite"` 后须重新清点每个目标、合并工程和调用边。
 
@@ -24,7 +26,7 @@ LiteLang v0.7.0 已实现完整工具链，见[实测与放行边界](docs/exper
 - 完整入口和最小入口复用分析、验证及发射代码。检查 `cmd.checker` 和 `cmd.resolver` 不依赖 `backend`。按六目标清单跟踪源码、目录、缺失输入、内存候选、真实调用者和工作量。快照内的类型和实例编号不可跨会话授权。
 - 同一 S 在分开的空目录、关闭缓存和独立审计下完成 C0 → C1 → C2 → C3。保留失败后首次差异，另验真实编译器变体、恢复、解包复建及整版回退。不得混用不同输入的通过状态。切换前参阅[迁移手册](docs/design/v0.7.0/migration.md)。
 
-修改可导入的 `std/*.lite` 后运行 `python -I tools/embed_std.py` 同步标准库原文。语法、绑定或检查改动要同时复核 Rust、LiteLang 和独立手写期望。
+修改可导入的 `std/*.lite` 后运行 `python -I tools/embed_std.py` 同步标准库原文。语法、绑定或检查改动要同时复核 Rust、LiteLang 和独立手写期望。Rust 只做共同子集对照，读取 `tests/fixtures/v07/std` 的冻结原文。开发者不得访问 `.v08-evidence` 中的私有留出、正式答卷或评分材料。只允许本轮获得明确分工的保管和独立复核者访问对应批次。
 
 - 对照词法 v1、[语法事件约定](docs/design/v0.3.0/protocol.md)的 [v2](tests/v03_protocol/nodes-v2.txt) 历史投影和 [v3](tests/v03_protocol/nodes-v3.txt) 新节点、[名称事件 v1](docs/design/v0.4.0/events.md) 与[类型事件 v1](tests/checker/protocol.md)。保持原始 UTF-8 字节半开区间，名称阶段的 `deferred` 成员留给检查阶段补全。
 - [独立 checker](docs/design/v0.5.0/checker.md) 直接读清单、源码和同版内嵌标准库。分别检查各目标及其合并结果，核对明细和 `--count-only` 汇总。不可调用其他前端或载入预生成答案。`checker-reference.exe` 仅作测试对照。本版开发包的检查、查询、重构和原生生成由 LiteLang 实现的 `lite.exe` 承担。
@@ -49,7 +51,7 @@ LiteLang v0.7.0 已实现完整工具链，见[实测与放行边界](docs/exper
 
 ## 交付前
 
-- 运行 `cargo test --locked`。原生验证和发布检查见[项目首页](README.md)和[当版验收清单](docs/design/v0.7.0/acceptance.md)。原生工具在 `target/toolchain`，修改运行库后用 `tools/setup-runtime.ps1` 重建四份归档。保留 `target/llvm` 作旧版对照。并行任务共用默认 `target`，可设 `CARGO_BUILD_JOBS=2`、`RUST_TEST_THREADS=2`，临时产物分放 `target/v07/<工作线>/<任务>/<运行号>`。分工验证时由集成负责人统一跑全套并生成发布报告。
+- 运行 `cargo test --locked`。原生验证和发布检查见[项目首页](README.md)和[当版验收清单](docs/design/v0.8.0/acceptance.md)。原生工具在 `target/toolchain`，修改运行库后用 `tools/setup-runtime.ps1` 重建四份归档。保留 `target/llvm` 作旧版对照。并行任务共用默认 `target`，可设 `CARGO_BUILD_JOBS=2`、`RUST_TEST_THREADS=2`。分工验证时由集成负责人统一跑全套并生成发布报告。
 - 文档变更检查源码和解压目录两处的相对链接、示例字节、命令坐标及状态标注。`cargo test --locked --test docs` 定向核对示例，`python -I tools/check_delivery.py` 检查工作区，最终包再加 `--packages`。
 - 用 `git status --short --untracked-files=all` 清点文件，逐份审查 `git diff`、`git diff --cached` 和未跟踪文件。运行 `git diff --check` 和 `git diff --cached --check`。这两条命令都不覆盖未跟踪文件。保留他人改动，提交、打标签和推送分别按授权执行。
 - 说明实际做过的检查、没有验证的假设和剩余风险。实验计划与实测结果分开写。

@@ -49,8 +49,8 @@ bool ViewRequires(World w, Ty t, int depth, mut ViewProof proof, mut SetBuilder<
             }
             return true;
         }
-        return name == "int" || name == "bool" || name == "byte" || name == "char" ||
-               name == "string" || (!proof.Key && (name == "ByteError" || name == "ScalarError"));
+        return IntegerType(name) || name == "bool" || name == "char" ||
+               name == "string" || (!proof.Key && (name == "NumericError" || name == "ByteError" || name == "ScalarError"));
     }
     if (w.Kind(info.Def) == "type_parameter") {
         required.Add(info.Def);

@@ -1,0 +1,55 @@
+import std.io;
+import std.random;
+
+random.Identity CaseId(string key) {
+    let id = random.Identity(random.Seed(42u64), random.Purpose.Input, "demo", "sort.Less", "行", "v1", 0u64);
+    if (key == "2") { return id with { Purpose = random.Purpose.Schedule }; }
+    if (key == "3") { return id with { Purpose = random.Purpose.Mutation }; }
+    if (key == "4") { return id with { Purpose = random.Purpose.BenchInput }; }
+    if (key == "5") { return id with { Purpose = random.Purpose.BenchOrder }; }
+    if (key == "6") { return id with { Sample = 1u64 }; }
+    if (key == "7") { return id with { Project = "ab", Name = "c", Row = "" }; }
+    if (key == "8") { return id with { Project = "a", Name = "bc", Row = "" }; }
+    if (key == "9") {
+        return id with { Root = random.Seed(0xffffffffffffffffu64), Name = "sort\0Less",
+                         Generator = "v2", Sample = 0xffffffffffffffffu64 };
+    }
+    return id;
+}
+
+int Run(List<string> args) throws random.RandomError {
+    var parent = random.FromSeed(random.Seed(42u64));
+    foreach (let key in args) {
+        if (key.ByteLength != 1 || key.ByteAt(0) < b'1' || key.ByteAt(0) > b'9') { return 1; }
+        let id = CaseId(key);
+        let stream = random.Derive(id)?;
+        if (stream.Identity.Row != id.Row || stream.Identity.Sample != id.Sample ||
+            stream.Identity.Root.Value != id.Root.Value || stream.Identity.Name != id.Name) {
+            return 2;
+        }
+        var first = stream.Open();
+        var second = stream.Open();
+        let a = first.NextU32();
+        let b = first.NextU32();
+        if (key == "1") {
+            let extra = first.NextU32();
+            if (extra != 2817338756u32) { return 3; }
+        }
+        if (second.NextU32() != a || second.NextU32() != b) { return 4; }
+        let line = $"{key} {stream.Digest} {stream.State} {stream.Sequence} {a} {b}";
+        match (io.WriteLine(line)) {
+            Ok => {}
+            Err(_) => { return 5; }
+        }
+    }
+    if (parent.NextU32() != 0xa15c02b7u32) { return 6; }
+    return 0;
+}
+
+int Main(List<string> args) {
+    if (args.Count == 0) { return 7; }
+    return match (Run(args)) {
+        Ok(code) => code,
+        Err(_) => 8
+    };
+}

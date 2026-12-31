@@ -1,0 +1,8 @@
+int Divide(int divisor) {
+    return 1 / divisor;
+}
+
+int Main() {
+    print("before");
+    return Divide(0);
+}

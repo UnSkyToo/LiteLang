@@ -93,7 +93,7 @@ int Verify(List<string> args, bool json) {
 }
 
 pub int Run(List<string> args) {
-    if (args.Count == 1 && args[0] == "--version") { return Print("native 0.7.0", 0); }
+    if (args.Count == 1 && args[0] == "--version") { return Print("native 0.8.0", 0); }
     var json = false;
     foreach (let arg in args) {
         if (arg == "--json") { json = true; }

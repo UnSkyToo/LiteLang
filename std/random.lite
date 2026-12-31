@@ -1,0 +1,220 @@
+import std.binary;
+import std.fs;
+
+// Deterministic test and benchmark inputs. Never use these streams for secrets.
+pub type Seed {
+    pub constructor;
+    pub u64 Value;
+}
+
+pub enum SeedError { System(int) }
+
+u64 RawSeed() throws SeedError;
+
+/// Save the returned seed and plan before drawing any samples.
+pub Seed FromSystem() throws SeedError {
+    return Seed(RawSeed()?);
+}
+
+pub enum RandomError { Stream, Range, Probability, Count, Identity, TooLarge, Digest(fs.FsError) }
+
+u64 Advance(u64 state, u64 increment) {
+    return state.WrappingMul(6364136223846793005u64).WrappingAdd(increment);
+}
+
+// setseq/1 discards two outputs. Advancing zero first gives increment.
+Rng Initialize(u64 seed, u64 sequence) {
+    let increment = (sequence << 1) | 1u64;
+    return Rng(Advance(increment.WrappingAdd(seed), increment), increment);
+}
+
+/// PCG XSH-RR 64/32 with a 63-bit stream number. Refuse aliases.
+pub Rng Pcg32V1(u64 seed, u64 sequence) throws RandomError {
+    if (sequence > 0x7fffffffffffffffu64) { throw RandomError.Stream; }
+    return Initialize(seed, sequence);
+}
+
+pub Rng FromSeed(Seed seed) {
+    return Initialize(seed.Value, 54u64);
+}
+
+/// Mutating draws require exclusive access. Pass ownership with move.
+pub unique mutable type Rng {
+    mut u64 State;
+    u64 Increment;
+
+    pub mut u32 NextU32() {
+        let old = this.State;
+        this.State = Advance(old, this.Increment);
+        let word = u32.LowBits(((old >> 18) ^ old) >> 27);
+        let rotation = int.LowBits(old >> 59);
+        return (word >> rotation) | (word << ((32 - rotation) & 31));
+    }
+
+    /// Consume two fresh words, low half first.
+    pub mut u64 NextU64() {
+        let low = this.NextU32().ToU64();
+        return low | (this.NextU32().ToU64() << 32);
+    }
+
+    pub mut byte NextByte() {
+        return byte.LowBits(this.NextU32());
+    }
+
+    pub mut bool NextBool() {
+        return (this.NextU32() & 1u32) != 0u32;
+    }
+
+    // reject-high/1. Invariant 1 <= span <= 2^32. The cutoff may equal 2^32.
+    mut i64 Below(i64 span) {
+        let cutoff = (4294967296i64 / span) * span;
+        var word = this.NextU32().ToI64();
+        while (word >= cutoff) {
+            word = this.NextU32().ToI64();
+        }
+        return word % span;
+    }
+
+    /// Uniform over [min,max). Invalid ranges leave the state untouched.
+    pub mut int NextInt(int min, int max) throws RandomError {
+        if (min >= max) { throw RandomError.Range; }
+        let start = min.ToI64();
+        // The sum fits int even when the span does not.
+        return int.LowBits(start + this.Below(max.ToI64() - start));
+    }
+
+    /// Invalid and deterministic probabilities consume no words.
+    pub mut bool Chance(int p, int q) throws RandomError {
+        if (q <= 0 || p < 0 || p > q) { throw RandomError.Probability; }
+        if (p == 0) { return false; }
+        if (p == q) { return true; }
+        return this.Below(q.ToI64()) < p.ToI64();
+    }
+
+    pub mut int ChooseIndex(int count) throws RandomError {
+        if (count <= 0) { throw RandomError.Count; }
+        return int.LowBits(this.Below(count.ToI64()));
+    }
+
+    /// In-place descending Fisher-Yates. Empty and singleton inputs draw nothing.
+    pub mut void Shuffle<T>(mut ListBuilder<T> items) throws RandomError {
+        var end = items.Count;
+        while (end > 1) {
+            let index = this.ChooseIndex(end)?;
+            end -= 1;
+            if (index != end) {
+                let a = items[index];
+                let b = items[end];
+                items.Set(end, a);
+                items.Set(index, b);
+            }
+        }
+    }
+}
+
+pub enum Purpose { Input, Schedule, Mutation, BenchInput, BenchOrder }
+
+/// Stable logical coordinates. Row is empty for a case without a named row.
+pub type Identity {
+    pub constructor;
+    pub Seed Root;
+    pub Purpose Purpose;
+    pub string Project;
+    pub string Name;
+    pub string Row;
+    pub string Generator;
+    pub u64 Sample;
+}
+
+/// Keep Identity and the original input bytes for replay. State and Sequence
+/// are initialization parameters, never a unique case identifier.
+pub type Stream {
+    pub Identity Identity;
+    pub string Digest;
+    pub u64 State;
+    pub u64 Sequence;
+
+    pub Rng Open() {
+        return Initialize(this.State, this.Sequence);
+    }
+}
+
+byte PurposeTag(Purpose purpose) {
+    return match (purpose) {
+        Purpose.Input => 1u8,
+        Purpose.Schedule => 2u8,
+        Purpose.Mutation => 3u8,
+        Purpose.BenchInput => 4u8,
+        Purpose.BenchOrder => 5u8
+    };
+}
+
+void AppendUtf8(mut ListBuilder<byte> bytes, string value) {
+    var i = 0;
+    while (i < value.ByteLength) {
+        bytes.Add(value.ByteAt(i));
+        i += 1;
+    }
+}
+
+void AppendField(mut ListBuilder<byte> bytes, byte tag, string value) {
+    bytes.Add(tag);
+    // ByteLength is non-negative. Its LE encoding is also the u32 length.
+    binary.AppendI32LE(mut bytes, value.ByteLength);
+    AppendUtf8(mut bytes, value);
+}
+
+List<byte> Encode(Identity id) throws RandomError {
+    if (id.Project == "" || id.Name == "" || id.Generator == "") {
+        throw RandomError.Identity;
+    }
+    // 13 domain bytes, 7 tags, 2 u64s, a purpose byte and 4 lengths.
+    let size = 53i64 + id.Project.ByteLength.ToI64() + id.Name.ByteLength.ToI64() +
+               id.Row.ByteLength.ToI64() + id.Generator.ByteLength.ToI64();
+    if (size > 2147483647i64) { throw RandomError.TooLarge; }
+    var bytes = ListBuilder<byte>();
+    AppendUtf8(mut bytes, "lite.random/1");
+    bytes.Add(1u8);
+    binary.AppendU64LE(mut bytes, id.Root.Value);
+    bytes.Add(2u8);
+    bytes.Add(PurposeTag(id.Purpose));
+    AppendField(mut bytes, 3u8, id.Project);
+    AppendField(mut bytes, 4u8, id.Name);
+    AppendField(mut bytes, 5u8, id.Row);
+    AppendField(mut bytes, 6u8, id.Generator);
+    bytes.Add(7u8);
+    binary.AppendU64LE(mut bytes, id.Sample);
+    return List<byte>.From(move bytes);
+}
+
+// BytesDigest returns 64 lowercase hex digits. Decode bytes in reverse order
+// within each 8-byte little-endian word, preserving each nibble pair.
+u64 Nibble(byte c) {
+    if (c <= b'9') { return c.ToU64() - 48u64; }
+    return c.ToU64() - 87u64;
+}
+
+u64 Word(string digest, int offset) {
+    var value = 0u64;
+    var i = offset + 16;
+    while (i > offset) {
+        i -= 2;
+        let high = Nibble(digest.ByteAt(i));
+        let low = Nibble(digest.ByteAt(i + 1));
+        value = (value << 8) | (high << 4) | low;
+    }
+    return value;
+}
+
+/// Derive once per logical sample. Allocates the tagged UTF-8 tuple and digest.
+/// Opening the stream again restarts it without consuming any parent state.
+pub Stream Derive(Identity id) throws RandomError {
+    let bytes = Encode(id)?;
+    match (fs.BytesDigest(bytes[..])) {
+        Err(error) => { throw RandomError.Digest(error); }
+        Ok(digest) => {
+            let sequence = Word(digest, 16) & 0x7fffffffffffffffu64;
+            return Stream(id, digest, Word(digest, 0), sequence);
+        }
+    }
+}

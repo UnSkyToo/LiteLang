@@ -1,0 +1,3 @@
+pub interface A { int Read(); }
+pub interface B { int Read(); }
+pub int Read<T>(T source) where T : A, B { return source.Read(); }

@@ -236,7 +236,8 @@ ast.Node? Part(ast.Tree tree, ast.Node node, string role) {
 }
 
 bool Builtin(string text) {
-    return text == "byte" || text == "char" || text == "int" || text == "bool" ||
+    return text == "i32" || text == "u8" || text == "i64" || text == "u32" || text == "u64" ||
+           text == "NumericError" || text == "byte" || text == "char" || text == "int" || text == "bool" ||
            text == "string" || text == "void" || text == "this" || text == "print" ||
            text == "StringBuilder" || text == "StringView" || text == "Shared" ||
            text == "ByteError" || text == "ScalarError" || text == "List" ||

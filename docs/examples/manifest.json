@@ -1,0 +1,13 @@
+{
+  "schema": "lite.doc-examples/1",
+  "examples": [
+    {"id":"binary.read-u16","symbol":"std.binary.ReadU16LE","file":"read-u16.lite","digest":"b697422c439f7ac95e214d277211fc23953a6048b4709798a562ebfee429f09a","mode":"run","fold":[20,249],"expect":{"exit":0,"stdout":"4660 65298\n-1 -1\n","stderr":""}},
+    {"id":"binary.subview","symbol":"std.binary.ReadU16LE","file":"subview.lite","digest":"34ddc5bf192f24eaa8ed5b1f3dbb6b26c6772370f160f728be0dfad0a718f563","mode":"run","expect":{"exit":0,"stdout":"16961 0 -1 -1\n","stderr":""}},
+    {"id":"binary.unhandled","symbol":"std.binary.ReadU16LE","file":"unhandled.lite","digest":"54dc9de818ab2baea15ebd37bd06b6b8166de75be75ab4c533d9b2adc679f439","mode":"compile_fail","expect":{"rule":"errors.unhandled-call","phase":"type","code":"E0801","reason":"unhandled_error","start":73,"end":103,"anchor":"binary.ReadU16LE(bytes[..], 0)","callee":"std.binary.ReadU16LE"}},
+    {"id":"ast.cross-tree","symbol":"syntax.ast.Tree.Get","file":"cross-tree.lite","digest":"6d0e2bcdabdd6d245e9bddceaa25bfa3d412060fb8447b5c97944afaac8a6c57","mode":"run","expect":{"exit":0,"stdout":"x\n","stderr":""}},
+    {"id":"arithmetic.divide","symbol":"arithmetic.divide","file":"divide.lite","digest":"ade5a5a422db7c2db537904a9190e96e7efb0f8b7ae0e233bdf17472fc3379a8","mode":"trap","expect":{"exit":1,"stdout":"before\n","stderr":"lite: src/main/main.lite:2:12: division by zero\r\n"}},
+    {"id":"binary.checked","symbol":"std.binary.ReadU16LE","file":"checked.lite","digest":"934e3a07a5b242b11285c2814ed7a8d8c68425e79a4dde3189a7038b84933259","mode":"check","expect":{"diagnostics":[]}},
+    {"id":"io.linked","symbol":"std.io.WriteLine","file":"linked.lite","digest":"c8da01883e2bfe9cd70dbb39750e3ba08017ad4528a5205aff4400d19f50beff","mode":"build","expect":{"publication":"published"}},
+    {"id":"binary.boundary","symbol":"std.binary.ReadU16LE","file":"boundary.txt","digest":"f3bcf2fc2cfc89004e1121da2c32c9ae7ff72cb0baf96365b3b51b257447c310","mode":"illustrative","expect":{"scope":"caller convention only"}}
+  ]
+}

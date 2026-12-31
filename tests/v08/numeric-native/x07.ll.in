@@ -1,0 +1,30 @@
+target triple = "x86_64-pc-windows-msvc"
+
+; Experimental only. Check mixed Win64 integer/FP register positions and stack.
+define double @sample(i16 %low, double %first, i64 %count, double %second, double %last) {
+  %u = uitofp i16 %low to double
+  %n = sitofp i64 %count to double
+  %a = fsub double %first, %second
+  %b = fadd double %a, %u
+  %c = fadd double %b, %n
+  %d = fadd double %c, %last
+  ret double %d
+}
+
+define double @from_unsigned(i64 %value) {
+  %f = uitofp i64 %value to double
+  ret double %f
+}
+
+define double @negative_zero() {
+  ret double -0.0
+}
+
+define double @tiny() {
+  ret double 0x0000000000000001
+}
+
+define i16 @read_word(ptr %input) {
+  %v = load i16, ptr %input, align 1
+  ret i16 %v
+}

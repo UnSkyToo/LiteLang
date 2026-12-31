@@ -34,6 +34,10 @@ int MTag(check.CoreInput w, check.Ty t, string name) {
             if (name == "None" || name == "null") { return 0; }
             if (name == "Some") { return 1; }
         }
+        if (info.Name == "NumericError") {
+            if (name == "Invalid") { return 0; }
+            if (name == "Overflow") { return 1; }
+        }
         if (info.Name == "InsertResult") {
             if (name == "Inserted") { return 0; }
             if (name == "Existing") { return 1; }

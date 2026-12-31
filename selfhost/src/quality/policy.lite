@@ -1,0 +1,163 @@
+import json;
+import semantics.source;
+import std.fs;
+import workspace;
+
+type Rule { string Id; List<string> Modules; string Kind; List<string> Values; }
+type Waiver { string Review; string Row; }
+type Policy { List<Rule> Rules; Dictionary<string, Waiver> Exceptions; }
+type Controls { string? Arch; string? Quality; }
+
+string? Read(workspace.Snapshot snap, string name) throws source.SourceError {
+    let file = source.Absolute(snap.Root, name)?;
+    match (fs.IsReparsePoint(file)) {
+        Ok(link) => { if (link) { throw source.SourceError.Failure($"refusing policy link {name}"); } }
+        Err(error) => {
+            match (error) {
+                fs.FsError.NotFound(_) => { return None; }
+                fs.FsError.Denied(_) => { throw source.Failure(name, error); }
+                fs.FsError.WrongKind(_) => { throw source.Failure(name, error); }
+                fs.FsError.InvalidUtf8(_) => { throw source.Failure(name, error); }
+                fs.FsError.TooLarge(_) => { throw source.Failure(name, error); }
+                fs.FsError.InvalidLimit(_) => { throw source.Failure(name, error); }
+                fs.FsError.System(_) => { throw source.Failure(name, error); }
+                fs.FsError.InvalidName => { throw source.Failure(name, error); }
+            }
+        }
+    }
+    match (fs.ReadUtf8(file, 65536)) {
+        Ok(text) => { return Some(text); }
+        Err(error) => { throw source.Failure(name, error); }
+    }
+}
+
+Controls Settings(workspace.Snapshot snap) throws source.SourceError {
+    return Controls(Read(snap, "lite.arch.toml")?, Read(snap, "lite.quality.toml")?);
+}
+
+List<Rule> Official() {
+    return [
+        Rule("scanner.imports", ["syntax.scanner"], "allow_direct", ["std.ascii"]),
+        Rule("scanner.output", ["syntax.scanner"], "forbid_effects", ["stdout", "stderr"]),
+        Rule("frontend.platform", ["syntax.scanner", "syntax.ast", "syntax.parse"],
+             "forbid_transitive", ["driver", "backend", "std.process", "std.fs"]),
+        Rule("checker.independence", ["cmd.checker", "cmd.resolver"], "forbid_transitive", ["backend"])
+    ];
+}
+
+string Trim(string text) {
+    var start = 0;
+    var end = text.ByteLength;
+    while (start < end && (text.ByteAt(start) == 32 || text.ByteAt(start) == 9)) { start += 1; }
+    while (start < end && (text.ByteAt(end - 1) == 32 || text.ByteAt(end - 1) == 9 ||
+                           text.ByteAt(end - 1) == 13)) { end -= 1; }
+    return text.SliceBytes(start, end);
+}
+
+source.SourceError Invalid() {
+    return source.SourceError.Failure("invalid lite.arch.toml v1 rule or exception");
+}
+
+string Field(Dictionary<string,json.Value> fields, string name) throws source.SourceError {
+    if (let v = fields.TryGet(name)) {
+        if (v.Kind == "string" && Trim(v.Text) != "") { return v.Text; }
+    }
+    throw Invalid();
+}
+
+List<string> Names(Dictionary<string,json.Value> fields, string name) throws source.SourceError {
+    var values = ListBuilder<string>();
+    if (!fields.ContainsKey(name) || fields[name].Kind != "array") { throw Invalid(); }
+    let array = fields[name];
+    var i = 0;
+    while (i < array.Count()) {
+        let v = array.At(i);
+        if (v.Kind != "string" || Trim(v.Text) == "") { throw Invalid(); }
+        values.Add(v.Text);
+        i += 1;
+    }
+    return List<string>.From(move values);
+}
+
+string FindingKey(string id, string target, string subject, string reason) {
+    return json.Strings(["1", id, target, subject, reason]);
+}
+
+// The bootstrap compiler cannot import the new TOML module. Only accept
+// versioned tables and one-line JSON-compatible strings and arrays here.
+Policy ParsePolicy(string? input) throws source.SourceError {
+    var rules = ListBuilder<Rule>();
+    var ids = SetBuilder<string>();
+    var waivers = DictionaryBuilder<string, Waiver>();
+    var fields = DictionaryBuilder<string, json.Value>();
+    var section = "";
+    let text = input ?? "version = 1";
+    var start = 0;
+    while (start <= text.ByteLength) {
+        var end = start;
+        while (end < text.ByteLength && text.ByteAt(end) != 10) { end += 1; }
+        let line = Trim(text.SliceBytes(start, end));
+        start = end + 1;
+        if (line == "" || line.ByteAt(0) == b'#') { continue; }
+        if (line == "[[rule]]" || line == "[[exception]]") {
+            Finish(section, Dictionary<string,json.Value>.From(move fields), mut rules, mut ids, mut waivers)?;
+            fields = DictionaryBuilder<string, json.Value>();
+            section = line;
+            continue;
+        }
+        var split = 0;
+        while (split < line.ByteLength && line.ByteAt(split) != b'=') { split += 1; }
+        if (split == line.ByteLength) { throw Invalid(); }
+        let name = Trim(line.SliceBytes(0, split));
+        let raw = Trim(line.SliceBytes(split + 1, line.ByteLength));
+        match (json.Parse(raw)) {
+            Ok(value) => { if (!fields.TryAdd(name, value)) { throw Invalid(); } }
+            Err(_) => { throw Invalid(); }
+        }
+    }
+    Finish(section, Dictionary<string,json.Value>.From(move fields), mut rules, mut ids, mut waivers)?;
+    // The four frozen rules remain a floor even when a candidate drops a table.
+    foreach (let rule in Official()) {
+        if (!ids.Contains(rule.Id)) { rules.Add(rule); }
+    }
+    return Policy(List<Rule>.From(move rules), Dictionary<string,Waiver>.From(move waivers));
+}
+
+void Finish(string section, Dictionary<string,json.Value> fields, mut ListBuilder<Rule> rules,
+            mut SetBuilder<string> ids, mut DictionaryBuilder<string,Waiver> waivers) throws source.SourceError {
+    if (section == "") {
+        if (!fields.ContainsKey("version") || fields["version"].Raw() != "1") { throw Invalid(); }
+        foreach (let item in fields) {
+            if (item.Key == "version") { continue; }
+            if (item.Key != "forbid_new_cycles" || item.Value.Raw() != "true") { throw Invalid(); }
+        }
+        return;
+    }
+    let id = Field(fields, "id")?;
+    if (section == "[[exception]]") {
+        if (fields.Count != 7 || id == "import.cycle") { throw Invalid(); }
+        let key = FindingKey(id, Field(fields, "target")?, Field(fields, "subject")?, Field(fields, "reason")?);
+        let review = Field(fields, "review")?;
+        if (review != "while_present" && review != "expired") { throw Invalid(); }
+        let why = Field(fields, "justification")?;
+        let owner = Field(fields, "owner")?;
+        if (!waivers.TryAdd(key, Waiver(review, $"{{\"owner\":{Q(owner)},\"justification\":{Q(why)},\"review\":{Q(review)}}}"))) {
+            throw Invalid();
+        }
+        return;
+    }
+    if (fields.Count != 3 || !ids.Add(id) || id == "import.cycle") { throw Invalid(); }
+    let modules = Names(fields, "modules")?;
+    if (modules.Count == 0) { throw Invalid(); }
+    foreach (let kind in ["allow_direct", "forbid_transitive", "forbid_effects", "forbid_public_types"]) {
+        if (!fields.ContainsKey(kind)) { continue; }
+        let values = Names(fields, kind)?;
+        foreach (let fixedRule in Official()) {
+            if (fixedRule.Id == id && (kind != fixedRule.Kind || json.Strings(modules) != json.Strings(fixedRule.Modules) ||
+                json.Strings(values) != json.Strings(fixedRule.Values))) { throw Invalid(); }
+        }
+        rules.Add(Rule(id, modules, kind, values));
+        return;
+    }
+    throw Invalid();
+}

@@ -1,0 +1,24 @@
+import std.test as testing;
+
+string Generate(string name, int sample, string tape) {
+    var g = testing.NewGenerator(name, "42", sample, tape);
+    let first = g.Int(0, 65536);
+    let octet = g.Byte();
+    let bit = g.Bool();
+    let last = g.Int(0, 65536);
+    return g.Finish(4, "");
+}
+
+// Independent vectors from tools/v08/property/vectors.ps1, in a different order.
+int CheckNamed() {
+    let name = "demo/order/Pair";
+    let original = "G1.i,30781.y,231.b,0.i,60004";
+    if (Generate(name, 98, "-") != "PV1|ok|4||G1.i,24460.y,95.b,1.i,38025") { return 51; }
+    if (Generate("demo/order/Other", 97, "-") != "PV1|ok|4||G1.i,34282.y,13.b,0.i,61172") { return 52; }
+    if (Generate(name, 97, "-") != $"PV1|ok|4||{original}") { return 53; }
+    if (Generate(name, 98, original) != $"PV1|ok|4||{original}") { return 54; }
+    var invalid = testing.NewGenerator(name, "18446744073709551616", 0, "");
+    let x = invalid.Bool();
+    if (invalid.Finish(1, "") != "invalid") { return 55; }
+    return 0;
+}

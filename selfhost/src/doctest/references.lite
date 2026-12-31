@@ -1,0 +1,191 @@
+import metadata;
+import semantics.check;
+import workspace;
+import json;
+
+string Local(metadata.Declaration row) {
+    if (row.Owner == "") { return row.Name; }
+    return row.Owner + "." + row.Name;
+}
+
+string Qualified(metadata.Declaration row) { return row.Module + "." + Local(row); }
+
+string Location(workspace.Snapshot snap, check.Site at) {
+    let file = snap.Project.Files[at.File];
+    return $"{{\"file\":{Q(file.Path)},\"start\":{at.Start},\"end\":{at.End}}}";
+}
+
+type Binding { string Problem; string Target; }
+
+Binding Symbol(metadata.Snapshot view, string name) {
+    var found = "";
+    var hidden = false;
+    foreach (let other in view.Declarations) {
+        if (name != other.Name && name != Local(other) && name != Qualified(other)) { continue; }
+        if (!other.Public) { hidden = true; continue; }
+        if (found != "") { return Binding("ambiguous_reference", ""); }
+        found = Qualified(other);
+    }
+    if (found != "") { return Binding("", found); }
+    if (hidden) { return Binding("private_reference", ""); }
+    return Binding("unknown_reference", "");
+}
+
+Binding Resolve(check.World w, metadata.Snapshot view, metadata.Declaration row,
+                List<json.Value> catalog, string kind, string name) {
+    let header = row.Header;
+    if (kind == "see" || kind == "link") { return Symbol(view, name); }
+    if (kind == "example") {
+        foreach (let item in catalog) {
+            if (item.Get("id").Text == name && item.Get("symbol").Text == Qualified(row)) {
+                return Binding("", name);
+            }
+        }
+    } else if (kind == "param") {
+        foreach (let arg in header.Inputs) {
+            if (arg.Def >= 0 && check.ViewName(w, arg.Def) == name) { return Binding("", name); }
+        }
+    } else if (kind == "typeParam") {
+        foreach (let id in header.Params) {
+            if (check.ViewName(w, id) == name) { return Binding("", name); }
+        }
+    } else if (kind == "returns") {
+        let ty = check.ViewDisplay(w, header.Type);
+        if (header.Node.Kind == "Function" && ty != "" && ty != "void") { return Binding("", ty); }
+    } else if (kind == "error") {
+        if (let info = check.ViewType(w, header.Throws)) {
+            if (info.Def >= 0 && check.ViewSymbolAt(w, info.Def).Public) {
+                let module = check.ViewProject(w).Files[check.ViewLocation(w, info.Def).File].Module;
+                let owner = check.ViewName(w, info.Def);
+                foreach (let member in check.ViewDeclAt(w, info.Def).Members) {
+                    if (check.ViewKind(w, member) != "variant") { continue; }
+                    let variant = owner + "." + check.ViewName(w, member);
+                    if (name == variant || name == module + "." + variant) { return Binding("", module + "." + variant); }
+                }
+            }
+        }
+    } else { return Binding("unknown_tag", ""); }
+    return Binding("invalid_" + kind, "");
+}
+
+type Reference {
+    string Kind;
+    string Name;
+    int Start;
+    int End;
+}
+
+bool Horizontal(byte c) { return c == b' ' || c == b'\t'; }
+
+int Space(string text, int start, int end) {
+    var i = start;
+    while (i < end && Horizontal(text.ByteAt(i))) { i += 1; }
+    return i;
+}
+
+int Word(string text, int start, int end) {
+    var i = start;
+    while (i < end && !Horizontal(text.ByteAt(i))) { i += 1; }
+    return i;
+}
+
+type Comments {
+    string Raw;
+    string Markdown;
+    string Lines;
+    List<Reference> References;
+}
+
+// Offsets refer to the original file. Neither CRLF nor multibyte scalars are
+// normalized in the source. Markdown strips the prefix and uses LF for display.
+Comments Extract(string text, check.Site at) {
+    var refs = ListBuilder<Reference>();
+    var lines = ListBuilder<string>();
+    var markdown = StringBuilder();
+    var start = at.Start;
+    var offset = 0;
+    var fence = false;
+    while (start < at.End) {
+        var end = start;
+        while (end < at.End && text.ByteAt(end) != b'\r' && text.ByteAt(end) != b'\n') { end += 1; }
+        var content = Space(text, start, end) + 3;
+        if (content < end && text.ByteAt(content) == b' ') { content += 1; }
+        if (start > at.Start) { markdown.Append("\n"); offset += 1; }
+        markdown.Append(text.SliceBytes(content, end));
+        let next = offset + (end - content);
+        lines.Add($"{{\"source\":[{content},{end}],\"markdown\":[{offset},{next}]}}");
+        offset = next;
+        var i = Space(text, content, end);
+        if (end - i >= 3 && text.ByteAt(i) == 96 && text.ByteAt(i+1) == 96 && text.ByteAt(i+2) == 96) {
+            fence = !fence;
+        } else if (!fence) {
+            if (i < end && text.ByteAt(i) == b'@') {
+                let tagEnd = Word(text, i, end);
+                let kind = text.SliceBytes(i+1, tagEnd);
+                let lo = Space(text, tagEnd, end);
+                let hi = Word(text, lo, end);
+                if (kind == "returns") { refs.Add(Reference(kind, "", i, tagEnd)); }
+                else { refs.Add(Reference(kind, text.SliceBytes(lo, hi), lo, hi)); }
+                i = tagEnd;
+            }
+            var code = false;
+            while (i < end) {
+                if (text.ByteAt(i) == 96) { code = !code; }
+                if (!code && i + 1 < end && text.ByteAt(i) == b']' && text.ByteAt(i + 1) == b'(') {
+                    let lo = i + 2;
+                    i = lo;
+                    while (i < end && text.ByteAt(i) != b')') { i += 1; }
+                    if (i == end) { refs.Add(Reference("link", "", lo, i)); break; }
+                    refs.Add(Reference("link", text.SliceBytes(lo, i), lo, i));
+                }
+                i += 1;
+            }
+        }
+        start = end;
+        if (start < at.End && text.ByteAt(start) == b'\r') { start += 1; }
+        if (start < at.End && text.ByteAt(start) == b'\n') { start += 1; }
+    }
+    return Comments(text.SliceBytes(at.Start, at.End), string.From(move markdown),
+                    Join(List<string>.From(move lines)), List<Reference>.From(move refs));
+}
+
+type Notes { string Json; string Text; int Errors; }
+
+Notes Documentation(workspace.Snapshot snap, check.World w, metadata.Snapshot view,
+                    metadata.Declaration row) throws Problem {
+    if (let at = row.Doc) {
+        let source = snap.Project.Files[at.File].Text;
+        let comments = Extract(source, at);
+        var references = ListBuilder<string>();
+        var seen = SetBuilder<string>();
+        var errors = 0;
+        var human = StringBuilder();
+        human.Append(comments.Markdown);
+        var catalog = List<json.Value>();
+        foreach (let ref in comments.References) {
+            if (ref.Kind == "example" && catalog.Count == 0) { catalog = Catalog(Sdk()?)?; }
+            let binding = Resolve(w, view, row, catalog, ref.Kind, ref.Name);
+            var reason = binding.Problem;
+            if (reason == "" && ref.Kind == "example") {
+                let item = Example(catalog, binding.Target)?;
+                match (ExampleText(Sdk()?, item)) {
+                    Ok(_) => {}
+                    Err(_) => { reason = "stale_example"; }
+                }
+            }
+            if (reason == "" && ref.Kind != "link" && !seen.Add(ref.Kind + " " + binding.Target)) { reason = "duplicate_tag"; }
+            let site = Location(snap, check.Site(at.File, ref.Start, ref.End));
+            let head = $"\"kind\":{Q(ref.Kind)},\"name\":{Q(ref.Name)},\"site\":{site}";
+            references.Add($"{{{head},\"target\":{Q(binding.Target)},\"error\":{Q(reason)}}}");
+            if (reason != "") {
+                errors += 1;
+                human.Append($"\n{reason} [{ref.Start},{ref.End}) {ref.Name}");
+            }
+        }
+        let rows = Join(List<string>.From(move references));
+        let body = $"\"raw\":{Q(comments.Raw)},\"markdown\":{Q(comments.Markdown)},\"lines\":{comments.Lines}";
+        let doc = $"{{\"site\":{Location(snap, at)},{body},\"references\":{rows}}}";
+        return Notes(doc, string.From(move human), errors);
+    }
+    return Notes("null", "", 0);
+}

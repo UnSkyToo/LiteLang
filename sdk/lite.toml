@@ -1,0 +1,8 @@
+[project]
+name = "sdk"
+source = "src"
+
+[targets]
+runner = "cmd.runner"
+bench = "cmd.bench"
+codec = "cmd.codec"

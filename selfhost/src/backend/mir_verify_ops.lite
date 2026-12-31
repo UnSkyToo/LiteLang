@@ -98,13 +98,18 @@ bool VBinary(check.CoreInput w, string op, List<MArg> args, string result) {
     let y = args[1].Place.Type;
     let left = w.Info(x).Name;
     let right = w.Info(y).Name;
-    let numbers = (left == "int" || left == "byte") && (right == "int" || right == "byte");
+    let small = (left == "int" || left == "byte") && (right == "int" || right == "byte");
+    let same = MWidth(left) > 0 && x == y;
+    let numbers = small || same;
+    if (op == "&" || op == "|" || op == "^") { return same && result == left; }
+    if (op == "<<" || op == ">>") { return MWidth(left) > 0 && right == "int" && result == left; }
     if (op == "==" || op == "!=") { return result == "bool" && (numbers || x == y); }
     if (op == "<" || op == ">" || op == "<=" || op == ">=") {
         return result == "bool" && (numbers || (left == "char" && x == y));
     }
     if (op == "+" && left == "string" && x == y) { return result == "string"; }
-    return numbers && result == "int" && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%");
+    return ((small && result == "int") || (!small && same && result == left)) &&
+           (op == "+" || op == "-" || op == "*" || op == "/" || op == "%");
 }
 
 string VInstruction(check.CoreInput w, MirBody b, AbiPlan abi, mut VGraph g, int row, MInst inst) {
@@ -138,15 +143,25 @@ string VInstruction(check.CoreInput w, MirBody b, AbiPlan abi, mut VGraph g, int
         MOp.Integer(value) => {
             if (n != 0 || !VLiteral(name, value)) { return "integer literal"; }
         }
+        MOp.Decimal(value) => {
+            if (n != 0 || !VDecimal(name, value)) { return "decimal literal"; }
+        }
         MOp.Text(_) => { if (n != 0 || name != "string") { return "string literal"; } }
         MOp.Unary(op) => {
             if (n != 1 || a[0].Mode != MMode.Read ||
-                !((op == "!" && name == "bool") || (op == "-" && name == "int")) ||
+                !((op == "!" && name == "bool") || (op == "-" && MSigned(name)) ||
+                  (op == "~" && MWidth(name) > 0)) ||
                 a[0].Place.Type != dest.Type) { return "unary types"; }
         }
         MOp.Binary(op) => { if (!VBinary(w, op, a, name)) { return "binary types"; } }
         MOp.Convert => {
-            if (!out || n != 1 || (name != "string" && !w.Assignable(a[0].Place.Type, dest.Type))) {
+            if (!out || n != 1 || a[0].Mode != MMode.Read) { return "conversion types"; }
+            let from = w.Info(a[0].Place.Type).Name;
+            if (name == "string") {
+                if (MWidth(from) == 0 && from != "char" && from != "bool" && from != "string") {
+                    return "conversion types";
+                }
+            } else if (!w.Assignable(a[0].Place.Type, dest.Type)) {
                 return "conversion types";
             }
         }

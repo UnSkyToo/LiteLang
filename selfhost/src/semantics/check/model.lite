@@ -95,6 +95,11 @@ pub unique mutable type World {
     mut int BodyChecks;
     mut DictionaryBuilder<int, int> Constants;
     mut DictionaryBuilder<int, HandleLimit> HandleLimits;
+    mut DictionaryBuilder<Site, string> Folded;
+    mut DictionaryBuilder<int, string> Named;
+    mut DictionaryBuilder<int, int> ConstantBodies;
+    mut ListBuilder<int> Evaluating;
+    mut int Skipped;
 
     bool RebindHandle(int def) {
         if (let limit = this.HandleLimits.TryGet(def)) { return limit.Rebind; }

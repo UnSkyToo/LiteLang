@@ -1,0 +1,321 @@
+// Platform ABI. Counter readings are QPC ticks, UTC is Unix nanoseconds.
+pub enum ClockError { System(int) }
+
+i64 RawCounter() throws ClockError;
+i64 RawFrequency() throws ClockError;
+i64 RawUtc() throws ClockError;
+
+pub enum Error {
+    Clock(ClockError),
+    Overflow(NumericError),
+    InvalidFrequency,
+    InvalidDomain,
+    DifferentClock,
+    Reversed,
+    NegativeTimeout,
+    InvalidFraction,
+    YearOutOfRange
+}
+
+pub type Duration {
+    pub i64 Nanoseconds;
+
+    pub Duration Add(Duration other) throws Error {
+        return Duration(this.Nanoseconds.CheckedAdd(other.Nanoseconds)?(Error.Overflow));
+    }
+
+    pub Duration Subtract(Duration other) throws Error {
+        return Duration(this.Nanoseconds.CheckedSub(other.Nanoseconds)?(Error.Overflow));
+    }
+
+    // Zero is a poll. A positive sub-millisecond delay must not become a poll.
+    pub int TimeoutMilliseconds() throws Error {
+        if (this.Nanoseconds < 0i64) { throw Error.NegativeTimeout; }
+        var ms = this.Nanoseconds / 1000000i64;
+        if (this.Nanoseconds % 1000000i64 != 0i64) { ms += 1i64; }
+        return int.FromI64(ms)?(Error.Overflow);
+    }
+}
+
+pub Duration FromNanoseconds(i64 n) {
+    return Duration(n);
+}
+
+pub Duration FromMilliseconds(i64 n) throws Error {
+    return Duration(n.CheckedMul(1000000i64)?(Error.Overflow));
+}
+
+pub Duration FromSeconds(i64 n) throws Error {
+    return Duration(n.CheckedMul(1000000000i64)?(Error.Overflow));
+}
+
+pub Duration Milliseconds(int n) throws Error {
+    return FromMilliseconds(n.ToI64())?;
+}
+
+pub Duration Seconds(int n) throws Error {
+    return FromSeconds(n.ToI64())?;
+}
+
+// floor(part * 10^9 / hz), 0 <= part < hz. In the slow path each bit
+// doubles the current quotient/remainder and optionally adds part. Compare
+// against the complement before adding, so even hz = INT64_MAX is safe.
+i64 Fraction(i64 part, i64 hz) {
+    if (part <= 9223372036i64) { return part * 1000000000i64 / hz; }
+    var bit = 536870912;
+    var q = 0i64;
+    var r = 0i64;
+    while (bit > 0) {
+        q += q;
+        if (r >= hz - r) {
+            r -= hz - r;
+            q += 1i64;
+        } else { r += r; }
+        if (1000000000 / bit % 2 == 1) {
+            if (r >= hz - part) {
+                r -= hz - part;
+                q += 1i64;
+            } else { r += part; }
+        }
+        bit = bit / 2;
+    }
+    return q;
+}
+
+pub type Instant {
+    i64 Domain;
+    i64 Ticks;
+    i64 Hz;
+
+    pub string Source() {
+        if (this.Domain == 0i64) { return "QPC"; }
+        return "injected";
+    }
+
+    pub i64 Frequency() { return this.Hz; }
+
+    void CheckOrder(Instant start) throws Error {
+        if (this.Domain != start.Domain || this.Hz != start.Hz) { throw Error.DifferentClock; }
+        if (this.Ticks < start.Ticks) { throw Error.Reversed; }
+    }
+
+    pub Duration Since(Instant start) throws Error {
+        this.CheckOrder(start)?;
+        // Ordered signed endpoints can span 2^64-1 ticks. The bit difference
+        // modulo 2^64 is exactly the nonnegative mathematical difference.
+        let delta = u64.FromBits(this.Ticks).WrappingSub(u64.FromBits(start.Ticks));
+        let hz = u64.FromI64(this.Hz)?(Error.Overflow);
+        let seconds = i64.FromU64(delta / hz)?(Error.Overflow);
+        let part = i64.FromU64(delta % hz)?(Error.Overflow);
+        let whole = FromSeconds(seconds)?;
+        return whole.Add(Duration(Fraction(part, this.Hz)))?;
+    }
+
+    pub Duration Elapsed() throws Error {
+        if (this.Domain != 0i64) { throw Error.DifferentClock; }
+        let now = MonotonicNow()?;
+        return now.Since(this)?;
+    }
+}
+
+// A caller assigns a distinct positive domain to each independent clock.
+// Only the system reader can construct domain zero.
+pub Instant FromTicks(i64 domain, i64 ticks, i64 frequency) throws Error {
+    if (domain <= 0i64) { throw Error.InvalidDomain; }
+    if (frequency <= 0i64) { throw Error.InvalidFrequency; }
+    return Instant(domain, ticks, frequency);
+}
+
+Instant ReadCounter() throws Error {
+    let hz = RawFrequency()?(Error.Clock);
+    if (hz <= 0i64) { throw Error.InvalidFrequency; }
+    return Instant(0i64, RawCounter()?(Error.Clock), hz);
+}
+
+pub Instant MonotonicNow() throws Error { return ReadCounter()?; }
+
+pub type Deadline {
+    Instant Start;
+    Duration Budget;
+
+    pub Duration Remaining(Instant now) throws Error {
+        let elapsed = now.Since(this.Start)?;
+        if (elapsed.Nanoseconds >= this.Budget.Nanoseconds) { return Duration(0i64); }
+        return this.Budget.Subtract(elapsed)?;
+    }
+
+    pub bool Expired(Instant now) throws Error {
+        let left = this.Remaining(now)?;
+        return left.Nanoseconds == 0i64;
+    }
+}
+
+pub Deadline DeadlineAfter(Instant start, Duration budget) throws Error {
+    if (budget.Nanoseconds < 0i64) { throw Error.NegativeTimeout; }
+    return Deadline(start, budget);
+}
+
+// Start while running and Stop while stopped are no-ops, including no
+// clock read. A failed read, order check or accumulation changes no state.
+// Reset stops, clears the total, and permits selecting another clock.
+pub unique mutable type Stopwatch {
+    mut bool Running;
+    mut Instant? Mark;
+    mut Duration Total;
+
+    pub bool IsRunning() { return this.Running; }
+
+    pub mut void StartAt(Instant now) throws Error {
+        if (this.Running) { return; }
+        if (let previous = this.Mark) { now.CheckOrder(previous)?; }
+        this.Mark = Some(now);
+        this.Running = true;
+    }
+
+    pub mut void Start() throws Error {
+        if (!this.Running) { this.StartAt(MonotonicNow()?)?; }
+    }
+
+    pub Duration ElapsedAt(Instant now) throws Error {
+        if (this.Running) {
+            if (let start = this.Mark) { return this.Total.Add(now.Since(start)?)?; }
+        }
+        return this.Total;
+    }
+
+    pub Duration Elapsed() throws Error {
+        if (!this.Running) { return this.Total; }
+        return this.ElapsedAt(MonotonicNow()?)?;
+    }
+
+    pub mut void StopAt(Instant now) throws Error {
+        if (!this.Running) { return; }
+        let total = this.ElapsedAt(now)?;
+        this.Total = total;
+        this.Mark = Some(now);
+        this.Running = false;
+    }
+
+    pub mut void Stop() throws Error {
+        if (this.Running) { this.StopAt(MonotonicNow()?)?; }
+    }
+
+    pub mut void Reset() {
+        this.Running = false;
+        this.Mark = None;
+        this.Total = Duration(0i64);
+    }
+}
+
+pub Stopwatch NewStopwatch() {
+    return Stopwatch(false, None, Duration(0i64));
+}
+
+pub type Timestamp {
+    pub i64 UnixSeconds;
+    pub int Nanoseconds;
+
+    pub i64 UnixNanoseconds() throws Error {
+        // At INT64_MIN the floor seconds alone would underflow.
+        var seconds = this.UnixSeconds;
+        var fraction = this.Nanoseconds.ToI64();
+        if (seconds < 0i64) {
+            seconds += 1i64;
+            fraction -= 1000000000i64;
+        }
+        let whole = seconds.CheckedMul(1000000000i64)?(Error.Overflow);
+        return whole.CheckedAdd(fraction)?(Error.Overflow);
+    }
+
+    // Gregorian 0001..9999, UTC only, exactly nine decimal places, no leap seconds.
+    pub string FormatUtc() throws Error {
+        let s = this.UnixSeconds;
+        if (s < -62135596800i64 || s > 253402300799i64) { throw Error.YearOutOfRange; }
+        let offset = s + 62135596800i64;
+        var days = int.FromI64(offset / 86400i64)?(Error.Overflow);
+        let tod = int.FromI64(offset % 86400i64)?(Error.Overflow);
+        var year = 1;
+        var upper = 10000;
+        while (upper - year > 1) {
+            let mid = (year + upper) / 2;
+            if (DaysBefore(mid) <= days) { year = mid; }
+            else { upper = mid; }
+        }
+        days -= DaysBefore(year);
+        var month = 1;
+        while (days >= MonthLength(year, month)) {
+            days -= MonthLength(year, month);
+            month += 1;
+        }
+        let date = $"{Pad(year, 4)}-{Pad(month, 2)}-{Pad(days + 1, 2)}";
+        let clock = $"{Pad(tod / 3600, 2)}:{Pad(tod / 60 % 60, 2)}:{Pad(tod % 60, 2)}";
+        return $"{date}T{clock}.{Pad(this.Nanoseconds, 9)}Z";
+    }
+}
+
+int DaysBefore(int year) {
+    let n = year - 1;
+    return 365 * n + n / 4 - n / 100 + n / 400;
+}
+
+int MonthLength(int year, int month) {
+    if (month == 2) {
+        if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) { return 29; }
+        return 28;
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) { return 30; }
+    return 31;
+}
+
+string Pad(int n, int width) {
+    let text = $"000000000{n}";
+    return text.SliceBytes(text.ByteLength - width, text.ByteLength);
+}
+
+pub Timestamp FromUnixSeconds(i64 seconds, int nanoseconds) throws Error {
+    if (nanoseconds < 0 || nanoseconds >= 1000000000) { throw Error.InvalidFraction; }
+    return Timestamp(seconds, nanoseconds);
+}
+
+pub Timestamp FromUnixNanoseconds(i64 n) {
+    var seconds = n / 1000000000i64;
+    var ns = int.LowBits(n % 1000000000i64);
+    if (ns < 0) {
+        seconds -= 1i64;
+        ns += 1000000000;
+    }
+    return Timestamp(seconds, ns);
+}
+
+Timestamp ReadWall() throws Error {
+    return FromUnixNanoseconds(RawUtc()?(Error.Clock));
+}
+
+pub Timestamp UtcNow() throws Error { return ReadWall()?; }
+
+pub interface MonotonicClock {
+    mut Instant MonotonicNow() throws Error;
+}
+
+pub interface WallClock {
+    mut Timestamp UtcNow() throws Error;
+}
+
+pub mutable type SystemClock : MonotonicClock, WallClock {
+    pub constructor;
+
+    pub mut Instant MonotonicNow() throws Error { return ReadCounter()?; }
+    pub mut Timestamp UtcNow() throws Error { return ReadWall()?; }
+}
+
+pub Instant ReadMonotonic<borrow C>(mut C clock) throws Error
+    where C : MonotonicClock
+{
+    return clock.MonotonicNow()?;
+}
+
+pub Timestamp ReadUtc<borrow C>(mut C clock) throws Error
+    where C : WallClock
+{
+    return clock.UtcNow()?;
+}

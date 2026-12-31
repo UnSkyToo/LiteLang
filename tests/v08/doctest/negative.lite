@@ -1,0 +1,70 @@
+// Compile into the test copy of doctest only. Never expose arbitrary source
+// overrides through the shipped test --doc command.
+import json;
+import std.path;
+
+string Change(string input, string old, string replacement) throws Problem {
+    var i = 0;
+    while (i <= input.ByteLength - old.ByteLength) {
+        let end = i + old.ByteLength;
+        if (input.IsBoundary(i) && input.IsBoundary(end) && input.ViewBytes(i, end).Equals(old)) {
+            return input.SliceBytes(0, i) + replacement + input.SliceBytes(end, input.ByteLength);
+        }
+        i += 1;
+    }
+    throw Problem.Invalid("mutation not applied");
+}
+
+void Mutation(path.Path sdk, json.Value item, string old, string replacement, string reason) throws Problem {
+    let raw = Change(ExampleText(sdk, item)?, old, replacement)?;
+    let result = Execute(sdk, item, raw)?;
+    print($"{reason} {result.Status} {result.Stage} {result.First} {result.Observed}");
+    if (result.First != reason || result.Status == "passed" || result.Code == 0) { throw Problem.Invalid("mutation survived"); }
+}
+
+void WrongDiagnostic(json.Value item, string raw, string report, string old, string replacement, string reason) throws Problem {
+    let changed = json.Parse(Change(report, old, replacement)?)?(Problem.Json);
+    let first = StaticDifference(item, raw, 1, changed);
+    print($"{reason} {first}");
+    if (first != reason) { throw Problem.Invalid("missed diagnostic mismatch"); }
+}
+
+int Negatives(string root) throws Problem {
+    let sdk = path.Parse(root)?(Problem.Path);
+    let rows = Catalog(sdk)?;
+    let view = Example(rows, "binary.subview")?;
+    Mutation(sdk, view, "Err(_) => -1", "Err(_) => 0", "stdout")?;
+    Mutation(sdk, view, "return 0;", "return 42;", "exit")?;
+    Mutation(sdk, view, "return 0;", "print(\"0\"); return 0;", "stdout")?;
+    Mutation(sdk, Example(rows, "ast.cross-tree")?, "right.Get(left.Root)", "right.Get(right.Root)", "exit")?;
+    let trap = Example(rows, "arithmetic.divide")?;
+    Mutation(sdk, trap, "return 1 / divisor;", "return 1;", "stderr")?;
+    Mutation(sdk, trap, "return 1 / divisor;", "return Unknown();", "build")?;
+    let item = Example(rows, "binary.unhandled")?;
+    let raw = ExampleText(sdk, item)?;
+    let result = Execute(sdk, item, raw)?;
+    if (result.Code != 0) { throw Problem.Invalid("invalid baseline"); }
+    let report = result.Observed;
+    WrongDiagnostic(item, raw, report, "\"phase\":\"type\"", "\"phase\":\"parser\"", "phase")?;
+    WrongDiagnostic(item, raw, report, "\"code\":\"E0801\"", "\"code\":\"E0601\"", "code")?;
+    WrongDiagnostic(item, raw, report, "unhandled_error", "unrelated", "reason")?;
+    WrongDiagnostic(item, raw, report, "\"primary\":{\"end\":103", "\"primary\":{\"end\":102", "primary")?;
+    WrongDiagnostic(item, raw, report, "callee_declaration", "wrong_declaration", "callee")?;
+    WrongDiagnostic(item, raw, report, "\"diagnostics_total\":1", "\"diagnostics_total\":2", "diagnostics")?;
+    let link = "[{\"stage\":\"link\",\"exit\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}]";
+    if (!Linked(json.Parse(link)?(Problem.Json)) ||
+        Linked(json.Parse(Change(link, ":0", ":1")?)?(Problem.Json)) ||
+        Linked(json.Parse(Change(link, "link", "llc")?)?(Problem.Json))) {
+        throw Problem.Invalid("missing or failed link accepted");
+    }
+    print("link rejected failure");
+    print("link rejected absent");
+    return 0;
+}
+
+pub int Probe(string root) {
+    return match (Negatives(root)) {
+        Ok(code) => code,
+        Err(error) => { print(Describe(error)); yield 1; }
+    };
+}

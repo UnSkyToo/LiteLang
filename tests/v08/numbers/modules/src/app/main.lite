@@ -1,0 +1,8 @@
+import limits as size;
+
+const u64 Difference = size.Exported - (1u64 << 63);
+int Main() {
+    const u64 Copy = size.Exported;
+    if (Difference != 42u64 || Copy != 9223372036854775850u64) { return 1; }
+    return 0;
+}

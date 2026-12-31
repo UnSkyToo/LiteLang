@@ -1,0 +1,2 @@
+mutable type Node { mut Shared<Node>? Next; }
+int Main() { var n = shared Node(null); return 1; }

@@ -1,0 +1,89 @@
+import std.env;
+import std.fs;
+import std.io;
+import std.json;
+import std.path;
+import std.process;
+import std.random;
+import std.time;
+
+enum Fault {
+    Data(json.Error), Read(fs.FsError), Write(fs.WriteError), Path(path.PathError),
+    Temp(fs.TempError), Env(env.EnvError), Program(process.ProcessError), Clock(time.Error),
+    Derive(random.RandomError), Invalid(string)
+}
+
+string Message(Fault fault) {
+    return match (fault) {
+        Fault.Data(e) => Describe(e),
+        Fault.Read(e) => match (e) {
+            fs.FsError.NotFound(n) => $"not_found {n}",
+            fs.FsError.Denied(n) => $"denied {n}",
+            fs.FsError.WrongKind(n) => $"kind {n}",
+            fs.FsError.InvalidUtf8(at) => $"utf8 [{at.Start},{at.End})",
+            fs.FsError.TooLarge(n) => $"bytes {n}",
+            fs.FsError.InvalidLimit(n) => $"limit {n}",
+            fs.FsError.System(n) => $"read {n}",
+            fs.FsError.InvalidName => "name"
+        },
+        Fault.Write(e) => match (e) {
+            fs.WriteError.Failed(f) => $"write {f.Stage} {f.Code} state {f.State}"
+        },
+        Fault.Temp(e) => match (e) {
+            fs.TempError.Failed(f) => $"temp {f.Stage} {f.Code} state {f.State}"
+        },
+        Fault.Program(e) => match (e) {
+            process.ProcessError.Failed(f) => $"process {f.Stage} {f.Code}"
+        },
+        Fault.Clock(_) => "clock",
+        Fault.Derive(_) => "derive",
+        Fault.Env(_) => "environment",
+        Fault.Path(_) => "path",
+        Fault.Invalid(message) => message
+    };
+}
+
+path.Path Absolute(string name) throws Fault {
+    let cwd = env.CurrentDirectory()?(Fault.Env);
+    return path.Resolve(cwd, path.Parse(name)?(Fault.Path))?(Fault.Path);
+}
+
+string Dispatch(List<string> args) throws Fault {
+    if (args.Count == 1 && args[0] == "--version") { return "codec 0.8.0\n"; }
+    if (args.Count == 2 && args[0] == "echo") {
+        if (args[1].ByteLength != 2) { throw Fault.Invalid("input"); }
+        return $"回声[{args[1]}]\n";
+    }
+    if ((args.Count == 2 || args.Count == 3) && args[0] == "roundtrip") {
+        var budget = 16777216;
+        if (args.Count == 3) {
+            let limit = json.Parse(args[2])?(Fault.Data);
+            budget = limit.AsInt()?(Fault.Data);
+        }
+        let text = fs.ReadUtf8(Absolute(args[1])?, 16777216)?(Fault.Read);
+        let root = json.Parse(text)?(Fault.Data);
+        return RoundTrip(root, budget)?(Fault.Data);
+    }
+    if (args.Count == 4 && (args[0] == "run" || args[0] == "replay" || args[0] == "inspect")) {
+        let demo = Load(Absolute(args[1])?, args[2])?;
+        let file = Absolute(args[3])?;
+        if (args[0] == "run") { return Run(demo, file)?; }
+        if (args[0] == "inspect") { return Check(demo, ReadReport(file, 1)?)?; }
+        return Replay(demo, file)?;
+    }
+    throw Fault.Invalid("usage: codec roundtrip FILE [MAX_BYTES] | run PLAN SEED REPORT | replay PLAN SEED REPORT");
+}
+
+int Main(List<string> args) {
+    match (Dispatch(args)) {
+        Ok(text) => {
+            match (io.Write(text)) {
+                Err(_) => { return 2; }
+                Ok => { return match (io.FlushStdout()) { Ok => 0, Err(_) => 2 }; }
+            }
+        }
+        Err(error) => {
+            return match (io.WriteErrorLine(Message(error))) { Ok => 1, Err(_) => 2 };
+        }
+    }
+}

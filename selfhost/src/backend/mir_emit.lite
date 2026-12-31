@@ -19,6 +19,7 @@ void LlInstruction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MInst inst) {
             if (abi.Get(inst.Out.Type).Ll == "ptr") { e.Put(abi, inst.Out, "null"); }
             else { e.Put(abi, inst.Out, $"{n}"); }
         }
+        MOp.Decimal(value) => { e.Put(abi, inst.Out, value); }
         MOp.Text(value) => {
             LlText(mut e, w, abi, inst.Out, value);
             let row = inst.Out.Root.Row;
@@ -90,12 +91,13 @@ void LlTerminal(mut LlWriter e, check.CoreInput w, AbiPlan abi, FnAbi plan, MBlo
     }
 }
 
-void LlFunction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MirBody body) {
+void LlFunction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MirBody body, mut MCoverage cov) {
     e.Instance = body.Instance;
     let plan = abi.Functions[body.Instance];
     let at = w.BodyAt(body.Body.Row).At;
     let debug = LlDebugFunction(mut e, w, at, plan.Symbol, true);
     LlLocals(mut e, abi, plan, body);
+    if (cov.Enabled) { CovFunction(mut cov, mut e, w, body); }
     e.Line($"br label %b{body.Entry.Row}");
     foreach (let block in body.Blocks) {
         if (e.StaticText.Count > 0) { e.StaticText.Clear(); }
@@ -105,11 +107,13 @@ void LlFunction(mut LlWriter e, check.CoreInput w, AbiPlan abi, MirBody body) {
         var i = block.First;
         while (i < block.End) {
             if (i == probe) { LlGcProbe(mut e); }
+            if (cov.Enabled) { CovInstruction(mut cov, mut e, w, body.Code[i]); }
             LlInstruction(mut e, w, abi, body.Code[i]);
             if (e.Failure != "") { return; }
             i += 1;
         }
-        LlTerminal(mut e, w, abi, plan, block);
+        if (cov.Enabled) { CovTerminal(mut cov, mut e, w, abi, plan, body, block); }
+        else { LlTerminal(mut e, w, abi, plan, block); }
         if (e.Failure != "") { return; }
     }
     e.EndFunction("define internal " + LlSignature(plan) + debug);
@@ -127,7 +131,7 @@ bool LlNeedsIo(check.CoreInput w) {
     return false;
 }
 
-void LlEntry(mut LlWriter e, check.CoreInput w, FnAbi plan) {
+void LlEntry(mut LlWriter e, check.CoreInput w, FnAbi plan, mut MCoverage cov) {
     e.Instance = 0;
     let at = w.BodyAt(w.InstanceAt(0).Body).At;
     var wide = false;
@@ -160,11 +164,12 @@ void LlEntry(mut LlWriter e, check.CoreInput w, FnAbi plan) {
         e.Declare("declare void @lite_report()");
         e.Line("call void @lite_report()");
     }
+    if (cov.Enabled) { CovFinish(mut cov, mut e); }
     e.Line($"ret i32 {status}");
     e.EndFunction($"define i32 @{name}{inputs}{debug}");
 }
 
-string MEmit(VerifiedMir verified, bool legacy) {
+string MEmitTracked(VerifiedMir verified, bool legacy, mut MCoverage cov) {
     let abi = verified.Plan;
     let bodies = verified.Bodies;
     let options = verified.Target.Options;
@@ -183,7 +188,7 @@ string MEmit(VerifiedMir verified, bool legacy) {
             abi.Functions[body.Instance].External || !defined.Add(body.Instance)) {
             return "error: expected unique concrete definition";
         }
-        LlFunction(mut e, verified.Target.Input, abi, body);
+        LlFunction(mut e, verified.Target.Input, abi, body, mut cov);
         if (e.Failure != "") { return e.Finish(); }
     }
     var i = 0;
@@ -191,6 +196,6 @@ string MEmit(VerifiedMir verified, bool legacy) {
         if (!plan.External && !defined.Contains(i)) { return $"error: missing definition {i}"; }
         i += 1;
     }
-    LlEntry(mut e, verified.Target.Input, abi.Functions[0]);
+    LlEntry(mut e, verified.Target.Input, abi.Functions[0], mut cov);
     return e.Finish();
 }

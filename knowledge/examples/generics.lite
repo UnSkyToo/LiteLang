@@ -1,0 +1,3 @@
+interface Sink<T> { void Put(T item); }
+type Log : Sink<int> { pub void Put(int item) {} }
+int Main() { return 0; }

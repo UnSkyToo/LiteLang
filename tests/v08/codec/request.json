@@ -1,0 +1,1 @@
+{"budget":{"maxResponseBytes":4096},"constraints":{"allowPublicChange":false,"preserveBehavior":true},"intent":"change-signature","operation":"task.plan","project":"selfhost/lite.toml","requestId":"p","schema":"lite.task/1","subject":"syntax.scanner.Next","targets":"all"}

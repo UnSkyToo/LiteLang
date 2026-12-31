@@ -1,0 +1,120 @@
+import json;
+import std.env;
+import std.fs;
+import std.path;
+import std.process;
+import semantics.source;
+
+enum Problem {
+    Invalid(string), Path(path.PathError), Read(fs.FsError), Write(fs.WriteError),
+    Temp(fs.TempError), Env(env.EnvError), Run(process.ProcessError),
+    Json(json.Error), Source(source.SourceError)
+}
+
+string Describe(Problem e) {
+    return match (e) {
+        Problem.Invalid(message) => message,
+        Problem.Path(_) => "invalid path",
+        Problem.Read(_) => "cannot read SDK attachment or artifact",
+        Problem.Write(_) => "cannot stage doc project",
+        Problem.Temp(_) => "cannot create isolated directory",
+        Problem.Env(_) => "cannot locate SDK or temp directory",
+        Problem.Run(error) => match (error) {
+            process.ProcessError.Failed(f) => $"process failure at stage {f.Stage} (system {f.Code})"
+        },
+        Problem.Json(_) => "invalid JSON document",
+        Problem.Source(error) => match (error) {
+            source.SourceError.Failure(message) => message,
+            source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 [{at.Start},{at.End})"
+        }
+    };
+}
+
+path.Path Sdk() throws Problem {
+    if (let root = path.Parent(env.ExecutablePath()?(Problem.Env))) { return root; }
+    throw Problem.Invalid("missing SDK");
+}
+
+path.Path File(path.Path root, string name) throws Problem {
+    return source.Absolute(root, name)?(Problem.Source);
+}
+
+string Read(path.Path root, string name) throws Problem {
+    let file = File(root, name)?;
+    if (fs.IsReparsePoint(file)?(Problem.Read)) { throw Problem.Invalid($"linked attachment {name}"); }
+    return fs.ReadUtf8(file, 8388608)?(Problem.Read);
+}
+
+string Hash(string text) throws Problem { return fs.TextDigest(text)?(Problem.Read); }
+string Q(string text) { return json.Quote(text); }
+
+string Join(List<string> rows) {
+    var b = StringBuilder();
+    b.Append("[");
+    var first = true;
+    foreach (let row in rows) {
+        if (!first) { b.Append(","); }
+        b.Append(row);
+        first = false;
+    }
+    b.Append("]");
+    return string.From(move b);
+}
+
+// Trust the reviewed registry, never a manifest next to the caller's project.
+// Its digest pins the IDs, modes, paths, source bytes and independent oracles.
+List<json.Value> Catalog(path.Path sdk) throws Problem {
+    let raw = Read(sdk, "docs/examples/manifest.json")?;
+    if (Hash(raw)? != "ab696c50e6935343c3ece9490780b08197b987b31da34f2e4874ae1e54c55a6b") {
+        throw Problem.Invalid("untrusted example manifest");
+    }
+    let document = json.Parse(raw)?(Problem.Json);
+    let items = document.Get("examples");
+    var ids = SetBuilder<string>();
+    var files = SetBuilder<string>();
+    var rows = ListBuilder<json.Value>();
+    var i = 0;
+    while (i < items.Count()) {
+        let item = items.At(i);
+        if (!ids.Add(item.Get("id").Text) || !files.Add(item.Get("file").Text)) {
+            throw Problem.Invalid("duplicate example source or ID");
+        }
+        rows.Add(item);
+        i += 1;
+    }
+    return List<json.Value>.From(move rows);
+}
+
+json.Value Example(List<json.Value> rows, string id) throws Problem {
+    foreach (let item in rows) {
+        if (item.Get("id").Text == id) { return item; }
+    }
+    throw Problem.Invalid($"unknown example {id}");
+}
+
+string ExampleText(path.Path sdk, json.Value item) throws Problem {
+    let name = item.Get("file").Text;
+    let raw = Read(sdk, $"examples/docs/{name}")?;
+    if (Hash(raw)? != item.Get("digest").Text) { throw Problem.Invalid($"stale source {name}"); }
+    return raw;
+}
+
+// Every displayed byte maps by translation in its segment. A folded segment
+// has no display bytes. The full text and staging copy always have offset 0.
+string RenderExample(json.Value item, string raw) throws Problem {
+    let n = raw.ByteLength;
+    let fold = item.Get("fold");
+    var display = raw;
+    var map = $"[{{\"source\":[0,{n}],\"display\":[0,{n}]}}]";
+    if (fold.Count() == 2) {
+        let lo = fold.At(0).Integer() ?? -1;
+        let hi = fold.At(1).Integer() ?? -1;
+        if (lo < 0 || hi <= lo || hi > n || !raw.IsBoundary(lo) || !raw.IsBoundary(hi)) {
+            throw Problem.Invalid("invalid fold");
+        }
+        display = raw.SliceBytes(0, lo) + raw.SliceBytes(hi, n);
+        map = $"[{{\"source\":[0,{lo}],\"display\":[0,{lo}]}},{{\"source\":[{lo},{hi}],\"display\":null}},{{\"source\":[{hi},{n}],\"display\":[{lo},{display.ByteLength}]}}]";
+    }
+    let executable = item.Get("mode").Text != "illustrative";
+    return $"{{\"entry\":{item.Raw()},\"source\":{Q(raw)},\"display\":{Q(display)},\"segments\":{map},\"executable\":{executable},\"compiledOffset\":0,\"verification\":\"not_run\"}}";
+}

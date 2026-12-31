@@ -1,5 +1,4 @@
 import semantics.check;
-import json;
 
 type ContextLink { int To; check.Site At; int Next; }
 

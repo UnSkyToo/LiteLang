@@ -13,6 +13,13 @@
  * initialize only the selected output (1 = owned value, 0 = error).
  * Payload-free enums lower to i32. Others have an eight-byte payload offset. */
 typedef struct { LiteString *text; } LitePath;
+typedef struct { void *handle; } LiteResource;
+typedef struct { LiteList *bytes; uint8_t eof; } LiteChunk;
+typedef struct { int32_t tag, pad, code, tail; } LiteStreamError;
+enum { STREAM_INVALID_LIMIT, STREAM_SYSTEM, STREAM_INVALID_PROGRESS };
+_Static_assert(sizeof(LiteChunk) == 16 && offsetof(LiteChunk, eof) == 8 &&
+               sizeof(LiteStreamError) == 16 && offsetof(LiteStreamError, code) == 8,
+               "std.io chunk and stream error layouts");
 typedef struct { LiteString *name; int32_t kind; } LiteDirEntry;
 typedef struct { int32_t tag, pad, code, tail; } LiteEnvError;
 typedef struct { int32_t tag, pad, value, end, input_length, tail; } LiteFsError;
@@ -36,7 +43,13 @@ int32_t lite_fs_join(LitePath *out, int32_t *error, const LitePath *parent, Lite
 LiteString *lite_fs_parent(const LitePath *path);
 LiteString *lite_fs_file_name(const LitePath *path);
 int32_t lite_fs_cwd(LitePath *out, LiteEnvError *error);
+/* UTF-16 Win32 spelling of a normalized path. Caller frees with lite_free. */
+wchar_t *lite_fs_native_path(const LitePath *path, LiteFsError *error);
 int32_t lite_fs_read_bytes(LiteList **out, LiteFsError *error, const LitePath *file, const int32_t *limit);
+int32_t lite_fs_open_reader(LiteResource *out, LiteFsError *error, const LitePath *file);
+int32_t lite_fs_read_chunk(LiteChunk *out, LiteStreamError *error, LiteResource *reader, const int32_t *limit);
+int32_t lite_fs_close_reader(LiteFsError *error, LiteResource *reader);
+void lite_fs_drop_reader(LiteResource *reader);
 int32_t lite_fs_read_utf8(LiteString **out, LiteFsError *error, const LitePath *file, const int32_t *limit);
 int32_t lite_fs_read_dir(LiteList **out, LiteFsError *error, const LitePath *directory);
 int32_t lite_fs_is_reparse_point(uint8_t *out, LiteFsError *error, const LitePath *file);

@@ -1,0 +1,36 @@
+import syntax.ast;
+
+// Parse once at the declaration boundary. These names are resolved only by
+// the closed rule registry, never as expressions in the surrounding scope.
+ast.NodeId MetadataDeclaration(mut Parser p) {
+    let start = p.Start();
+    var annotations = ListBuilder<ast.Edge>();
+    while (p.At("@")) {
+        let first = p.Start();
+        p.Advance();
+        if (!p.HasName()) { return BadDeclaration(mut p, "identifier", first); }
+        let rule = p.Text();
+        let name = Name(mut p, false, 1);
+        p.Need("(");
+        if (p.Done() || (!p.HasName() && p.Current.Kind != "String")) {
+            return BadDeclaration(mut p, "annotation argument", first);
+        }
+        let value = {
+            if (p.Current.Kind == "String") { yield StringValue(mut p, 1); }
+            yield Name(mut p, false, 1);
+        };
+        p.Need(")");
+        let parts = [ast.Edge("name", name), ast.Edge("argument", value)];
+        Add(mut annotations, "annotation", p.Make(ast.NodeKind.ClientLabel("Annotation"), first, parts, rule, ""));
+    }
+    if (p.Done()) { return BadDeclaration(mut p, "declaration", start); }
+    let id = Declaration(mut p);
+    if (p.Halted()) { return id; }
+    let declaration = p.Tree.Get(id);
+    var edges = ListBuilder<ast.Edge>();
+    foreach (let edge in declaration.Children) { edges.Add(edge); }
+    foreach (let edge in List<ast.Edge>.From(move annotations)) { edges.Add(edge); }
+    let children = List<ast.Edge>.From(move edges);
+    let span = p.Since(start);
+    return p.Tree.Add(declaration with { Location = span, Children = children });
+}

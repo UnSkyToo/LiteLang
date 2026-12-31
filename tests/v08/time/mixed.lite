@@ -1,0 +1,9 @@
+import std.time;
+
+int Main() {
+    let wall = time.FromUnixNanoseconds(0i64);
+    match (time.DeadlineAfter(wall, time.FromNanoseconds(1i64))) {
+        Ok(_) => { return 1; }
+        Err(_) => { return 2; }
+    }
+}

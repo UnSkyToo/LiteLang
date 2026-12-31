@@ -1,0 +1,273 @@
+import std.env;
+import std.fs;
+import std.path;
+import json;
+
+type Detail {
+    string Status;
+    string File;
+}
+
+enum Problem {
+    Path(path.PathError),
+    Env(env.EnvError),
+    File(fs.FsError),
+    Invalid(Detail)
+}
+
+type Entry {
+    string Id;
+    string Topic;
+    List<string> Keys;
+    string Summary;
+    string Body;
+}
+
+type Library {
+    string Manifest;
+    List<Entry> Entries;
+}
+
+string Q(string value) { return json.Quote(value); }
+
+string Hash(string value) throws Problem {
+    return fs.TextDigest(value)?(Problem.File);
+}
+
+json.Value Parse(string text, string file) throws Problem {
+    match (json.Parse(text)) {
+        Ok(data) => { return data; }
+        Err(_) => { throw Problem.Invalid(Detail("invalid_json", file)); }
+    }
+}
+
+// All segments come from literals in this module. Neither command-line text
+// nor a path in an annotation, manifest or example is passed to the filesystem.
+string Read(path.Path root, string name) throws Problem {
+    var at = root;
+    var i = 0;
+    var start = 0;
+    while (i <= name.ByteLength) {
+        if (i == name.ByteLength || name.ByteAt(i) == b'/') {
+            at = path.Join(at, name.SliceBytes(start, i))?(Problem.Path);
+            match (fs.IsReparsePoint(at)) {
+                Ok(link) => { if (link) { throw Problem.Invalid(Detail("unsafe_attachment", name)); } }
+                Err(_) => { throw Problem.Invalid(Detail("missing_attachment", name)); }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    match (fs.ReadUtf8(at, 1048576)) {
+        Ok(text) => {
+            if (text.ByteLength == 0) { throw Problem.Invalid(Detail("empty_attachment", name)); }
+            return text;
+        }
+        Err(_) => { throw Problem.Invalid(Detail("unreadable_attachment", name)); }
+    }
+}
+
+int Find(string text, string key) {
+    var i = 0;
+    while (i <= text.ByteLength - key.ByteLength) {
+        var j = 0;
+        while (j < key.ByteLength && text.ByteAt(i + j) == key.ByteAt(j)) { j += 1; }
+        if (j == key.ByteLength) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+string Attachment(string name, string digest) {
+    return $"{{\"file\":{Q(name)},\"sha256\":{Q(digest)}}}";
+}
+
+string Example(string file, string source, string id, string mode) throws Problem {
+    return $"{{\"id\":{Q(id)},\"mode\":{Q(mode)},\"file\":{Q(file)},\"sha256\":{Q(Hash(source)?)},\"source\":{Q(source)}}}";
+}
+
+string Required(json.Value obj, string key, string file) throws Problem {
+    let field = obj.Get(key);
+    if (field.Kind != "string" || field.Text == "") { throw Problem.Invalid(Detail("invalid_field", file)); }
+    return field.Text;
+}
+
+int Number(json.Value obj, string key, string file) throws Problem {
+    if (let n = obj.Get(key).Integer()) { return n; }
+    throw Problem.Invalid(Detail("invalid_number", file));
+}
+
+string Instructions(string topic) {
+    if (topic == "first-program") {
+        return json.Strings([
+            "将 negative.source 按原始 UTF-8 写入空目录 main.lite",
+            "lite check main.lite --no-gc --json --json-version 2",
+            "预期退出 1，取 diagnostics[0].diagnostic_ref 为 REF",
+            "lite explain main.lite --no-gc --diagnostic REF --json",
+            "lite context main.lite --no-gc --intent fix --diagnostic REF --max-bytes 8192 --json",
+            "两次查询应定位 E0102，退出 1。用 positive.source 替换 main.lite，重新检查应退出 0，旧 REF 作废",
+            "lite build main.lite --no-gc --jobs 1 --no-cache --linker lld --json",
+            "仅在退出 0、ok 为真、publication 为 published 时运行本次报告的 output，预期退出 42，两路输出为空"
+        ]);
+    }
+    if (topic == "binary-io") {
+        return json.Strings(["lite api std.binary --json --json-version 2",
+            "lite spec errors.unhandled-call --json", "lite test --doc --example binary.subview --json"]);
+    }
+    return json.Strings(["lite check FILE.lite --no-gc --json --json-version 2",
+        "lite build FILE.lite --no-gc --jobs 1 --no-cache --linker lld --json"]);
+}
+
+// Bind the documented call to the reviewed, single-line standard library
+// declaration. The compiler's API command remains authoritative for types.
+string BinarySource(path.Path root) throws Problem {
+    let file = "std/binary.lite";
+    let text = Read(root, file)?;
+    let signature = "pub int ReadU16LE(ListView<byte> data, int offset) throws BinaryError";
+    let at = Find(text, signature);
+    if (at < 0 || (at > 0 && text.ByteAt(at - 1) != b'\n')) {
+        throw Problem.Invalid(Detail("conflict", file));
+    }
+    let start = at + "pub int ".ByteLength;
+    let end = start + "ReadU16LE".ByteLength;
+    return $"{{\"file\":{Q(file)},\"sha256\":{Q(Hash(text)?)},\"start\":{start},\"end\":{end}}}";
+}
+
+Entry Rule(path.Path root, json.Value rule, string topic, string id, string binary) throws Problem {
+    if (rule.Count() != 10 || rule.Get("positive").Count() != 3 || rule.Get("negative").Count() != 5 ||
+        Required(rule, "topic", id)? != topic || Required(rule, "id", id)? != id) {
+        throw Problem.Invalid(Detail("rule_identity", id));
+    }
+    foreach (let field in ["title", "when", "allow", "deny", "migration"]) {
+        let checked = Required(rule, field, id)?;
+    }
+    let positive = rule.Get("positive");
+    let negative = rule.Get("negative");
+    let status = Number(positive, "exit", id)?;
+    let start = Number(negative, "start", id)?;
+    let end = Number(negative, "end", id)?;
+    let file = $"knowledge/examples/{topic}.lite";
+    let counter = $"knowledge/examples/{topic}.fail.lite";
+    let good = Read(root, file)?;
+    let bad = Read(root, counter)?;
+    if (status < 0 || good == bad || start < 0 || end <= start || end > bad.ByteLength ||
+        !bad.IsBoundary(start) || !bad.IsBoundary(end) ||
+        positive.Get("stdout").Kind != "string" || positive.Get("stderr").Kind != "string") {
+        throw Problem.Invalid(Detail("invalid_example", id));
+    }
+    let code = Required(negative, "code", id)?;
+    let reason = Required(negative, "reason", id)?;
+    let phase = Required(negative, "phase", id)?;
+    if (phase != "lexer" && phase != "name" && phase != "type" && phase != "ownership" && phase != "codegen") {
+        throw Problem.Invalid(Detail("invalid_phase", id));
+    }
+    let symbols = rule.Get("symbols");
+    if (symbols.Kind != "array" || symbols.Count() == 0) { throw Problem.Invalid(Detail("missing_symbol", id)); }
+    var names = ListBuilder<string>();
+    var i = 0;
+    while (i < symbols.Count()) {
+        let symbol = symbols.At(i);
+        if (symbol.Kind != "string" || symbol.Text == "") { throw Problem.Invalid(Detail("invalid_symbol", id)); }
+        names.Add(symbol.Text);
+        i += 1;
+    }
+    let pos = $"{id}.ok";
+    let neg = $"{id}.fail";
+    let keys = [id, topic, code, reason, pos, neg, $"migration.{id}", $"evidence.{id}", ..List<string>.From(move names)];
+    let title = Q(rule.Get("title").Text);
+    let summary = $"{{\"id\":{Q(id)},\"topic\":{Q(topic)},\"title\":{title},\"keys\":{json.Strings(keys)},\"source\":\"docs/spec/rules.json\"}}";
+    let a = Example(file, good, pos, "run")?;
+    let b = Example(counter, bad, neg, "compile_fail")?;
+    var origin = "";
+    if (topic == "binary-io") { origin = $"\"declaration\":{binary},"; }
+    let body = $"{{{origin}\"rule\":{rule.Raw()},\"positive\":{a},\"negative\":{b},\"commands\":{Instructions(topic)}}}";
+    return Entry(id, topic, keys, summary, body);
+}
+
+Entry Document(path.Path root, json.Value item, string id, string file, string mode) throws Problem {
+    if (item.Get("id").Text != id || item.Get("file").Text != file || item.Get("expect").Kind != "object") {
+        throw Problem.Invalid(Detail("document_identity", id));
+    }
+    let pathName = "examples/docs/" + file;
+    let source = Read(root, pathName)?;
+    if (Hash(source)? != item.Get("digest").Text) { throw Problem.Invalid(Detail("digest_mismatch", pathName)); }
+    if (Required(item, "mode", id)? != mode) { throw Problem.Invalid(Detail("invalid_mode", id)); }
+    let symbol = Required(item, "symbol", id)?;
+    var keys = [id, symbol, $"evidence.{id}"];
+    if (mode == "compile_fail") {
+        let expect = item.Get("expect");
+        if (expect.Get("rule").Text != "errors.unhandled-call") { throw Problem.Invalid(Detail("broken_rule", id)); }
+        keys = [..keys, Required(expect, "code", id)?, Required(expect, "reason", id)?];
+    }
+    let summary = $"{{\"id\":{Q(id)},\"mode\":{Q(mode)},\"keys\":{json.Strings(keys)},\"source\":\"docs/examples/manifest.json\"}}";
+    let body = $"{{\"example\":{item.Raw()},\"file\":{Q(pathName)},\"source\":{Q(source)}}}";
+    return Entry(id, "", keys, summary, body);
+}
+
+string Versions() {
+    return "\"language\":\"0.8.0\",\"stdlib\":\"0.8.0\",\"tool\":\"0.8.0\",\"platform\":\"windows-x64\",\"target\":\"standalone\",\"unit\":\"utf8-byte-half-open\",\"verification\":\"unverified\"";
+}
+
+Library Load(bool exporting) throws Problem {
+    let exe = env.ExecutablePath()?(Problem.Env);
+    let root = path.Parent(exe) ?? exe;
+    let topics = ["lexical", "first-program", "mutability", "numbers", "unicode", "records", "functions", "control-flow", "matching", "options", "errors", "ownership", "collections", "generics", "modules", "memory", "testing", "binary-io"];
+    let ids = ["lexical.byte-literal", "program.entry", "bindings.write", "numbers.divisor", "strings.bytes", "records.field", "functions.argument", "loops.break", "match.exhaustive", "options.none", "errors.unhandled-call", "ownership.moved", "lists.index", "interfaces.method", "visibility.signature", "memory.tracing", "testing.product", "library.read-u16"];
+    let docs = ["binary.read-u16", "binary.subview", "binary.unhandled", "ast.cross-tree", "arithmetic.divide", "binary.checked", "io.linked", "binary.boundary"];
+    let files = ["read-u16.lite", "subview.lite", "unhandled.lite", "cross-tree.lite", "divide.lite", "checked.lite", "linked.lite", "boundary.txt"];
+    let modes = ["run", "run", "compile_fail", "run", "trap", "check", "build", "illustrative"];
+    let rulesFile = "docs/spec/rules.json";
+    let docsFile = "docs/examples/manifest.json";
+    let rulesText = Read(root, rulesFile)?;
+    let docsText = Read(root, docsFile)?;
+    // The same reviewed registry is accepted by the trusted doc runner.
+    if (Hash(docsText)? != "ab696c50e6935343c3ece9490780b08197b987b31da34f2e4874ae1e54c55a6b") {
+        throw Problem.Invalid(Detail("digest_mismatch", docsFile));
+    }
+    let rules = Parse(rulesText, rulesFile)?;
+    let manifest = Parse(docsText, docsFile)?;
+    let items = manifest.Get("examples");
+    if (rules.Kind != "array" || rules.Count() != topics.Count ||
+        manifest.Get("schema").Text != "lite.doc-examples/1" || items.Kind != "array" || items.Count() != docs.Count) {
+        throw Problem.Invalid(Detail("invalid_catalogue", rulesFile));
+    }
+    let binary = BinarySource(root)?;
+    var entries = ListBuilder<Entry>();
+    var i = 0;
+    while (i < topics.Count) {
+        entries.Add(Rule(root, rules.At(i), topics[i], ids[i], binary)?);
+        i += 1;
+    }
+    i = 0;
+    while (i < docs.Count) {
+        entries.Add(Document(root, items.At(i), docs[i], files[i], modes[i])?);
+        i += 1;
+    }
+    let all = List<Entry>.From(move entries);
+    var b = StringBuilder();
+    b.Append($"{{\"schema\":\"lite.knowledge-index/1\",{Versions()},\"bootstrap\":\"knowledge/bootstrap.md\",");
+    b.Append("\"capabilities\":[\"lite --help\",\"lite --version\",\"lite capabilities --json\",\"lite learn --topic first-program --json\"],");
+    b.Append("\"states\":[\"unverified\",\"historical\",\"experimental\",\"unsupported\",\"conflict\",\"stale\"],");
+    b.Append("\"attachments\":[");
+    b.Append(Attachment("lite.exe", fs.FileDigest(exe)?(Problem.File)));
+    b.Append("," + Attachment(rulesFile, Hash(rulesText)?));
+    b.Append("," + Attachment(docsFile, Hash(docsText)?));
+    foreach (let file in ["knowledge/bootstrap.md", "docs/spec/README.md", "docs/guide/README.md"]) {
+        let text = Read(root, file)?;
+        b.Append("," + Attachment(file, Hash(text)?));
+    }
+    b.Append("," + binary);
+    b.Append("],\"entries\":[");
+    var first = true;
+    foreach (let entry in all) {
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append($"{{\"index\":{entry.Summary},\"sha256\":{Q(Hash(entry.Body)?)}}}");
+    }
+    b.Append("]}");
+    let index = string.From(move b);
+    if (!exporting && Read(root, "knowledge/manifest.json")? != index + "\n") {
+        throw Problem.Invalid(Detail("stale_or_digest_mismatch", "knowledge/manifest.json"));
+    }
+    return Library(index, all);
+}

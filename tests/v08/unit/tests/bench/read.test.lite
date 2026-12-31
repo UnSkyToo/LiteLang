@@ -1,0 +1,11 @@
+import std.bench;
+import data;
+
+case small(1)
+case large(10)
+bench void Read(mut bench.Context b, int amount) {
+    let input = b.Input();
+    while (b.Loop()) {
+        b.Consume(data.Answer() + amount + input.ByteLength);
+    }
+}

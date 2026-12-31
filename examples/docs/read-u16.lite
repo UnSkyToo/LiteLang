@@ -1,0 +1,17 @@
+import std.binary;
+
+int Read(ListView<byte> data, int offset) {
+    return match (binary.ReadU16LE(data, offset)) {
+        Ok(value) => value,
+        Err(error) => match (error) {
+            binary.BinaryError.OutOfBounds => -1
+        }
+    };
+}
+
+int Main() {
+    let bytes = [b'\x34', b'\x12', b'\xFF'];
+    print($"{Read(bytes[..], 0)} {Read(bytes[..], 1)}");
+    print($"{Read(bytes[..], 2)} {Read(bytes[..], -1)}");
+    return 0;
+}

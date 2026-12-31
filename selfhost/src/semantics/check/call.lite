@@ -269,7 +269,8 @@ ValueInfo CallApply(mut World w, CallContext ctx, CallSignature sig) {
                 w.Error(arg.At, "E0206", "argument_mode", related);
                 valid = false;
             }
-            if (param.Mode != "read" && Known(value.Type) && Known(param.Type) && value.Type != param.Type) {
+            let numeric = sig.Builtin != "" && IntegerType(w.Types.Get(sig.Receiver).Name);
+            if ((param.Mode != "read" || numeric) && Known(value.Type) && Known(param.Type) && value.Type != param.Type) {
                 // Eval has already classified incompatible signatures and
                 // escaping callbacks. Only reject an otherwise legal coercion.
                 if (CanAssign(w, value.Type, param.Type)) {

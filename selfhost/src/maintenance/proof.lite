@@ -1,0 +1,204 @@
+import syntax.ast;
+import semantics.check;
+import semantics.source;
+import workspace;
+
+type Shift { int End; int Delta; bool Insertion; }
+type Mapping {
+    source.Project Project;
+    Dictionary<string, List<Shift>> Files;
+
+    int Offset(int file, int pos, bool start) {
+        if (file < 0) { return pos; }
+        if (let rows = this.Files.TryGet(this.Project.Files[file].Path)) {
+            var lo = 0;
+            var hi = rows.Count;
+            while (lo < hi) {
+                let mid = lo + (hi - lo) / 2;
+                let row = rows[mid];
+                if (row.End < pos || (row.End == pos && (start || !row.Insertion))) { lo = mid + 1; }
+                else { hi = mid; }
+            }
+            if (lo > 0) { return pos + rows[lo - 1].Delta; }
+        }
+        return pos;
+    }
+
+    check.Site Site(check.Site at) {
+        return check.Site(at.File, this.Offset(at.File, at.Start, true),
+                          this.Offset(at.File, at.End, at.Start == at.End));
+    }
+}
+
+void Ready(check.World w) throws source.SourceError {
+    if (!check.ViewValid(w) || check.ViewTruncated(w)) {
+        throw source.SourceError.Failure("invalid or truncated semantic view");
+    }
+    if (check.ViewIssueCount(w) > 0) {
+        let first = check.ViewIssueAt(w, 0);
+        var name = "";
+        if (let file = check.ViewProject(w).Files.TryGet(first.At.File)) { name = file.Path; }
+        throw source.SourceError.Failure($"{name}:{first.At.Start} {first.Code} {first.Reason}");
+    }
+    if (check.ViewProblemCount(w) > 0 || check.ViewCoverageOf(w).Failed) {
+        throw source.SourceError.Failure("incomplete binding or body coverage");
+    }
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (check.ViewUseStatus(w, i) != "known") {
+            throw source.SourceError.Failure($"unresolved reference {check.ViewUseName(w,i)}");
+        }
+        i += 1;
+    }
+}
+
+bool SyntaxSame(ast.Tree a, ast.Tree b, ast.Node x, ast.Node y, bool fmt) {
+    if (x.Kind != y.Kind || x.Flags != y.Flags || x.Children.Count != y.Children.Count) { return false; }
+    if (x.Data != y.Data && (fmt || x.Kind != "Bind" || x.Data != "var" || y.Data != "let")) {
+        return false;
+    }
+    var i = 0;
+    foreach (let edge in x.Children) {
+        let next = y.Children[i];
+        if (edge.Role != next.Role ||
+            !SyntaxSame(a, b, check.Child(a, edge.Child), check.Child(b, next.Child), fmt)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// Declaration locations, never symbol ordinals, identify corresponding
+// definitions. Targets can have different file orderings from the union.
+bool SameDef(check.World a, check.World b, Mapping map, int x, int y) {
+    if (x < 0 || y < 0) { return x < 0 && y < 0; }
+    return map.Site(check.ViewLocation(a, x)) == check.ViewLocation(b, y) &&
+           check.ViewKind(a, x) == check.ViewKind(b, y) && check.ViewName(a, x) == check.ViewName(b, y);
+}
+
+bool SameDefs(check.World a, check.World b, Mapping map, List<int> x, List<int> y) {
+    if (x.Count != y.Count) { return false; }
+    var i = 0;
+    while (i < x.Count) {
+        if (!SameDef(a, b, map, x[i], y[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool SameTypes(check.World a, check.World b, List<check.Ty> x, List<check.Ty> y) {
+    if (x.Count != y.Count) { return false; }
+    var i = 0;
+    while (i < x.Count) {
+        if (check.ViewDisplay(a, x[i]) != check.ViewDisplay(b, y[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool Bindings(check.World a, check.World b, Mapping map) {
+    if (check.ViewSymbolCount(a) != check.ViewSymbolCount(b) ||
+        check.ViewUseCount(a) != check.ViewUseCount(b)) { return false; }
+    var i = 0;
+    while (i < check.ViewSymbolCount(a)) {
+        let x = check.ViewSymbolAt(a, i);
+        let y = check.ViewSymbolAt(b, i);
+        if (!SameDef(a, b, map, i, i) || x.Public != y.Public) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewUseCount(a)) {
+        let x = check.ViewUseAt(a, i);
+        let y = check.ViewUseAt(b, i);
+        let left = check.ViewUseBinding(a, i);
+        let right = check.ViewUseBinding(b, i);
+        if (map.Site(check.Site(x.File, x.Start, x.End)) != check.Site(y.File, y.Start, y.End) ||
+            x.Role != y.Role || check.ViewUseName(a,i) != check.ViewUseName(b,i) ||
+            left.Builtin != right.Builtin || !SameDef(a,b,map,left.Def,right.Def) ||
+            !SameDefs(a,b,map,left.Contracts,right.Contracts)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool Calls(check.World a, check.World b, Mapping map) {
+    let sites = check.ViewCallSites(a);
+    if (sites.Count != check.ViewCallSites(b).Count) { return false; }
+    foreach (let at in sites) {
+        if (let x = check.ViewCall(a, at)) {
+            if (let y = check.ViewCall(b, map.Site(at))) {
+                if (!x.Valid || !y.Valid || !SameDef(a,b,map,x.Def,y.Def) ||
+                    !SameDefs(a,b,map,x.Contracts,y.Contracts) ||
+                    x.Builtin != y.Builtin || x.Mode != y.Mode || x.Modes.Count != y.Modes.Count ||
+                    !SameTypes(a,b,x.Args,y.Args) || !SameTypes(a,b,x.OwnerArgs,y.OwnerArgs) ||
+                    check.ViewDisplay(a,x.Result) != check.ViewDisplay(b,y.Result) ||
+                    check.ViewDisplay(a,x.Throws) != check.ViewDisplay(b,y.Throws)) { return false; }
+                var j = 0;
+                while (j < x.Modes.Count) {
+                    if (x.Modes[j] != y.Modes[j]) { return false; }
+                    j += 1;
+                }
+            } else { return false; }
+        } else { return false; }
+    }
+    return true;
+}
+
+bool Lifetime(check.World a, check.World b, Mapping map) {
+    if (check.ViewAccessCount(a) != check.ViewAccessCount(b) ||
+        check.ViewCaptureCount(a) != check.ViewCaptureCount(b) ||
+        check.ViewCleanupCount(a) != check.ViewCleanupCount(b)) { return false; }
+    var i = 0;
+    while (i < check.ViewAccessCount(a)) {
+        let x = check.ViewAccessAt(a,i);
+        let y = check.ViewAccessAt(b,i);
+        if (map.Site(x.At) != y.At || map.Site(x.Related) != y.Related || x.Path != y.Path ||
+            x.Action != y.Action || !SameDef(a,b,map,x.Def,y.Def)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewCaptureCount(a)) {
+        let x = check.ViewCaptureAt(a,i);
+        let y = check.ViewCaptureAt(b,i);
+        if (map.Site(x.At) != y.At || x.Mode != y.Mode || !SameDef(a,b,map,x.Def,y.Def)) { return false; }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewCleanupCount(a)) {
+        let x = check.ViewCleanupAt(a,i);
+        let y = check.ViewCleanupAt(b,i);
+        if (map.Site(x.At) != y.At || map.Site(x.Origin) != y.Origin ||
+            x.Exit != y.Exit || x.Action != y.Action) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+void Compare(check.World a, check.World b, Dictionary<string,List<Shift>> shifts)
+    throws source.SourceError
+{
+    Ready(b)?;
+    let p = check.ViewProject(a);
+    let q = check.ViewProject(b);
+    if (p.Files.Count != q.Files.Count) { throw source.SourceError.Failure("member count changed"); }
+    var i = 0;
+    foreach (let file in p.Files) {
+        if (file.Path != q.Files[i].Path || file.Module != q.Files[i].Module) {
+            throw source.SourceError.Failure("module membership changed");
+        }
+        i += 1;
+    }
+    let map = Mapping(p, shifts);
+    if (!Bindings(a,b,map)) { throw source.SourceError.Failure("binding change"); }
+    if (!Calls(a,b,map)) { throw source.SourceError.Failure("call contract change"); }
+    if (!Lifetime(a,b,map)) { throw source.SourceError.Failure("ownership or cleanup change"); }
+}
+
+void VerifyTarget(workspace.Snapshot base, workspace.Snapshot candidate, string name,
+                  Dictionary<string,List<Shift>> shifts) throws source.SourceError {
+    let a = check.Analyze(workspace.ForTarget(base,name)?, false, false);
+    Ready(a)?;
+    let b = check.Analyze(workspace.ForTarget(candidate,name)?, false, false);
+    Compare(a,b,shifts)?;
+}

@@ -85,7 +85,8 @@ bool Symbol(byte b) {
            b == b'[' || b == b']' || b == b',' || b == b'.' ||
            b == b';' || b == b'?' || b == b'=' || b == b'!' ||
            b == b'<' || b == b'>' || b == b'+' || b == b'-' ||
-           b == b'*' || b == b'/' || b == b'%' || b == b':' || b == b'^';
+           b == b'*' || b == b'/' || b == b'%' || b == b':' || b == b'^' ||
+           b == b'&' || b == b'|' || b == b'~' || b == b'@';
 }
 
 bool SymbolPair(byte first, byte second) {
@@ -120,9 +121,7 @@ TokenKind ReadKind(string source, mut Cursor cursor) throws Diagnostic {
         return TokenKind.Word;
     }
     if (ascii.IsDigit(b)) {
-        while (cursor.Position < source.ByteLength && ascii.IsDigit(source.ByteAt(cursor.Position))) {
-            cursor.Position += 1;
-        }
+        IntegerTail(source, mut cursor, start)?;
         return TokenKind.Digits;
     }
     if (b == b'"') { return TokenKind.StringStart; }

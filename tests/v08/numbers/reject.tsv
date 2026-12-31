@@ -1,0 +1,41 @@
+# name | code | reason | source with expected UTF-8 span between backticks
+prefix	E0011	integer_prefix	int Main() { let x = `0x`_1u64; return 0; }
+radix	E0012	integer_digit	int Main() { let x = 0b10`2`u32; return 0; }
+repeat	E0013	integer_separator_repeated	int Main() { let x = 1`_`_2; return 0; }
+tail	E0014	integer_separator_end	int Main() { let x = 0xff`_`u8; return 0; }
+suffix	E0015	integer_suffix	int Main() { let tag = "字"; let x = 42`u33`; return 0; }
+u8range	E0007	integer_range	int Main() { let x = 25`6`u8; return 0; }
+u32range	E0007	integer_range	int Main() { let x = 0x1_0000_000`0`0u32; return 0; }
+u64range	E0007	integer_range	int Main() { let x = 18_446_744_073_709_551_61`6`u64; return 0; }
+i64range	E0007	integer_range	int Main() { let x = 922337203685477580`8`i64; return 0; }
+underflow	E0007	integer_range	int Main() { let x = -922337203685477580`9`i64; return 0; }
+negative	E0104	unsigned_negation	int Main() { let x = `-1u32`; return 0; }
+negative-byte	E0104	unsigned_negation	int Main() { let x = `-1u8`; return 0; }
+mixed	E0104	invalid_operands	int Main() { let x = `1u64 + 1i64`; return 0; }
+bitmixed	E0104	invalid_bit_operands	int Main() { let x = `1u8 & 1`; return 0; }
+shiftkind	E0104	invalid_bit_operands	int Main() { let x = `1u32 >> 2u32`; return 0; }
+shiftbyte	E0104	invalid_bit_operands	int Main() { let x = `1u32 >> 2u8`; return 0; }
+shift32	E0007	shift_out_of_range	int Main() { let x = 1u32 << `32`; return 0; }
+shift64	E0007	shift_out_of_range	int Main() { let x = 1i64 >> `64`; return 0; }
+shift8	E0007	shift_out_of_range	int Main() { let x = 1u8 << `8`; return 0; }
+shift-negative	E0007	shift_out_of_range	int Main() { let x = 1u64 >> `-1`; return 0; }
+through-let	E0007	integer_overflow	int Main() { let x = 18446744073709551615u64; let y = `x + 1u64`; return 0; }
+sub	E0007	integer_overflow	int Main() { let x = `0u32 - 1u32`; return 0; }
+mul	E0007	integer_overflow	int Main() { let x = `4294967296u64 * 4294967296u64`; return 0; }
+widen	E0007	integer_overflow	int Main() { let x: i64 = `5 * 1000000000`; return 0; }
+negmin	E0007	integer_overflow	int Main() { let x = `-(-9223372036854775808i64)`; return 0; }
+division	E0007	division_by_zero	int Main() { let x = `42u64 / 0u64`; return 0; }
+min-div	E0007	integer_overflow	int Main() { let x = `-9223372036854775808i64 / -1i64`; return 0; }
+min-rem	E0007	integer_overflow	int Main() { let x = `-9223372036854775808i64 % -1i64`; return 0; }
+bad-bits	E0108	unknown_static_method	int Main() { let x = u32.`FromBits`(42i64); return 0; }
+bad-low	E0108	unknown_static_method	int Main() { let x = u32.`LowBits`(42); return 0; }
+lossy	E0108	unknown_method	int Main() { let x = 1u64.`ToInt`(); return 0; }
+wrong-kind	E0104	argument_type_mismatch	int Main() { let x = 1.WrappingAdd(`1u8`); return 0; }
+unhandled	E0801	unhandled_error	int Main() { let x = `u64.Parse("42")`; return 0; }
+context	E0104	initializer_type_mismatch	int Main() { let x: u64 = `42`; return 0; }
+cycle	E1811	constant_cycle	const int `A` = B; const int B = A; int Main() { return A; }
+nonconstant	E1810	constant_required	int Value() { return 42; } const int X = `Value()`; int Main() { return X; }
+local-let	E1810	constant_required	int Main() { let y = 1; const int X = `y`; return 0; }
+payload	E1810	constant_required	enum E { A, B(int) } const E V = `E.A`; int Main() { return 0; }
+alias-conflict	E0101	duplicate_declaration	type `u32` { int Value; } int Main() { return 0; }
+product	E1801	test_declaration_in_product	test void `Bad`() {} int Main() { return 0; }

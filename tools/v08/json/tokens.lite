@@ -1,0 +1,80 @@
+import std.json;
+
+// X08 only. Lexical boundaries for a stream of unbounded document size;
+// punctuation is emitted immediately. The consumer still owns the grammar.
+type Token {
+    string Raw;
+    int Start;
+    int End;
+}
+
+bool Space(byte b) {
+    return b == b' ' || b == b'\t' || b == b'\r' || b == b'\n';
+}
+
+bool Punctuation(byte b) {
+    return b == b'{' || b == b'}' || b == b'[' || b == b']' || b == b':' || b == b',';
+}
+
+interface Receiver {
+    mut void Accept(Token token);
+}
+
+unique mutable type Scanner {
+    int MaxToken;
+    mut ListBuilder<byte> Pending;
+    mut bool Quoted;
+    mut bool Escaped;
+    mut int Pos;
+    mut int Peak;
+
+    mut void Emit<borrow S>(mut S sink) throws json.Error where S : Receiver {
+        if (this.Pending.Count == 0) { return; }
+        let bytes = this.Pending.ToList();
+        let start = this.Pos - bytes.Count;
+        match (json.ParseBytes(bytes[..], json.Limits(this.MaxToken, 0, 1))) {
+            Ok(value) => { sink.Accept(Token(value.Raw(), start, this.Pos)); }
+            Err(e) => {
+                match (e) {
+                    json.Error.Invalid(issue) => {
+                        throw json.Problem(issue.Code, "", start + issue.Start, start + issue.End, 0);
+                    }
+                }
+            }
+        }
+        this.Pending.Clear();
+        this.Quoted = false;
+    }
+
+    mut void Feed<borrow S>(mut S sink, ListView<byte> chunk) throws json.Error where S : Receiver {
+        foreach (let b in chunk) {
+            if (this.Pos == 2147483647) { throw json.Problem("offset", "", this.Pos, this.Pos, 0); }
+            if (!this.Quoted && (Space(b) || Punctuation(b))) {
+                this.Emit(mut sink)?;
+                if (!Space(b)) {
+                    match (char.FromInt(b)) {
+                        Ok(c) => { sink.Accept(Token($"{c}", this.Pos, this.Pos + 1)); }
+                        Err(_) => { throw json.Problem("punctuation", "", this.Pos, this.Pos + 1, 0); }
+                    }
+                }
+                this.Pos += 1;
+            } else {
+                if (this.Pending.Count >= this.MaxToken) {
+                    throw json.Problem("token_limit", "", this.Pos, this.Pos + 1, 0);
+                }
+                this.Pending.Add(b);
+                if (this.Peak < this.Pending.Count) { this.Peak = this.Pending.Count; }
+                this.Pos += 1;
+                if (this.Quoted) {
+                    if (this.Escaped) { this.Escaped = false; }
+                    else if (b == b'\\') { this.Escaped = true; }
+                    else if (b == b'"') { this.Emit(mut sink)?; }
+                } else if (b == b'"' && this.Pending.Count == 1) { this.Quoted = true; }
+            }
+        }
+    }
+}
+
+Scanner Start(int limit) {
+    return Scanner(limit, ListBuilder<byte>(), false, false, 0, 0);
+}

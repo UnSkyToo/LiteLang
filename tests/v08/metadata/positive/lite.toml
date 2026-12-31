@@ -1,0 +1,6 @@
+[project]
+name = "metadata"
+source = "src"
+
+[targets]
+app = "app"

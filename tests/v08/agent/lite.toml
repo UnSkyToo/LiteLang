@@ -1,0 +1,7 @@
+[project]
+name = "preview"
+source = "src"
+
+[targets]
+one = "first"
+two = "second"

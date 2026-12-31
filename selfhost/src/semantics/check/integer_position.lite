@@ -1,0 +1,46 @@
+// Keep the old whole-token location for unsuffixed decimal inputs.
+// In a new spelling identify the first digit that makes the prefix
+// unrepresentable. Skip arbitrary leading zeroes in one linear pass.
+Site IntegerRangeSite(World w, Site at, string raw) {
+    let name = IntegerName(raw);
+    var i = 0;
+    var prefix = "";
+    if (raw.ByteLength > 2 && raw.ByteAt(0) == b'0' &&
+        (raw.ByteAt(1) == b'x' || raw.ByteAt(1) == b'b')) {
+        prefix = raw.SliceBytes(0, 2);
+        i = 2;
+    }
+    if (prefix == "" && name == "int") {
+        var plain = true;
+        while (i < raw.ByteLength) {
+            let c = raw.ByteAt(i);
+            if (c < b'0' || c > b'9') { plain = false; break; }
+            i += 1;
+        }
+        if (plain) { return at; }
+        i = 0;
+    }
+    let source = w.Project.Files[at.File].Text;
+    var base = at.Start;
+    while (base < at.End && (source.ByteAt(base) < b'0' || source.ByteAt(base) > b'9')) {
+        if (source.ByteAt(base) == b'/' && base + 1 < at.End && source.ByteAt(base + 1) == b'/') {
+            while (base < at.End && source.ByteAt(base) != b'\n' && source.ByteAt(base) != b'\r') {
+                base += 1;
+            }
+        } else { base += 1; }
+    }
+    var started = false;
+    while (i < raw.ByteLength) {
+        let c = raw.ByteAt(i);
+        if (c == b'i' || c == b'u') { break; }
+        if (c != b'_' && (started || c != b'0')) {
+            started = true;
+            prefix = prefix + raw.SliceBytes(i, i + 1);
+            if (!IntegerFits(IntegerRead(prefix), name) && base + i < at.End) {
+                return Site(at.File, base + i, base + i + 1);
+            }
+        }
+        i += 1;
+    }
+    return at;
+}

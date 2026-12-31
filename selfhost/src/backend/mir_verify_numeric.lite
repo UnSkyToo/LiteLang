@@ -1,0 +1,111 @@
+import semantics.check;
+
+int MWidth(string name) {
+    if (name == "byte") { return 8; }
+    if (name == "int" || name == "u32") { return 32; }
+    if (name == "i64" || name == "u64") { return 64; }
+    return 0;
+}
+
+bool MSigned(string name) { return name == "int" || name == "i64"; }
+
+string MMaximum(string name) {
+    if (name == "byte") { return "255"; }
+    if (name == "int") { return "2147483647"; }
+    if (name == "u32") { return "4294967295"; }
+    if (name == "i64") { return "9223372036854775807"; }
+    return "18446744073709551615";
+}
+
+string MMinimumMagnitude(string name) {
+    if (name == "i64") { return "9223372036854775808"; }
+    return "2147483648";
+}
+
+// Check canonical decimal bytes independently of the source parser. LLVM
+// accepts truncating literals, so rejecting out-of-range magnitudes here is
+// also necessary for MIR supplied by transformations.
+bool VDecimal(string name, string value) {
+    let n = value.ByteLength;
+    if (MWidth(name) == 0 || n == 0 || n > 20) { return false; }
+    var start = 0;
+    var limit = MMaximum(name);
+    if (value.ByteAt(0) == 45) {
+        if (!MSigned(name) || n == 1) { return false; }
+        limit = MMinimumMagnitude(name);
+        start = 1;
+    }
+    if (value.ByteAt(start) == 48) { return n == 1; }
+    if (n - start > limit.ByteLength) { return false; }
+    var smaller = n - start < limit.ByteLength;
+    var i = start;
+    while (i < n) {
+        let digit = value.ByteAt(i);
+        if (digit < 48 || digit > 57) { return false; }
+        if (!smaller) {
+            let bound = limit.ByteAt(i - start);
+            if (digit > bound) { return false; }
+            smaller = digit < bound;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool MChecked(string name) {
+    return name == "CheckedAdd" || name == "CheckedSub" || name == "CheckedMul";
+}
+
+bool MWrapping(string name) {
+    return name == "WrappingAdd" || name == "WrappingSub" || name == "WrappingMul";
+}
+
+bool MNumericMethod(string name) {
+    return MChecked(name) || MWrapping(name) || name == "SaturatingAdd" || name == "Parse" ||
+        name == "FromBits" || name == "LowBits" || name == "ToString" ||
+        name == "ToInt" || name == "ToU32" || name == "ToI64" || name == "ToU64" ||
+        name == "FromInt" || name == "FromU32" || name == "FromI64" || name == "FromU64";
+}
+
+string VNumericSuffix(string name) {
+    if (name == "int") { return "Int"; }
+    if (name == "u32") { return "U32"; }
+    if (name == "i64") { return "I64"; }
+    if (name == "u64") { return "U64"; }
+    return "";
+}
+
+bool VLossless(string from, string to) {
+    return from == "byte" || (from == "int" && to == "i64") ||
+           (from == "u32" && (to == "i64" || to == "u64"));
+}
+
+bool VNumericCall(check.CoreInput w, string name, MCall call, MPlace err) {
+    let args = call.Args;
+    if (!MPresent(call.Out) || args.Count == 0) { return false; }
+    foreach (let arg in args) { if (arg.Mode != MMode.Read) { return false; } }
+    let from = w.Info(args[0].Place.Type).Name;
+    let to = w.Info(call.Out.Type).Name;
+    let source = MWidth(from);
+    let dest = MWidth(to);
+    var error = "";
+    if (MPresent(err)) { error = w.Info(err.Type).Name; }
+    if (MChecked(name) || MWrapping(name) || name == "SaturatingAdd") {
+        return source > 0 && args.Count == 2 && args[0].Place.Type == call.Out.Type &&
+               args[1].Place.Type == call.Out.Type &&
+               ((MChecked(name) && error == "NumericError") || (!MChecked(name) && error == ""));
+    }
+    if (args.Count != 1) { return false; }
+    if (name == "Parse") { return from == "string" && dest > 0 && error == "NumericError"; }
+    if (name == "ToString") { return source > 0 && to == "string" && error == ""; }
+    if (name == "FromInt" && from == "int") {
+        if (to == "byte") { return error == "ByteError"; }
+        if (to == "char") { return error == "ScalarError"; }
+    }
+    if (name == "ToInt" && from == "char") { return to == "int" && error == ""; }
+    if (dest == 0 || source == 0 || to == from) { return false; }
+    if (name == "LowBits") { return dest < source && error == ""; }
+    if (name == "FromBits") { return source == dest && error == ""; }
+    if (VLossless(from, to)) { return name == "To" + VNumericSuffix(to) && error == ""; }
+    return name == "From" + VNumericSuffix(from) && error == "NumericError";
+}

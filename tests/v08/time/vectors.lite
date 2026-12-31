@@ -1,0 +1,43 @@
+import std.time;
+import std.statistics;
+
+void Ticks() throws time.Error {
+    let rates: List<i64> = [1i64, 3i64, 7i64, 10000000i64, 9223372037i64,
+        9223372038i64, 100000000003i64, 9223372036854775807i64];
+    foreach (let hz in rates) {
+        let deltas: List<i64> = [0i64, 1i64, hz / 3i64, hz / 2i64, hz - 1i64, hz];
+        let start = time.FromTicks(1i64, 0i64, hz)?;
+        foreach (let delta in deltas) {
+            let finish = time.FromTicks(1i64, delta, hz)?;
+            let elapsed = finish.Since(start)?;
+            print($"tick {hz} {delta} {elapsed.Nanoseconds}");
+        }
+    }
+}
+
+void Samples() throws statistics.Error {
+    var n = 0;
+    while (n < 625) {
+        let a = n % 5 - 2;
+        let b = n / 5 % 5 - 2;
+        let c = n / 25 % 5 - 2;
+        let d = n / 125 - 2;
+        let input: List<i64> = [a.ToI64(), b.ToI64(), c.ToI64(), d.ToI64()];
+        var length = 4;
+        if (n < 125) { length = 3; }
+        while (length <= 4) {
+            let s = statistics.Summarize(input[..length], "ns")?;
+            let median = s.Median.Numerator * (2i64 / s.Median.Denominator);
+            let mad = s.Mad.Numerator * (2i64 / s.Mad.Denominator);
+            print($"sample {n} {length} {s.Sum} {median} {mad}");
+            length += 1;
+        }
+        n += 1;
+    }
+}
+
+int Main() {
+    match (Ticks()) { Ok => {} Err(_) => { return 1; } }
+    match (Samples()) { Ok => {} Err(_) => { return 2; } }
+    return 0;
+}

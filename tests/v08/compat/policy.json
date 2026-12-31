@@ -1,0 +1,16 @@
+{
+  "version": "0.8.0",
+  "original": "3c5c4758ccde2836d46132a031ed11daf752cddc91fba149f06b2186b89685ae",
+  "reference": "193d8518d26e2057c835588f8db52eb33cedef97f73003645c0fa2f36d223062",
+  "cases": 169,
+  "suffix": ["E0015", "integer_suffix"],
+  "changes": {
+    "lex/error-after-new-symbols": [["Symbol",0,1],["Symbol",1,2],["Symbol",2,3],["Word",3,4],["Eof",4,4]]
+  },
+  "tokens": {
+    "bit": [["Symbol","&"],["Symbol","|"],["Symbol","^"],["Symbol","~"],["Symbol","&&"],["Symbol","||"]],
+    "wide": [["Digits","0b1111_0000u8"],["Digits","42i32"],["Digits","0xAB_CDu32"],["Digits","9i64"],["Digits","18_446_744_073_709_551_615u64"]],
+    "attribute": [["Symbol","@"],["Word","Derive"],["Symbol","("],["Word","EnumName"],["Symbol",")"]],
+    "split": [["Digits","1"],["Symbol",".."],["Digits","4"],["Word","F"],["Symbol","<"],["Word","List"],["Symbol","<"],["Word","T"],["Symbol",">"],["Symbol",">"],["Symbol","("],["Word","x"],["Symbol",")"]]
+  }
+}

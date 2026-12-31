@@ -1,0 +1,14 @@
+// Only the full build command can publish the executable with its bound
+// instances.json. Never restore a normal generation for a coverage run.
+void ValidateCoverage(Request r) throws Fault {
+    if (!r.Has("--coverage")) { return; }
+    if (r.Query || r.Has("--plan") || r.Has("--emit") || r.Has("--all-targets") ||
+        r.Has("--test-runtime") || !r.Has("--no-cache") || r.Value("--mir-opt", "on") != "off") {
+        throw Fault.Invalid("coverage requires a single executable, --no-cache --mir-opt off and no runtime probes");
+    }
+}
+
+string CoverageConfig(Request r) {
+    if (r.Has("--coverage")) { return ",\"coverage\":1"; }
+    return "";
+}

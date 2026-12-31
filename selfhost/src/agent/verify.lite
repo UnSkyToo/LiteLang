@@ -1,0 +1,156 @@
+import changes;
+import workspace;
+import std.fs;
+import std.env;
+import json;
+
+string RecordName(string id) throws Fault {
+    if (id.ByteLength != 64) { throw Fault.Invalid("invalid run id"); }
+    var i = 0;
+    while (i < id.ByteLength) {
+        let c = id.ByteAt(i);
+        if ((c < b'0' || c > b'9') && (c < b'a' || c > b'f')) { throw Fault.Invalid("invalid run id"); }
+        i += 1;
+    }
+    return $".lite/agent/{id}.json";
+}
+
+string Save(string record) throws Fault {
+    let id = Hash(record)?;
+    let name = RecordName(id)?;
+    let file = Relative(env.CurrentDirectory()?(Fault.Environment),name,true)?;
+    if (fs.Generation(file)?(Fault.Read) == "") { fs.WriteUtf8(file,record,fs.WriteMode.CreateNew)?(Fault.Write); }
+    if (Read(name,67108864)? != record) { throw Fault.Invalid("evidence readback mismatch"); }
+    return id;
+}
+
+string Expectations(Task task) throws Fault {
+    if (task.Doc.Get("expected").Kind == "") { return ""; }
+    return Read(task.Doc.Get("expected").Text,1048576)?;
+}
+
+// Bind the report to the exact document, physical baseline, in-memory
+// candidate, actual edits, expected bytes and compiler. No authority is saved.
+string Binding(Task task, workspace.Snapshot base, changes.Review review, string patch, string expected, Controls controls) throws Fault {
+    let policy = "maintenance/1:" + controls.Identity;
+    let input = json.Strings([policy,Canonical(task.Doc.Raw())?,base.Guard,base.Tool,review.Candidate.Fingerprint,
+                              Hash(review.Changes)?,Hash(patch)?,Hash(expected)?]);
+    return Hash(input)?;
+}
+
+changes.Review Check(Task task, workspace.Snapshot base, string patch) throws Fault {
+    let id = task.Doc.Get("baseline").Text;
+    if (id != "sha256:" + base.Fingerprint) { throw Fault.Invalid("stale_reference"); }
+    let change = json.Parse(patch)?(Fault.Parse);
+    if (change.Get("base_snapshot").Text != id) { throw Fault.Invalid("patch baseline mismatch"); }
+    return changes.ReviewPatch(base,patch)?(Fault.Input);
+}
+
+string Revalidate(json.Value record) throws Fault {
+    let task = ParseTask(record.Get("request"),"task.verify")?;
+    let base = task.Open()?;
+    let patch = Read(task.Doc.Get("patch").Text,67108864)?;
+    let expected = Expectations(task)?;
+    let review = Check(task,base,patch)?;
+    if (Binding(task,base,review,patch,expected,FreezeControls(base,expected)?)? != Text(record,"binding")?) { return "stale_evidence"; }
+    return "";
+}
+
+Answer Report(string id) throws Fault {
+    let raw = Read(RecordName(id)?,67108864)?;
+    if (Hash(raw)? != id) { throw Fault.Invalid("evidence digest mismatch"); }
+    let record = json.Parse(raw)?(Fault.Parse);
+    let old = record.Get("response");
+    var gap = "";
+    match (Revalidate(record)) {
+        Err(error) => { gap = Reason(error); }
+        Ok(reason) => { gap = reason; }
+    }
+    var state = "completed";
+    var code = 0;
+    if (gap != "" || old.Get("status").Text != "completed") { state = "blocked"; code = 1; }
+    let head = $"\"schema\":\"lite.agent/1\",\"operation\":\"task.report\",\"requestId\":\"{id}\",\"status\":\"{state}\"";
+    let fact = $"\"current\":{gap == ""},\"gap\":{Q(gap)},\"writeEligible\":false,\"record\":{record.Raw()}";
+    var evidence = old.Get("verification").Raw();
+    if (gap != "") { evidence = "{\"behavior\":\"not_run\",\"historicalOnly\":true}"; }
+    let view = old.Get("workspace").Raw();
+    let scope = old.Get("coverage").Raw();
+    let page = old.Get("page").Raw();
+    let rules = old.Get("rules").Raw();
+    let tool = old.Get("toolchain").Raw();
+    let targets = old.Get("targets").Raw();
+    var resolution = "resolved";
+    if (gap != "") { resolution = "stale"; }
+    let work = $"\"work\":{{\"recordsRead\":1}},\"resolution\":\"{resolution}\",\"targets\":{targets},\"diagnostics\":[],\"rules\":{rules},\"toolchain\":{tool}";
+    return Answer(Canonical($"{{{head},{work},\"workspace\":{view},\"coverage\":{scope},\"page\":{page},\"result\":{{{fact}}}," +
+                            $"\"verification\":{evidence},\"nextActions\":[]}}")?,code);
+}
+
+Answer Verify(Task task, workspace.Snapshot base, bool build, bool run) throws Fault {
+    let doc = task.Doc;
+    let profile = doc.Get("profile").Text;
+    let patch = Read(doc.Get("patch").Text,67108864)?;
+    let expected = Expectations(task)?;
+    let review = Check(task,base,patch)?;
+    let controls = FreezeControls(base,expected)?;
+    let binding = Binding(task,base,review,patch,expected,controls)?;
+    let candidate = review.Candidate;
+    let checked = review.Before && review.After;
+    var gaps = ListBuilder<string>();
+    if (!review.Before) { gaps.Add("baseline_failed"); }
+    if (!review.After) { gaps.Add("candidate_failed"); }
+    var difference = "";
+    if (!review.Before) { difference = "baseline_failed"; }
+    else if (!review.After) { difference = "candidate_failed"; }
+    var native = Evidence("not_run","not_run","[]",difference);
+    if (profile != "quick") {
+        if (!base.Complete) { gaps.Add("unselected_targets"); }
+        if (!build) { gaps.Add("build_permission_required"); }
+        if (!run) { gaps.Add("run_permission_required"); }
+        if (expected == "") { gaps.Add("independent_expectations_required"); }
+        if (build && checked && base.Complete) {
+            native = Exercise(task,base,candidate,expected,run,controls)?;
+            if (native.Difference != "") {
+                // Preserve the original machine-readable blocker while
+                // firstDifference and the failed stage carry its details.
+                var end = 0;
+                while (end < native.Difference.ByteLength && native.Difference.ByteAt(end) != b' ') { end += 1; }
+                gaps.Add(native.Difference.SliceBytes(0,end));
+            }
+            if (native.Build != "passed") { gaps.Add("build_incomplete"); }
+            if (native.Behavior != "passed") { gaps.Add("native_behavior_unverified"); }
+        }
+        if (profile == "full" && (native.Build != "passed" || native.Behavior != "passed" || native.Difference != "")) {
+            gaps.Add("old_clients_unverified");
+            gaps.Add("configuration_matrix_unverified");
+            gaps.Add("performance_unverified");
+        }
+    }
+    workspace.Recheck(base)?(Fault.Input);
+    if (Read(doc.Get("patch").Text,67108864)? != patch || Expectations(task)? != expected ||
+        Binding(task,base,review,patch,expected,FreezeControls(base,expected)?)? != binding) {
+        throw Fault.Invalid("verification inputs changed");
+    }
+    var status = "completed";
+    var code = 0;
+    if (gaps.Count > 0) { status = "blocked"; code = 1; }
+    if (!checked || native.Build == "failed" || native.Behavior == "failed") { status = "failed"; }
+    let head = Header(task,base,status,"resolved");
+    let list = json.Strings(List<string>.From(move gaps));
+    let coverage = $"{{\"scope\":\"{Scope(task)}\",\"complete\":{checked},\"allTargets\":{base.Complete},\"checks\":{review.Checks}}}";
+    let result = $"\"candidate\":\"sha256:{candidate.Fingerprint}\",\"binding\":\"{binding}\",\"writeEligible\":false," +
+                 $"\"affectedTargets\":{review.DistinctTargets},\"retest\":{review.Retest},\"blockedBy\":{list}";
+    let flags = $"\"profile\":\"{profile}\",\"baseline\":{review.Before},\"candidate\":{review.After},\"build\":\"{native.Build}\"," +
+                $"\"behavior\":\"{native.Behavior}\",\"firstDifference\":{Q(native.Difference)},\"evidence\":{native.Rows}";
+    let response = Canonical($"{{{head},\"coverage\":{coverage},\"diagnostics\":{review.Diagnostics},\"result\":{{{result}}}," +
+                             $"\"verification\":{{{flags}}},\"nextActions\":[]}}")?;
+    let record = Canonical($"{{\"request\":{doc.Raw()},\"binding\":\"{binding}\",\"response\":{response},\"edits\":{review.Changes}," +
+                           $"\"expectedDigest\":\"{Hash(expected)?}\",\"patchDigest\":\"{Hash(patch)?}\"}}")?;
+    let id = Save(record)?;
+    return Answer($"{{\"runId\":\"{id}\"," + response.SliceBytes(1,response.ByteLength),code);
+}
+
+string Scope(Task task) {
+    if (task.Targets == "all") { return "project"; }
+    return "target";
+}

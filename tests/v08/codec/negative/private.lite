@@ -1,0 +1,14 @@
+import protocol;
+import std.json;
+
+// A caller cannot turn an arbitrary JSON document into a validated envelope.
+int Main() {
+    match (json.Parse("{}")) {
+        Ok(doc) => {
+            let forged = protocol.AgentResponse(Some("p"), "task.plan", "completed", doc);
+            if (forged.Status == "completed") { return 0; }
+            return 1;
+        }
+        Err(_) => { return 2; }
+    }
+}

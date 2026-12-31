@@ -1,0 +1,6 @@
+[project]
+name = "derive"
+source = "src"
+
+[targets]
+app = "app"

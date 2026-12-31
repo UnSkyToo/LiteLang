@@ -1,0 +1,12 @@
+[test]
+root = "tests"
+target = "lite"
+
+[unit]
+"unit/order.test.lite" = "semantics.check"
+"unit/edit.test.lite" = "changes"
+
+[regression]
+"regression/frontend.test.lite" = "fronttests"
+"regression/semantics.test.lite" = "semantictests"
+"regression/native.test.lite" = "nativetests"

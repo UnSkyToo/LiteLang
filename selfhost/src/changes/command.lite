@@ -20,6 +20,7 @@ type RenameRequest {
     int Budget;
     string Cursor;
     bool Json;
+    bool Agent;
 }
 
 int RenameNumber(string text) throws source.SourceError {
@@ -80,7 +81,7 @@ RenameRequest RenameParse(List<string> args) throws source.SourceError {
             arg == "--no-gc" || arg == "--all-targets") { continue; }
         if (arg != "--project" && arg != "--target" && arg != "--file" && arg != "--symbol" &&
             arg != "--offset" && arg != "--to" && arg != "--json-version" && arg != "--plan-id" &&
-            arg != "--max-bytes" && arg != "--cursor") { throw source.SourceError.Failure($"无效参数 {arg}"); }
+            arg != "--max-bytes" && arg != "--cursor" && arg != "--protocol") { throw source.SourceError.Failure($"无效参数 {arg}"); }
         if (i >= args.Count || args[i] == "" || args[i].ByteAt(0) == b'-') {
             throw source.SourceError.Failure($"{arg} 缺少值");
         }
@@ -90,7 +91,14 @@ RenameRequest RenameParse(List<string> args) throws source.SourceError {
     let project = seen.Contains("--project");
     let all = seen.Contains("--all-targets");
     let apply = seen.Contains("--apply");
-    let version = values.TryGet("--json-version") ?? "1";
+    let agent = seen.Contains("--protocol");
+    var version = values.TryGet("--json-version") ?? "1";
+    if (agent) {
+        if (values["--protocol"] != "agent/1" || seen.Contains("--json-version") || apply || seen.Contains("--plan-id")) {
+            throw source.SourceError.Failure("agent/1 is preview only and requires exclusive protocol selection");
+        }
+        version = "2";
+    }
     if (version != "1" && version != "2") { throw source.SourceError.Failure("rename 不支持指定的 --json-version"); }
     if (seen.Contains("--cursor") && !seen.Contains("--max-bytes")) {
         throw source.SourceError.Failure("续页游标需要原查询的 --max-bytes");
@@ -123,7 +131,7 @@ RenameRequest RenameParse(List<string> args) throws source.SourceError {
     return RenameRequest(inputs, values.TryGet("--file") ?? "", values.TryGet("--symbol") ?? "",
         offset, to, apply, values.TryGet("--plan-id") ?? "", seen.Contains("--allow-public"),
         seen.Contains("--no-gc"), all, RenameNumber(version)?, budget, values.TryGet("--cursor") ?? "",
-        seen.Contains("--json") || version == "2");
+        seen.Contains("--json") || version == "2",agent);
 }
 
 int RenamePrint(string text, int status) {
@@ -162,6 +170,7 @@ int RenameFailure(bool asJson, bool v2, string message, int required) {
 }
 
 int RenameBudget(RenameRequest r, int bytes) {
+    if (r.Agent) { return PreviewError("budget_too_small",bytes); }
     return RenameFailure(r.Json,r.Version == 2,$"--max-bytes 太小，本页至少需要 {bytes} 字节（含末尾 LF）",bytes);
 }
 
@@ -184,6 +193,7 @@ pub int Run(List<string> args) {
             var seen = false;
             var i = 1;
             while (i < args.Count) {
+                if (args[i] == "--protocol") { return PreviewError(TxError(error),0); }
                 if (args[i] == "--json") { asJson = true; }
                 if (args[i] == "--json-version" && !seen) {
                     seen = true;

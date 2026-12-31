@@ -1,0 +1,15 @@
+import std.json;
+
+int Run() throws json.Error {
+    let doc = DocumentCases()?;
+    if (doc != 0) { return doc; }
+    let writer = WriterCases()?;
+    if (writer != 0) { return writer; }
+    return LineCases()?;
+}
+
+int Main() {
+    let code = match (Run()) { Ok(n) => n, Err(_) => 99 };
+    if (code != 0) { return code; }
+    return match (ConfigCases()) { Ok(n) => n, Err(_) => 98 };
+}

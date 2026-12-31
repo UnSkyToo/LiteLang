@@ -1,5 +1,14 @@
 pub enum BinaryError { OutOfBounds }
 
+/// 从当前视图的指定位置按小端顺序读取两个字节。
+///
+/// @param data 只读输入，边界取视图实际长度。
+/// @param offset 从视图起点计算的零基字节偏移。
+/// @returns 0 到 65535，合法的零与越界不同。
+/// @error BinaryError.OutOfBounds 偏移为负或剩余不足两个字节。仅示例包装器将错误映射为 −1。
+/// @example binary.read-u16
+/// @example binary.subview
+/// @example binary.unhandled
 pub int ReadU16LE(ListView<byte> data, int offset) throws BinaryError {
     if (offset < 0 || offset > data.Count - 2) { throw BinaryError.OutOfBounds; }
     return data[offset] + 256 * data[offset + 1];
@@ -26,4 +35,210 @@ pub void AppendI32LE(mut ListBuilder<byte> output, int value) {
         remaining = (remaining - low) / 256;
         i += 1;
     }
+}
+
+// Wide fields are v0.8 clients. Keep BinaryError and the three v0.7
+// functions above source-compatible, including exhaustive matches.
+pub enum FieldError { Truncated, InvalidLength, Limit, InvalidUtf8(int) }
+
+// Validate in units before multiplying. No caller needs to reserve memory
+// just to check an external count.
+pub int FieldBytes(int count, int width, int maxElements, int remaining) throws FieldError {
+    if (count < 0 || width <= 0 || maxElements < 0 || remaining < 0) {
+        throw FieldError.InvalidLength;
+    }
+    if (count > maxElements || count > 2147483647 / width) { throw FieldError.Limit; }
+    let bytes = count * width;
+    if (bytes > remaining) { throw FieldError.Truncated; }
+    return bytes;
+}
+
+int EndOf(int offset, int size, int count, int limit) throws FieldError {
+    if (offset < 0 || size < 0 || limit < 0) { throw FieldError.InvalidLength; }
+    if (offset > limit - size) { throw FieldError.Limit; }
+    if (offset > count - size) { throw FieldError.Truncated; }
+    return offset + size;
+}
+
+// Caller validates the entire field before accessing its first byte.
+u64 Word(ListView<byte> data, int offset, int width, bool little) {
+    var bits = 0u64;
+    var i = 0;
+    while (i < width) {
+        var index = i;
+        if (little) { index = width - 1 - i; }
+        bits = (bits << 8) | data[offset + index].ToU64();
+        i += 1;
+    }
+    return bits;
+}
+
+void AppendWord(mut ListBuilder<byte> output, u64 bits, int width, bool little) {
+    var i = 0;
+    while (i < width) {
+        var index = i;
+        if (!little) { index = width - 1 - i; }
+        output.Add(byte.LowBits(bits >> (index * 8)));
+        i += 1;
+    }
+}
+
+pub u32 ReadU32LE(ListView<byte> data, int offset) throws FieldError {
+    EndOf(offset, 4, data.Count, 2147483647)?;
+    return u32.LowBits(Word(data, offset, 4, true));
+}
+
+pub u32 ReadU32BE(ListView<byte> data, int offset) throws FieldError {
+    EndOf(offset, 4, data.Count, 2147483647)?;
+    return u32.LowBits(Word(data, offset, 4, false));
+}
+
+pub u64 ReadU64LE(ListView<byte> data, int offset) throws FieldError {
+    EndOf(offset, 8, data.Count, 2147483647)?;
+    return Word(data, offset, 8, true);
+}
+
+pub u64 ReadU64BE(ListView<byte> data, int offset) throws FieldError {
+    EndOf(offset, 8, data.Count, 2147483647)?;
+    return Word(data, offset, 8, false);
+}
+
+pub i64 ReadI64LE(ListView<byte> data, int offset) throws FieldError {
+    return i64.FromBits(ReadU64LE(data, offset)?);
+}
+
+pub i64 ReadI64BE(ListView<byte> data, int offset) throws FieldError {
+    return i64.FromBits(ReadU64BE(data, offset)?);
+}
+
+pub void AppendU32LE(mut ListBuilder<byte> output, u32 value) {
+    AppendWord(mut output, value.ToU64(), 4, true);
+}
+
+pub void AppendU32BE(mut ListBuilder<byte> output, u32 value) {
+    AppendWord(mut output, value.ToU64(), 4, false);
+}
+
+pub void AppendU64LE(mut ListBuilder<byte> output, u64 value) {
+    AppendWord(mut output, value, 8, true);
+}
+
+pub void AppendU64BE(mut ListBuilder<byte> output, u64 value) {
+    AppendWord(mut output, value, 8, false);
+}
+
+pub void AppendI64LE(mut ListBuilder<byte> output, i64 value) {
+    AppendWord(mut output, u64.FromBits(value), 8, true);
+}
+
+pub void AppendI64BE(mut ListBuilder<byte> output, i64 value) {
+    AppendWord(mut output, u64.FromBits(value), 8, false);
+}
+
+pub void AppendUtf8(mut ListBuilder<byte> output, StringView text) {
+    var i = 0;
+    while (i < text.ByteLength) {
+        output.Add(text.ByteAt(i));
+        i += 1;
+    }
+}
+
+// Report the lead byte of the first ill-formed sequence relative to the
+// supplied view. Never read a continuation byte beyond the field.
+string Decode(ListView<byte> data, int start, int end) throws FieldError {
+    var text = StringBuilder();
+    var i = start;
+    while (i < end) {
+        let lead = i;
+        var value = data[i].ToInt();
+        i += 1;
+        var need = 0;
+        var minimum = 0;
+        if (value >= 194 && value < 224) { value -= 192; need = 1; minimum = 128; }
+        else if (value >= 224 && value < 240) { value -= 224; need = 2; minimum = 2048; }
+        else if (value >= 240 && value <= 244) { value -= 240; need = 3; minimum = 65536; }
+        else if (value >= 128) { throw FieldError.InvalidUtf8(lead); }
+        while (need > 0) {
+            if (i == end || data[i] < 128 || data[i] >= 192) { throw FieldError.InvalidUtf8(lead); }
+            value = value * 64 + (data[i] - 128);
+            i += 1;
+            need -= 1;
+        }
+        if (value < minimum) { throw FieldError.InvalidUtf8(lead); }
+        match (char.FromInt(value)) {
+            Ok(c) => { text.AppendChar(c); }
+            Err(_) => { throw FieldError.InvalidUtf8(lead); }
+        }
+    }
+    return string.From(move text);
+}
+
+pub string ReadUtf8(ListView<byte> data, int offset, int length) throws FieldError {
+    let end = EndOf(offset, length, data.Count, 2147483647)?;
+    return Decode(data, offset, end)?;
+}
+
+pub mutable type Cursor {
+    mut int Offset;
+    int Limit;
+
+    pub int Position() { return this.Offset; }
+
+    mut u64 Take(ListView<byte> data, int width, bool little) throws FieldError {
+        let start = this.Offset;
+        let end = EndOf(start, width, data.Count, this.Limit)?;
+        let bits = Word(data, start, width, little);
+        this.Offset = end;
+        return bits;
+    }
+
+    pub mut u32 ReadU32LE(ListView<byte> data) throws FieldError {
+        return u32.LowBits(this.Take(data, 4, true)?);
+    }
+
+    pub mut u32 ReadU32BE(ListView<byte> data) throws FieldError {
+        return u32.LowBits(this.Take(data, 4, false)?);
+    }
+
+    pub mut u64 ReadU64LE(ListView<byte> data) throws FieldError {
+        return this.Take(data, 8, true)?;
+    }
+
+    pub mut u64 ReadU64BE(ListView<byte> data) throws FieldError {
+        return this.Take(data, 8, false)?;
+    }
+
+    pub mut i64 ReadI64LE(ListView<byte> data) throws FieldError {
+        return i64.FromBits(this.Take(data, 8, true)?);
+    }
+
+    pub mut i64 ReadI64BE(ListView<byte> data) throws FieldError {
+        return i64.FromBits(this.Take(data, 8, false)?);
+    }
+
+    pub mut string ReadUtf8(ListView<byte> data, int length) throws FieldError {
+        let end = EndOf(this.Offset, length, data.Count, this.Limit)?;
+        let text = Decode(data, this.Offset, end)?;
+        this.Offset = end;
+        return text;
+    }
+
+    // A u32 LE length and its UTF-8 payload form a single transaction.
+    pub mut string ReadTextLE(ListView<byte> data, int maxBytes) throws FieldError {
+        if (maxBytes < 0) { throw FieldError.InvalidLength; }
+        let start = EndOf(this.Offset, 4, data.Count, this.Limit)?;
+        let size = Word(data, this.Offset, 4, true);
+        if (size > 2147483647u64) { throw FieldError.Limit; }
+        let length = int.FromBits(u32.LowBits(size));
+        if (length > maxBytes) { throw FieldError.Limit; }
+        let end = EndOf(start, length, data.Count, this.Limit)?;
+        let text = Decode(data, start, end)?;
+        this.Offset = end;
+        return text;
+    }
+}
+
+pub Cursor NewCursor(int maxBytes) throws FieldError {
+    if (maxBytes < 0) { throw FieldError.InvalidLength; }
+    return Cursor(0, maxBytes);
 }

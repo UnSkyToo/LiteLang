@@ -1,0 +1,9 @@
+// Only the newly built generation may compile this client.
+import std.json;
+
+int Main() {
+    let limits = json.DefaultLimits();
+    let value = limits.MaxDepth.ToI64() * 1_000_000_000i64;
+    if (value == 64_000_000_000i64) { return 42; }
+    return 1;
+}

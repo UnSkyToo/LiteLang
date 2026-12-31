@@ -1,0 +1,15 @@
+[test]
+root = "tests"
+target = "app"
+
+[integration]
+"integration/work.test.lite" = "work"
+"integration/negative.test.lite" = "negative"
+"integration/prop.test.lite" = "prop"
+
+[resources]
+db = "shared"
+"*" = "shared"
+
+[retry]
+"rprobe/negative/FailOnce" = "safe"

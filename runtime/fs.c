@@ -325,11 +325,7 @@ static LiteString *read_data(HANDLE handle, LiteFsError *error, int32_t limit, i
     return NULL;
 }
 
-static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t limit, int prefix) {
-    if (limit < 0) {
-        fail(error, FS_INVALID_LIMIT, limit);
-        return NULL;
-    }
+static HANDLE open_input(const LitePath *file, LiteFsError *error) {
     wchar_t *wide = native_path(file, error);
     if (!wide) return NULL;
     DWORD attrs = GetFileAttributesW(wide);
@@ -343,6 +339,56 @@ static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t l
     if (handle == INVALID_HANDLE_VALUE) system_error(error, GetLastError());
     lite_free(wide);
     if (handle == INVALID_HANDLE_VALUE) return NULL;
+    return handle;
+}
+
+int32_t lite_fs_open_reader(LiteResource *out, LiteFsError *error, const LitePath *file) {
+    HANDLE h = open_input(file, error);
+    if (!h) return 0;
+    out->handle = h;
+    return 1;
+}
+
+int32_t lite_fs_read_chunk(LiteChunk *out, LiteStreamError *error, LiteResource *reader, const int32_t *limit) {
+    if (*limit <= 0) {
+        *error = (LiteStreamError){STREAM_INVALID_LIMIT, 0, *limit, 0};
+        return 0;
+    }
+    unsigned char buffer[16384];
+    DWORD requested = (DWORD)*limit < sizeof(buffer) ? (DWORD)*limit : (DWORD)sizeof(buffer);
+    DWORD done;
+    if (!ReadFile(reader->handle, buffer, requested, &done, NULL)) {
+        *error = (LiteStreamError){STREAM_SYSTEM, 0, (int32_t)GetLastError(), 0};
+        return 0;
+    }
+    if (done > requested) {
+        *error = (LiteStreamError){STREAM_INVALID_PROGRESS, 0, 0, 0};
+        return 0;
+    }
+    out->bytes = lite_list_copy(&(LiteListView){buffer, done}, 1, 1, NULL, NULL);
+    out->eof = done == 0;
+    return 1;
+}
+
+int32_t lite_fs_close_reader(LiteFsError *error, LiteResource *reader) {
+    HANDLE h = reader->handle;
+    reader->handle = NULL;
+    if (!h) return system_error(error, ERROR_INVALID_HANDLE);
+    return CloseHandle(h) || system_error(error, GetLastError());
+}
+
+void lite_fs_drop_reader(LiteResource *reader) {
+    LiteFsError ignored;
+    if (reader->handle) lite_fs_close_reader(&ignored, reader);
+}
+
+static LiteString *read_file(const LitePath *file, LiteFsError *error, int32_t limit, int prefix) {
+    if (limit < 0) {
+        fail(error, FS_INVALID_LIMIT, limit);
+        return NULL;
+    }
+    HANDLE handle = open_input(file, error);
+    if (!handle) return NULL;
     LiteString *s = read_data(handle, error, limit, prefix);
     if (!CloseHandle(handle) && s) {
         system_error(error, GetLastError());

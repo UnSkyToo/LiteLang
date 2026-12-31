@@ -1,0 +1,138 @@
+import std.random;
+
+int Failure(random.RandomError error) {
+    return match (error) {
+        random.RandomError.Stream => 1,
+        random.RandomError.Range => 2,
+        random.RandomError.Probability => 3,
+        random.RandomError.Count => 4,
+        random.RandomError.Identity => 5,
+        random.RandomError.TooLarge => 6,
+        random.RandomError.Digest(_) => 7
+    };
+}
+
+int BadRange(mut random.Rng rng, int low, int high) {
+    return match (rng.NextInt(low, high)) {
+        Ok(_) => 0,
+        Err(error) => Failure(error)
+    };
+}
+
+int BadChance(mut random.Rng rng, int p, int q) {
+    return match (rng.Chance(p, q)) {
+        Ok(_) => 0,
+        Err(error) => Failure(error)
+    };
+}
+
+int BadCount(mut random.Rng rng, int n) {
+    return match (rng.ChooseIndex(n)) {
+        Ok(_) => 0,
+        Err(error) => Failure(error)
+    };
+}
+
+int BadIdentity(random.Identity id) {
+    return match (random.Derive(id)) {
+        Ok(_) => 0,
+        Err(error) => Failure(error)
+    };
+}
+
+int Reject() throws random.RandomError {
+    match (random.Pcg32V1(42u64, 0x8000000000000000u64)) {
+        Ok(_) => { return 1; }
+        Err(error) => { if (Failure(error) != 1) { return 2; } }
+    }
+    let root = random.Seed(42u64);
+    let id = random.Identity(root, random.Purpose.Input, "p", "n", "", "v", 0u64);
+    if (BadIdentity(id with { Project = "" }) != 5) { return 3; }
+    if (BadIdentity(id with { Name = "" }) != 5) { return 4; }
+    if (BadIdentity(id with { Generator = "" }) != 5) { return 5; }
+    var rng = random.FromSeed(root);
+    if (BadRange(mut rng, 7, 7) != 2) { return 6; }
+    if (BadRange(mut rng, 7, -7) != 2) { return 7; }
+    if (BadChance(mut rng, -1, 2) != 3) { return 8; }
+    if (BadChance(mut rng, 3, 2) != 3) { return 9; }
+    if (BadChance(mut rng, 0, 0) != 3) { return 10; }
+    if (BadChance(mut rng, 0, -1) != 3) { return 11; }
+    if (BadCount(mut rng, 0) != 4) { return 12; }
+    if (BadCount(mut rng, -1) != 4) { return 13; }
+    if (rng.Chance(0, 1)?) { return 14; }
+    if (!rng.Chance(7, 7)?) { return 15; }
+    var items = ListBuilder<string>();
+    rng.Shuffle(mut items)?;
+    items.Add("one");
+    rng.Shuffle(mut items)?;
+    if (items[0] != "one" || rng.NextU32() != 0xa15c02b7u32) { return 16; }
+    return 0;
+}
+
+int Bounds() throws random.RandomError {
+    var rng = random.FromSeed(random.Seed(42u64));
+    // span 2^31+1 rejects the first word, then accepts 2068313097.
+    if (rng.NextInt(-2147483648, 1)? != -79170551) { return 21; }
+    if (rng.NextU32() != 0xba1d3330u32) { return 22; }
+    if (rng.NextInt(-2147483648, 2147483647)? != 64156307) { return 23; }
+    if (rng.NextInt(-2147483648, -2147483647)? != -2147483648) { return 24; }
+    if (rng.NextInt(2147483646, 2147483647)? != 2147483646) { return 25; }
+    if (rng.NextU32() != 0xbfc6a3adu32) { return 26; }
+
+    var sample = random.FromSeed(random.Seed(42u64));
+    if (sample.Chance(3, 10)?) { return 27; }
+    if (!sample.Chance(8, 10)?) { return 28; }
+    if (sample.ChooseIndex(10)? != 4) { return 29; }
+    if (sample.NextInt(-5, 5)? != 0) { return 30; }
+    if (sample.ChooseIndex(1)? != 0) { return 31; }
+    if (sample.NextU32() != 0xcbed606eu32) { return 32; }
+
+    // The first word is EXACTLY the cutoff. A strict > would accept it.
+    var edge = random.FromSeed(random.Seed(42u64));
+    if (edge.NextInt(-2147483648, 559678135)? != -79170551) { return 33; }
+    if (edge.NextU32() != 0xba1d3330u32) { return 34; }
+
+    // X01: ten random draws cover just 3..7. Enumeration covers all ten.
+    var small = random.FromSeed(random.Seed(42u64));
+    var mask = 0;
+    var full = 0;
+    var i = 0;
+    while (i < 10) {
+        let selected = small.ChooseIndex(10)?;
+        mask = mask | (1 << selected);
+        full = full | (1 << i);
+        i += 1;
+    }
+    if (mask != 248 || full != 1023) { return 35; }
+    return 0;
+}
+
+int Permute() throws random.RandomError {
+    var rng = random.FromSeed(random.Seed(42u64));
+    var items = ListBuilder<int>();
+    var i = 0;
+    while (i < 6) {
+        items.Add(i);
+        i += 1;
+    }
+    rng.Shuffle(mut items)?;
+    if (items.Count != 6 || items[0] != 5 || items[1] != 4 || items[2] != 1 ||
+        items[3] != 0 || items[4] != 2 || items[5] != 3) { return 41; }
+    if (rng.NextU32() != 0xcbed606eu32) { return 42; }
+    return 0;
+}
+
+int Checks() throws random.RandomError {
+    let rejected = Reject()?;
+    if (rejected != 0) { return rejected; }
+    let bounds = Bounds()?;
+    if (bounds != 0) { return bounds; }
+    return Permute()?;
+}
+
+int Main() {
+    return match (Checks()) {
+        Ok(code) => code,
+        Err(error) => 50 + Failure(error)
+    };
+}

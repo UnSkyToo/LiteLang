@@ -1,0 +1,92 @@
+import semantics.check;
+
+// Only rewrite the LLVM destinations. Keep the original verified MIR and
+// use LlTerminal for tag extraction, calls, consumed arguments and returns.
+// Synthetic labels are above the dense MIR range, unique within a function.
+MBlockId CovLabel(mut LlWriter e, MirBody body) {
+    return MBlockId(body.Owner, body.Blocks.Count + e.Number());
+}
+
+void CovGoto(mut LlWriter e, MBlockId target) {
+    e.Line($"br label %b{target.Row}");
+}
+
+void CovTry(mut MCoverage cov, mut LlWriter e, check.CoreInput w, check.Site at, string result) {
+    if (let site = cov.Propagates.TryGet(at)) {
+        CovHit(mut cov, mut e, w, site, "propagate", result);
+    } else if (let node = cov.Matches.TryGet(at)) {
+        CovArm(mut cov, mut e, w, at, node, -1, result);
+    } else { e.Fail("coverage has no source for throwing call"); }
+}
+
+void CovTerminal(mut MCoverage cov, mut LlWriter e, check.CoreInput w, AbiPlan abi,
+                 FnAbi plan, MirBody body, MBlock block) {
+    let at = block.At;
+    match (block.Term) {
+        MTerm.Branch(br) => {
+            let yes = CovLabel(mut e, body);
+            let no = CovLabel(mut e, body);
+            let term = MTerm.Branch(MBranch(br.Test, yes, no));
+            LlTerminal(mut e, w, abi, plan, block with { Term = term });
+            e.Raw($"b{yes.Row}:\n");
+            CovBranch(mut cov, mut e, w, at, true);
+            CovGoto(mut e, br.Yes);
+            e.Raw($"b{no.Row}:\n");
+            CovBranch(mut cov, mut e, w, at, false);
+            CovGoto(mut e, br.No);
+            return;
+        }
+        MTerm.Switch(sw) => {
+            var arms = ListBuilder<MArm>();
+            foreach (let arm in sw.Arms) {
+                let label = CovLabel(mut e, body);
+                arms.Add(MArm(arm.Tag, label));
+            }
+            let table = MSwitch(sw.Place, List<MArm>.From(move arms));
+            LlTerminal(mut e, w, abi, plan, block with { Term = MTerm.Switch(table) });
+            var i = 0;
+            foreach (let arm in sw.Arms) {
+                e.Raw($"b{table.Arms[i].Target.Row}:\n");
+                if (let node = cov.Matches.TryGet(at)) {
+                    CovArm(mut cov, mut e, w, at, node, i, "");
+                } else { CovBranch(mut cov, mut e, w, at, arm.Tag == 1); }
+                CovGoto(mut e, arm.Target);
+                i += 1;
+            }
+            return;
+        }
+        MTerm.TryCall(call) => {
+            let ok = CovLabel(mut e, body);
+            let err = CovLabel(mut e, body);
+            let term = MTerm.TryCall(call with { Ok = ok, Err = err });
+            CovHit(mut cov, mut e, w, at, "region", "");
+            LlTerminal(mut e, w, abi, plan, block with { Term = term });
+            e.Raw($"b{ok.Row}:\n");
+            CovTry(mut cov, mut e, w, at, "Ok");
+            CovGoto(mut e, call.Ok);
+            e.Raw($"b{err.Row}:\n");
+            CovTry(mut cov, mut e, w, at, "Err");
+            CovGoto(mut e, call.Err);
+            return;
+        }
+        MTerm.Goto(_) => {
+            if (let decision = cov.Decisions.TryGet(at)) {
+                if (let truth = decision.Known) {
+                    CovBranch(mut cov, mut e, w, at, truth);
+                    let opposite = !truth;
+                    cov.Excluded.Add(CovKey(e.Instance, at, "branch", $"{opposite}"));
+                    var absent = decision.Yes;
+                    if (truth) { absent = decision.No; }
+                    foreach (let mark in absent) {
+                        cov.Excluded.Add(CovKey(e.Instance, mark.At, mark.Kind, mark.Outcome));
+                    }
+                }
+            }
+        }
+        MTerm.Return(_) => { CovHit(mut cov, mut e, w, at, "region", "return"); }
+        MTerm.Throw(_) => { CovHit(mut cov, mut e, w, at, "region", "throw"); }
+        MTerm.Unreachable => {}
+        MTerm.Open => {}
+    }
+    LlTerminal(mut e, w, abi, plan, block);
+}

@@ -1,0 +1,24 @@
+import std.time;
+
+// M1 consumer. The unchecked product 9230000000 * 1000000000
+// would exceed INT64_MAX before the division by 10000000.
+int Check() throws time.Error {
+    let start = time.FromTicks(1i64, 0i64, 10000000i64)?;
+    let end = time.FromTicks(1i64, 9230000000i64, 10000000i64)?;
+    let duration = end.Since(start)?;
+    if (duration.Nanoseconds != 923000000000i64) { return 1; }
+    if (time.Seconds(923)? != duration) { return 2; }
+    let base = time.FromNanoseconds(2147483647i64);
+    let next = base.Add(time.FromNanoseconds(1i64))?;
+    if (next.Nanoseconds != 2147483648i64) { return 3; }
+    let limit = time.FromNanoseconds(9223372036854775807i64);
+    match (limit.Add(next)) {
+        Ok(_) => { return 4; }
+        Err(e) => { if (e != time.Error.Overflow(NumericError.Overflow)) { return 5; } }
+    }
+    return 0;
+}
+
+int Main() {
+    return match (Check()) { Ok(n) => n, Err(_) => 90 };
+}

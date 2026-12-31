@@ -100,7 +100,8 @@ Request ParseCommand(List<string> args, bool full) throws Fault {
                 }
                 value = args[i];
                 i += 1;
-            } else if (!Switch(arg, query) && !(full && (arg == "--all-targets" || arg == "--timings"))) {
+            } else if (!Switch(arg, query) && !(full && (arg == "--all-targets" ||
+                arg == "--timings" || arg == "--coverage"))) {
                 throw Fault.Invalid($"unexpected argument {arg}");
             }
             if (!flags.TryAdd(arg, value)) { throw Fault.Invalid($"duplicate {arg}"); }
@@ -138,6 +139,7 @@ Request ParseCommand(List<string> args, bool full) throws Fault {
     if (query && (!r.Has("--why") || (project != "" && !r.Has("--file")) || !r.Has("--offset"))) {
         throw Fault.Invalid("expected mir --why --file path --offset byte");
     }
+    ValidateCoverage(r)?;
     return r;
 }
 

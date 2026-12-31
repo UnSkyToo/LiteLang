@@ -1,0 +1,133 @@
+import semantics.check;
+import syntax.ast;
+import std.fs;
+
+// IDs are local to this map. A hit is idempotent: multiple paths into the
+// same source decision write the same byte. Lines summarize executable
+// starts only, never the interior of a multiline function or statement.
+key type CovKey { int Instance; check.Site At; string Kind; string Outcome; }
+type CovMark { check.Site At; string Kind; string Outcome; }
+type CovDecision { List<CovMark> Yes; List<CovMark> No; bool? Known; }
+
+unique mutable type MCoverage {
+    bool Enabled;
+    mut string Manifest;
+    mut DictionaryBuilder<CovKey, int> Ids;
+    mut ListBuilder<string> Points;
+    mut SetBuilder<CovKey> Excluded;
+    mut DictionaryBuilder<check.Site, CovDecision> Decisions;
+    mut DictionaryBuilder<check.Site, ast.Node> Matches;
+    mut DictionaryBuilder<check.Site, check.Site> Propagates;
+
+    mut int Index(CovKey key, int line) {
+        if (let id = this.Ids.TryGet(key)) { return id; }
+        let id = this.Ids.Count;
+        this.Ids.Add(key, id);
+        if (id > 0) { this.Points.Add(","); }
+        let at = key.At;
+        this.Points.Add($"{{\"id\":{id},\"instance\":{key.Instance},\"kind\":\"{key.Kind}\",\"outcome\":{MJson(key.Outcome)},");
+        this.Points.Add($"\"file\":{at.File},\"start\":{at.Start},\"end\":{at.End},\"line\":{line}}}");
+        return id;
+    }
+}
+
+MCoverage CovNew(bool enabled, string manifest) {
+    return MCoverage(enabled, manifest, DictionaryBuilder<CovKey, int>(), ListBuilder<string>(), SetBuilder<CovKey>(),
+        DictionaryBuilder<check.Site, CovDecision>(), DictionaryBuilder<check.Site, ast.Node>(),
+        DictionaryBuilder<check.Site, check.Site>());
+}
+
+string MEmit(VerifiedMir verified, bool legacy) {
+    var cov = CovNew(false, "");
+    return MEmitTracked(verified, legacy, mut cov);
+}
+
+pub NativeResult EmitCoverage(VerifiedMir verified) {
+    let options = verified.Target.Options;
+    if (options.Optimize || options.MirOnly || options.Probe || options.File != "" || verified.Changes != 0) {
+        return MReject("coverage requires verified, unfolded executable MIR");
+    }
+    let manifest = MManifest(verified.Target.Input, verified.Bodies, false, 0);
+    var sources = StringBuilder();
+    sources.Append("\"files\":[");
+    var index = 0;
+    foreach (let file in verified.Target.Input.Project().Files) {
+        let hash = match (fs.TextDigest(file.Text)) { Ok(value) => value, Err(_) => "" };
+        if (hash == "") { return MReject("cannot fingerprint coverage input"); }
+        if (index > 0) { sources.Append(","); }
+        sources.Append($"{{\"path\":{MJson(file.Path)},\"sha256\":\"{hash}\"}}");
+        index += 1;
+    }
+    sources.Append("]},");
+    sources.Append(manifest.SliceBytes(1, manifest.ByteLength));
+    var cov = CovNew(true, string.From(move sources));
+    let ir = MEmitTracked(verified, false, mut cov);
+    if (ir == "" || (ir.ByteLength >= 6 && ir.ViewBytes(0, 6).Equals("error:"))) {
+        return MReject(ir);
+    }
+    return NativeResult(0, "", ir, "", cov.Manifest, verified.Target.Input.EffectAt(0).Gc, "[]");
+}
+
+void CovFinish(mut MCoverage cov, mut LlWriter e) {
+    let count = cov.Ids.Count;
+    if (count == 0) { e.Fail("empty coverage map"); return; }
+    var map = StringBuilder();
+    map.Append($"{{\"coverage\":{{\"version\":1,\"count\":{count},\"points\":[");
+    foreach (let part in cov.Points) { map.Append(part); }
+    map.Append("],\"unreachable\":[");
+    // An impossible leaf edge may also be a continuation of a different,
+    // reachable leaf. A decision with any live predecessor stays measurable.
+    var comma = "";
+    foreach (let key in cov.Excluded) {
+        if (cov.Ids.ContainsKey(key)) { continue; }
+        let at = key.At;
+        map.Append($"{comma}{{\"instance\":{key.Instance},\"kind\":\"{key.Kind}\",\"outcome\":\"{key.Outcome}\",");
+        map.Append($"\"file\":{at.File},\"start\":{at.Start},\"end\":{at.End},\"proof\":\"checked_constant\"}}");
+        comma = ",";
+    }
+    map.Append("],");
+    map.Append(cov.Manifest);
+    cov.Manifest = string.From(move map);
+    let hash = match (fs.TextDigest(cov.Manifest)) { Ok(value) => value, Err(_) => "" };
+    if (hash.ByteLength != 64) { e.Fail("cannot fingerprint coverage map"); return; }
+    e.Global($"@lite.coverage = internal global [{count} x i8] zeroinitializer");
+    e.Global($"@lite.coverage.map = private constant [64 x i8] c\"{hash}\"");
+    e.Declare("declare void @lite_coverage_finish(ptr, i32, ptr)");
+    e.Line($"call void @lite_coverage_finish(ptr @lite.coverage, i32 {count}, ptr @lite.coverage.map)");
+}
+
+void CovStore(mut LlWriter e, int id) {
+    e.Line($"store volatile i8 1, ptr getelementptr (i8, ptr @lite.coverage, i64 {id}), align 1");
+}
+
+void CovHit(mut MCoverage cov, mut LlWriter e, check.CoreInput w, check.Site at, string kind, string outcome) {
+    if (!w.Project().Files.IsValidIndex(at.File) || at.End <= at.Start) { return; }
+    let line = LlPosition(mut e, w, at).Line;
+    let id = cov.Index(CovKey(e.Instance, at, kind, outcome), line);
+    CovStore(mut e, id);
+    if (kind != "cleanup") {
+        let start = e.Starts[at.File][line - 1];
+        let lineId = cov.Index(CovKey(-1, check.Site(at.File, start, start), "line", ""), line);
+        CovStore(mut e, lineId);
+    }
+}
+
+void CovFunction(mut MCoverage cov, mut LlWriter e, check.CoreInput w, MirBody body) {
+    let source = w.BodyAt(body.Body.Row);
+    let at = source.At;
+    cov.Decisions.Clear();
+    cov.Matches.Clear();
+    cov.Propagates.Clear();
+    let root = check.Part(w.Project().Files[at.File].Tree, source.Node, "body");
+    CovWalk(mut cov, w, at.File, root);
+    CovHit(mut cov, mut e, w, at, "function", "");
+}
+
+void CovInstruction(mut MCoverage cov, mut LlWriter e, check.CoreInput w, MInst inst) {
+    let action = MQClass(inst.Op);
+    if (action.Rule == "release_owner" || action.Rule == "release_if_live" || action.Rule == "remove_root") {
+        CovHit(mut cov, mut e, w, inst.At, "cleanup", action.Rule);
+    } else if (action.Priority > 0 && action.Rule != "reserve_receiver") {
+        CovHit(mut cov, mut e, w, inst.At, "region", "");
+    }
+}

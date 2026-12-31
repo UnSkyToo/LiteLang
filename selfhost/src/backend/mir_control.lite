@@ -90,6 +90,7 @@ void MCStatements(mut check.CoreInput w, mut MBuilder b, ast.Node block) {
 void MCStatement(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
     let at = check.At(b.File, node);
     let kind = node.Kind;
+    if (kind == "Const") { return; }
     let depth = b.Live.Count;
     if (kind == "Block") {
         MCStatements(mut w, mut b, node);

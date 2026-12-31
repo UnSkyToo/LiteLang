@@ -1,0 +1,15 @@
+pub bool IsDigit(byte b) {
+    return b >= b'0' && b <= b'9';
+}
+
+pub bool IsHexDigit(byte b) {
+    return IsDigit(b) || (b >= b'A' && b <= b'F') || (b >= b'a' && b <= b'f');
+}
+
+pub bool IsLetter(byte b) {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z');
+}
+
+pub bool IsWhitespace(byte b) {
+    return b == b' ' || b == b'\t' || b == b'\n' || b == b'\x0C' || b == b'\r';
+}

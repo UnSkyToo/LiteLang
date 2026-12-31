@@ -1,0 +1,2 @@
+int Hidden() { return 42; }
+pub int Answer() { return Hidden(); }

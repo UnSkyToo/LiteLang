@@ -1,0 +1,36 @@
+{
+  "schema": "lite.bench-policy/1",
+  "source": "00e5a138718296ca4dba928ac07ec7066417748a",
+  "batch_sha256": "78f31cadae8204bd71a5e1450c45cd7c7bab6522182df110fd85bd0293890d6a",
+  "host": "windows-x64",
+  "profile": ["release", "speed", "none", "no-gc", "lld", "locked", "reproducible"],
+  "jobs": 1,
+  "clock": "QPC",
+  "probes": false,
+  "warmups": 1,
+  "order": ["A A2 B","A2 B A","B A A2","B A2 A","A2 A B","A B A2",
+            "A A2 B","A2 B A","B A A2","B A2 A","A2 A B","A B A2"],
+  "order_statistics": [3, 10],
+  "independent_review_rounds": 1,
+  "budgets_absolute_numerator_denominator": {
+    "batch_ns": [1000000, 1, 4],
+    "process_ns": [5000000, 1, 4],
+    "peak_bytes": [4194304, 1, 4],
+    "exe_bytes": [4096, 1, 10],
+    "package_bytes": [1048576, 1, 10]
+  },
+  "calibrate": {"lane": "A", "start": 1, "factor": 2, "minimum_ns": 10000000, "limit": 1048576},
+  "micro": ["Scan/ascii", "Scan/mixed", "Text", "Collection", "Boundary"],
+  "micro_input": "abcXYZ019-12345",
+  "common": ["check", "definition", "type", "ownership", "single", "batch", "impact", "cold", "hot", "edit", "first", "repeat"],
+  "check_targets": ["lexer", "parser", "resolver", "checker", "native", "lite"],
+  "edit": ["x >= limit", "x >  limit"],
+  "questions": [
+    {"id":"def","kind":"definition","offset":603},
+    {"id":"call","kind":"type","span":[596,648],"why":true},
+    {"id":"borrow","kind":"ownership","offset":615}
+  ],
+  "max_bytes": 65536,
+  "return_codes": [42, 42, 22],
+  "new_only": ["bench", "bootstrap", "sdk"]
+}

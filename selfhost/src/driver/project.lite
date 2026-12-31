@@ -191,6 +191,7 @@ void FinishTarget(mut Report report, Batch batch, int index, path.Path folder,
         if (!RestoreTarget(mut report, batch, build, dir, tools, gc, emitKey)?) {
             report.Stage = "emit";
             let result = {
+                if (r.Has("--coverage")) { yield backend.EmitCoverage(verified); }
                 if (r.Legacy()) { yield backend.EmitLegacy(verified); }
                 yield backend.Emit(verified);
             };

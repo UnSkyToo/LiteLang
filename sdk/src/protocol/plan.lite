@@ -1,0 +1,73 @@
+import std.json;
+
+pub type TestCase {
+    pub constructor;
+    pub string Id;
+    pub string Kind;
+    pub string Resource;
+    pub bool RetrySafe;
+}
+
+bool KnownKind(string kind) {
+    return kind == "test" || kind == "property" || kind == "bench" || kind == "doc";
+}
+
+pub type TestPlan : Record {
+    pub constructor;
+    pub string Project;
+    pub string Target;
+    pub string Snapshot;
+    pub string Output;
+    pub List<TestCase> Cases;
+
+    pub void Encode(mut json.Writer out) throws json.Error {
+        out.Field("cases")?;
+        out.BeginArray()?;
+        var seen = SetBuilder<string>();
+        foreach (let item in this.Cases) {
+            if (!seen.Add(item.Id)) { throw FieldError("/cases", "duplicate_id"); }
+            if (!KnownKind(item.Kind)) { throw FieldError("/cases", "kind"); }
+            out.BeginObject()?;
+            Required(mut out, "id", item.Id)?;
+            Text(mut out, "kind", item.Kind)?;
+            Text(mut out, "resource", item.Resource)?;
+            if (item.RetrySafe) { Flag(mut out, "retrySafe", true)?; }
+            out.EndObject()?;
+        }
+        out.EndArray()?;
+        Text(mut out, "output", this.Output)?;
+        Required(mut out, "project", this.Project)?;
+        Text(mut out, "schema", "lite.test-plan/1")?;
+        Required(mut out, "snapshot", this.Snapshot)?;
+        Required(mut out, "target", this.Target)?;
+    }
+}
+
+pub string WriteTestPlan(TestPlan value, int maxBytes) throws json.Error {
+    return Line(value, maxBytes)?;
+}
+
+pub TestPlan ReadTestPlan(json.Value v) throws json.Error {
+    Version(v, "lite.test-plan/1")?;
+    Fields(v, ["cases", "output", "project", "schema", "snapshot", "target"])?;
+    let rows = v.Require("cases")?;
+    Shape(rows, "array")?;
+    var cases = ListBuilder<TestCase>();
+    var seen = SetBuilder<string>();
+    var i = 0;
+    while (i < rows.Count()) {
+        let item = rows.At(i);
+        Fields(item, ["id", "kind", "resource", "retrySafe"])?;
+        let id = Name(item, "id")?;
+        let kind = Name(item, "kind")?;
+        if (!seen.Add(id)) { throw Invalid(item.Get("id"), "duplicate_id"); }
+        if (!KnownKind(kind)) { throw Invalid(item.Get("kind"), "kind"); }
+        let retry = item.Get("retrySafe");
+        var safe = false;
+        if (retry.Kind != "missing") { safe = retry.AsBool()?; }
+        cases.Add(TestCase(id, kind, (item.Require("resource")?).AsString()?, safe));
+        i += 1;
+    }
+    return TestPlan(Name(v, "project")?, Name(v, "target")?, Name(v, "snapshot")?,
+        (v.Require("output")?).AsString()?, List<TestCase>.From(move cases));
+}

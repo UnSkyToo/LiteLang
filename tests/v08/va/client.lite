@@ -1,0 +1,27 @@
+// Test fixture for observing permitted SDK reads. Never a compiler or a
+// source of knowledge records. With no arguments this is the exit probe.
+import std.fs;
+import std.path;
+
+enum Failure {
+    Path(path.PathError),
+    Read(fs.FsError)
+}
+
+bool Read(string name) throws Failure {
+    let file = path.Parse(name)?(Failure.Path);
+    return fs.ReadUtf8(file, 4096)?(Failure.Read) == "original";
+}
+
+int Probe(List<string> args) throws Failure {
+    if (args.Count == 0) { return 6 * 7; }
+    if (args.Count != 3 || args[0] != "learn" || args[2] != "--json") { return 1; }
+    if (!Read("knowledge/bootstrap.md")?) { return 1; }
+    if (args[1] == "--export") { return 42; }
+    if (args[1] == "--index" && Read("knowledge/manifest.json")?) { return 42; }
+    return 1;
+}
+
+int Main(List<string> args) {
+    return match (Probe(args)) { Ok(code) => code, Err(_) => 2 };
+}

@@ -1,0 +1,102 @@
+import std.json;
+import std.path;
+import std.io;
+import protocol;
+
+int Display(string text, bool structured) throws Fault {
+    let report = json.Parse(text)?(Fault.Json);
+    let status = report.Get("status").Text;
+    var exit = 1;
+    if (status == "passed") { exit = 0; }
+    if (structured) { return Print(text, exit); }
+    let run = report.Get("runId").Text;
+    let attempts = report.Get("attempts");
+    var out = StringBuilder();
+    var i = 0;
+    while (i < attempts.Count()) {
+        let row = attempts.At(i);
+        let r = protocol.ReadTestResult(row.Get("result"))?(Fault.Json);
+        out.Append($"{r.Status} {r.Id} ({r.Stage}) {run}.{r.AttemptId}\n");
+        i += 1;
+    }
+    out.Append($"{run} {status} ({attempts.Count()} attempts)\n");
+    return Print(string.From(move out), exit);
+}
+
+int Execute(Session s, List<string> args, History? previous, string origin, bool structured) throws Fault {
+    Save(s.Dir, "args.json", Strings(args) + "\n")?;
+    let plan = Compile(s)?;
+    let duration = Elapsed(s.Start)?;
+    let rows = Select(s.Opt, plan)?;
+    if (s.Opt.Has("--list")) {
+        let filtered = protocol.TestPlan(plan.Project, plan.Target, plan.Snapshot, "", rows);
+        if (structured) { return Print(protocol.WriteTestPlan(filtered, 1048576)?(Fault.Json), 0); }
+        var out = StringBuilder();
+        foreach (let item in rows) { out.Append(item.Id + "\n"); }
+        return Print(string.From(move out), 0);
+    }
+    let b = Verify(s, plan, duration)?;
+    var log = NewJournal();
+    if (let h = previous) {
+        if (h.Number > 0) {
+            let original = CheckReplay(h, b, rows)?;
+            Replay(mut log, b, original)?;
+            return Display(Summary(b, [original.Work.Row], move log, origin)?, structured)?;
+        }
+    }
+    Schedule(mut log, b, rows)?;
+    return Display(Summary(b, rows, move log, origin)?, structured)?;
+}
+
+int Failure(string id, string message, bool structured) {
+    if (structured) {
+        return Print($"{{\"schema\":\"lite.test-error/1\",\"runId\":{json.Quote(id)},\"status\":\"blocked\",\"message\":{json.Quote(message)}}}\n", 2);
+    }
+    return match (io.WriteErrorLine($"test {id}: {message}")) { Ok => 2, Err(_) => 2 };
+}
+
+int CommandLine(List<string> args) throws Fault {
+    let request = Parse(args)?;
+    let structured = request.Has("--json");
+    let root = Absolute(".lite/test-runs")?;
+    if (request.Has("--report")) {
+        let report = Load(root, request.Get("--report"), false)?;
+        return Display(report.Text, structured)?;
+    }
+    var options = request;
+    var actual = args;
+    var previous: History? = None;
+    var origin = "";
+    if (request.Has("--rerun") || request.Has("--replay")) {
+        origin = request.Get("--rerun") + request.Get("--replay");
+        let h = Load(root, origin, request.Has("--replay"))?;
+        previous = Some(h);
+        actual = h.Args;
+        options = Parse(actual)?;
+        if (options.Has("--list") || options.Has("--replay") || options.Has("--report") || options.Has("--rerun")) {
+            throw Fault.Invalid("invalid historical mode");
+        }
+    }
+    let s = Open(options, root)?;
+    match (Execute(s, actual, previous, origin, structured)) {
+        Ok(code) => { return code; }
+        Err(e) => {
+            let why = Describe(e);
+            Save(s.Dir, "blocked.txt", why + "\n")?;
+            return Failure(s.Id, why, structured);
+        }
+    }
+}
+
+pub int Run(List<string> args) {
+    if (args.Count == 1 && args[0] == "--version") { return Print("runner 0.8.0\n", 0); }
+    if (args.Count == 2 && args[0] == "test" && args[1] == "--help") {
+        return Print("lite test [--project FILE] [--target NAME] [--json] [--list] [--filter TEXT] [--exact ID] [--module NAME] [--kind NAME] [--property NAME] [--cases N] [--sample I] [--jobs 1|2] [--repeat N|--retry N] [--shuffle|--reverse] [--seed N] [--order-seed N] [--input-seed N] [--coverage] [--cancel-file FILE] [--timeout-ms N] [--budget-ms N]\nlite test --report RUN | --rerun RUN | --replay RUN.ATTEMPT [--json]\n", 0);
+    }
+    var structured = false;
+    foreach (let arg in args) { if (arg == "--json") { structured = true; } }
+    return match (CommandLine(args)) {
+        Ok(code) => code,
+        Err(e) => Failure("", Describe(e), structured)
+    };
+}

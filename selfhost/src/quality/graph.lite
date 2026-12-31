@@ -1,0 +1,258 @@
+import inspect;
+import json;
+import semantics.check;
+import workspace;
+
+type Finding { string Target; string Row; bool Cycle; }
+type Graph {
+    string Imports;
+    int Direct;
+    string Paths;
+    string Calls;
+    string PublicTypes;
+    int Missing;
+    int Unknown;
+    int Address;
+    int Unresolved;
+    int LinkOnly;
+    Dictionary<string, Finding> Findings;
+}
+
+void Flag(mut DictionaryBuilder<string,Finding> found, string id, string target, string subject,
+          string reason, List<string> route, string at) {
+    let key = FindingKey(id, target, subject, reason);
+    let label = $"\"id\":{Q(id)},\"version\":1,\"target\":{Q(target)},\"subject\":{Q(subject)}";
+    let row = $"{label},\"reason\":{Q(reason)},\"path\":{json.Strings(route)},\"site\":{at}";
+    found.TryAdd(key, Finding(target, row, id == "import.cycle"));
+}
+
+// A directory module has a single set of imports. Record target ownership
+// at the source of each walk. A return to the root witnesses a cycle.
+type Hop { string To; string At; }
+type Route { string Name; List<string> Path; string At; }
+void Walk(string root, List<string> targets, Dictionary<string,List<Hop>> edges, Policy policy,
+          mut ListBuilder<string> paths, mut DictionaryBuilder<string,Finding> found) {
+    var pending = ListBuilder<Route>();
+    var seen = SetBuilder<string>();
+    pending.Add(Route(root, [root], "null"));
+    var i = 0;
+    while (i < pending.Count) {
+        let step = pending[i];
+        i += 1;
+        if (!edges.ContainsKey(step.Name)) { continue; }
+        foreach (let edge in edges[step.Name]) {
+            if (edge.To != root && !seen.Add(edge.To)) { continue; }
+            let route = [..step.Path, edge.To];
+            var at = step.At;
+            if (step.Name == root) { at = edge.At; }
+            paths.Add($"{{\"path\":{json.Strings(route)},\"targets\":{json.Strings(targets)}}}");
+            if (edge.To == root) {
+                foreach (let target in targets) {
+                    Flag(mut found, "import.cycle", target, step.Name, root, route, edge.At);
+                }
+                continue;
+            }
+            pending.Add(Route(edge.To, route, at));
+            foreach (let rule in policy.Rules) {
+                if (rule.Kind != "forbid_transitive" || !Has(rule.Modules, root) || !Has(rule.Values, edge.To)) {
+                    continue;
+                }
+                foreach (let target in targets) {
+                    Flag(mut found, rule.Id, target, root, edge.To, route, at);
+                }
+            }
+        }
+    }
+}
+
+type InstanceName { string Name; string Module; string Target; string Platform; }
+InstanceName Identify(workspace.Snapshot snap, check.World w, int id) {
+    let inst = check.ViewInstanceAt(w, id);
+    let body = check.ViewBodyAt(w, inst.Body);
+    let file = snap.Project.Files[body.At.File];
+    var name = Symbol(w, body.Def);
+    if (body.Def < 0) { name = $"{file.Path}@{body.At.Start}"; }
+    if (inst.Args.Count + inst.OwnerArgs.Count > 0) {
+        name = $"{name}{Types(w, inst.OwnerArgs)}{Types(w, inst.Args)}";
+    }
+    var op = "";
+    if (body.Node.Kind == "External") { op = check.ViewPlatform(w, body.Def); }
+    return InstanceName(name, file.Module, inst.Target, op);
+}
+
+List<string> Witness(List<InstanceName> names, Dictionary<int,List<int>> children, int start, string op) {
+    var pending = ListBuilder<int>();
+    var parents = DictionaryBuilder<int,int>();
+    pending.Add(start);
+    parents.Add(start, -1);
+    var i = 0;
+    while (i < pending.Count) {
+        var node = pending[i];
+        i += 1;
+        if (names[node].Platform == op) {
+            var route = List<string>();
+            while (node >= 0) {
+                route = [names[node].Name, ..route];
+                node = parents[node];
+            }
+            return route;
+        }
+        if (let next = children.TryGet(node)) {
+            foreach (let child in next) {
+                if (parents.TryAdd(child, node)) { pending.Add(child); }
+            }
+        }
+    }
+    return [names[start].Name];
+}
+
+// The checker also retains bodies reached solely by taking an address,
+// including the calls inside such bodies. Only entry-rooted paths can
+// witness execution of a platform operation.
+Set<int> Reachable(workspace.Snapshot snap, List<InstanceName> names, Dictionary<int,List<int>> children) {
+    var roots = SetBuilder<string>();
+    var i = 0;
+    foreach (let target in snap.Project.Targets) {
+        roots.Add($"{target}:{snap.Project.Entries[i]}.Main");
+        i += 1;
+    }
+    var pending = ListBuilder<int>();
+    var seen = SetBuilder<int>();
+    i = 0;
+    foreach (let name in names) {
+        if (roots.Contains($"{name.Target}:{name.Name}")) {
+            pending.Add(i);
+            seen.Add(i);
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < pending.Count) {
+        let node = pending[i];
+        i += 1;
+        if (let next = children.TryGet(node)) {
+            foreach (let child in next) {
+                if (seen.Add(child)) { pending.Add(child); }
+            }
+        }
+    }
+    return Set<int>.From(move seen);
+}
+
+type CallGraph { string Rows; int Unknown; int Address; int Missing; int LinkOnly; }
+CallGraph Calls(workspace.Snapshot snap, check.World w, Policy policy, mut DictionaryBuilder<string,Finding> found,
+                mut DictionaryBuilder<string,Fact> facts) {
+    var items = ListBuilder<InstanceName>();
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        items.Add(Identify(snap, w, i));
+        i += 1;
+    }
+    let names = List<InstanceName>.From(move items);
+    var children = DictionaryBuilder<int,List<int>>();
+    var counts = DictionaryBuilder<string,int>();
+    var samples = DictionaryBuilder<string,string>();
+    var unknown = 0;
+    var unresolved = 0;
+    var addresses = 0;
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        i += 1;
+        if (edge.Kind == "address") { addresses += 1; continue; }
+        if (edge.Callee < 0) { unresolved += 1; continue; }
+        let old = children.TryGet(edge.Caller) ?? List<int>();
+        children.Upsert(edge.Caller, [..old, edge.Callee]);
+    }
+    let links = Dictionary<int,List<int>>.From(move children);
+    let live = Reachable(snap, names, links);
+    var linkOnly = 0;
+    var concrete = DictionaryBuilder<string,int>();
+    i = 0;
+    while (i < check.ViewEdgeCount(w)) {
+        let edge = check.ViewEdgeAt(w, i);
+        i += 1;
+        if (edge.Kind == "address" || edge.Callee < 0) { continue; }
+        if (!live.Contains(edge.Caller)) { linkOnly += 1; continue; }
+        let caller = names[edge.Caller];
+        let callee = names[edge.Callee];
+        let pairKey = $"{caller.Target}:{caller.Name}:{edge.Kind}:{callee.Name}";
+        concrete.Upsert(pairKey, (concrete.TryGet(pairKey) ?? 0) + 1);
+        let key = $"{caller.Target}:{caller.Module}:{callee.Module}:{edge.Kind}";
+        if (!counts.ContainsKey(key)) {
+            let pair = $"\"target\":{Q(caller.Target)},\"from\":{Q(caller.Module)},\"to\":{Q(callee.Module)}";
+            let example = $"\"caller\":{Q(caller.Name)},\"callee\":{Q(callee.Name)},\"site\":{inspect.Location(snap, edge.At)}";
+            samples.Add(key, $"{pair},\"kind\":{Q(edge.Kind)},\"example\":{{{example}}}");
+        }
+        counts.Upsert(key, (counts.TryGet(key) ?? 0) + 1);
+    }
+    foreach (let pair in concrete) {
+        Put(mut facts, "instanceCalls", pair.Key, $"{pair.Value}", "null");
+    }
+    var rows = ListBuilder<string>();
+    foreach (let pair in counts) {
+        rows.Add($"{{{samples[pair.Key]},\"count\":{pair.Value}}}");
+    }
+    i = 0;
+    while (i < check.ViewEffectCount(w)) {
+        let effect = check.ViewEffectAt(w, i);
+        i += 1;
+        if (!live.Contains(effect.Instance)) { continue; }
+        let name = names[effect.Instance];
+        let body = check.ViewBodyAt(w, check.ViewInstanceAt(w, effect.Instance).Body);
+        let at = inspect.Location(snap, body.At);
+        if (effect.Unknown) { unknown += 1; }
+        let value = $"{{\"operations\":{json.Strings(effect.Operations)},\"gc\":{effect.Gc},\"unknown\":{effect.Unknown}}}";
+        Put(mut facts, "effects", $"{name.Target}:{name.Name}", value, at);
+        foreach (let rule in policy.Rules) {
+            if (rule.Kind != "forbid_effects" || !Has(rule.Modules, name.Module)) { continue; }
+            foreach (let op in effect.Operations) {
+                if (!Has(rule.Values, op)) { continue; }
+                let route = Witness(names, links, effect.Instance, op);
+                Flag(mut found, rule.Id, name.Target, name.Name, op, route, at);
+            }
+        }
+    }
+    return CallGraph(Join(move rows), unknown, addresses, unresolved, linkOnly);
+}
+
+Graph AnalyzeGraph(workspace.Snapshot snap, check.World w, Policy policy,
+                   mut DictionaryBuilder<string,Fact> facts) {
+    var imports = ListBuilder<string>();
+    var missing = 0;
+    var found = DictionaryBuilder<string,Finding>();
+    var direct = SetBuilder<string>();
+    var edges = DictionaryBuilder<string,List<Hop>>();
+    var modules = DictionaryBuilder<string,List<string>>();
+    foreach (let file in snap.Project.Files) { modules.TryAdd(file.Module, file.Targets); }
+    var i = 0;
+    while (i < check.ViewImportCount(w)) {
+        let item = check.ViewImportAt(w, i);
+        i += 1;
+        let file = snap.Project.Files[item.File];
+        let src = file.Module;
+        let dst = item.Path;
+        let at = inspect.Location(snap, check.Site(item.File, item.Start, item.End));
+        let edge = $"\"from\":{Q(src)},\"to\":{Q(dst)},\"alias\":{Q(item.Alias)},\"state\":{Q(item.State)}";
+        imports.Add($"{{{edge},\"targets\":{json.Strings(file.Targets)},\"site\":{at}}}");
+        if (item.State != "resolved") { missing += 1; continue; }
+        if (!direct.Add($"{src}:{dst}")) { continue; }
+        let prior = edges.TryGet(src) ?? List<Hop>();
+        edges.Upsert(src, [..prior, Hop(dst, at)]);
+        foreach (let rule in policy.Rules) {
+            if (rule.Kind != "allow_direct" || !Has(rule.Modules, src) || Has(rule.Values, dst)) { continue; }
+            foreach (let target in file.Targets) {
+                Flag(mut found, rule.Id, target, src, dst, [src,dst], at);
+            }
+        }
+    }
+    let dependencies = Dictionary<string,List<Hop>>.From(move edges);
+    var paths = ListBuilder<string>();
+    foreach (let module in modules) {
+        Walk(module.Key, module.Value, dependencies, policy, mut paths, mut found);
+    }
+    let calls = Calls(snap, w, policy, mut found, mut facts);
+    let types = PublicSurface(snap, w, policy, mut found, mut facts);
+    return Graph(Join(move imports), direct.Count, Join(move paths), calls.Rows, types,
+                 missing, calls.Unknown, calls.Address, calls.Missing, calls.LinkOnly, Dictionary<string,Finding>.From(move found));
+}

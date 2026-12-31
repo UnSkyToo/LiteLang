@@ -1,0 +1,150 @@
+import std.io;
+import workspace;
+import changes;
+import json;
+
+type Answer { string Text; int Code; }
+
+string Header(Task task, workspace.Snapshot base, string state, string resolution) {
+    var scope = "target";
+    if (task.Targets == "all") { scope = "project"; }
+    let work = $"\"reads\":{base.Reads},\"listings\":{base.Listings},\"parses\":{base.Parses}";
+    return $"\"schema\":\"lite.agent/1\",\"operation\":\"{task.Op}\",\"status\":\"{state}\",\"requestId\":{Q(task.Id)}," +
+           $"\"workspace\":{{\"view\":\"disk\",\"snapshot\":\"sha256:{base.Fingerprint}\",\"project\":{Q(task.Project)}}}," +
+           $"\"rules\":\"maintenance/1\",\"toolchain\":\"sha256:{base.Tool}\",\"targets\":{json.Strings(base.Project.Targets)}," +
+           $"\"scope\":\"{scope}\",\"resolution\":\"{resolution}\",\"work\":{{{work}}},\"page\":{{\"returned\":1,\"total\":1,\"truncated\":false}}";
+}
+
+Answer Plan(Task task, workspace.Snapshot base) throws Fault {
+    let doc = task.Doc;
+    let intent = doc.Get("intent").Text;
+    let subject = doc.Get("subject").Text;
+    let found = changes.ResolveSubject(base,subject,task.Targets == "all")?(Fault.Input);
+    let policy = doc.Get("constraints");
+    let allow = policy.Get("allowPublicChange").Text == "true";
+    let preserve = policy.Get("preserveBehavior").Text != "false";
+    var reasons = ListBuilder<string>();
+    if (found.Resolution != "resolved") { reasons.Add(found.Resolution); }
+    if (found.Public && !allow && (intent == "change-signature" || intent == "rename")) {
+        reasons.Add("public_change_forbidden");
+    }
+    let nav = found.Navigation;
+    if (nav.Blocked > 0 || nav.Errors.Count > 0) { reasons.Add("baseline_incomplete"); }
+    if (!base.Complete && (intent == "rename" || intent == "change-signature")) { reasons.Add("unselected_targets"); }
+    var state = "completed";
+    var code = 0;
+    if (reasons.Count > 0) { state = "blocked"; code = 1; }
+    let blocked = json.Strings(List<string>.From(move reasons));
+    var steps = ["context","change.analyze","task.verify:quick","task.verify:standard"];
+    if (preserve) { steps = [..steps,"task.verify:full","compare_independent_expectations"]; }
+    let head = Header(task,base,state,found.Resolution);
+    let result = $"\"intent\":{Q(intent)},\"declaration\":{found.Declaration},\"references\":{found.References},\"blockedBy\":{blocked}," +
+                 $"\"steps\":{json.Strings(steps)},\"preserveBehavior\":{preserve},\"writeEligible\":false";
+    let action = $"{{\"operation\":\"context\",\"arguments\":{{\"inputs\":{json.Strings(task.Inputs())},\"symbol\":{Q(subject)},\"intent\":\"implement\"}}}}";
+    let errors = "[" + Join(nav.Errors) + "]";
+    return Answer($"{{{head},\"coverage\":{nav.Coverage(0,nav.Blocked)},\"diagnostics\":{errors},\"result\":{{{result}}}," +
+                  $"\"verification\":{{\"behavior\":\"not_run\"}},\"nextActions\":[{action}]}}",code);
+}
+
+string Join(List<string> rows) {
+    var b = StringBuilder();
+    var first = true;
+    foreach (let row in rows) {
+        if (!first) { b.Append(","); }
+        first = false;
+        b.Append(row);
+    }
+    return string.From(move b);
+}
+
+string Canonical(string text) throws Fault {
+    let canonical = json.Canonical(text);
+    if (canonical == "") { throw Fault.Invalid("invalid internal response"); }
+    return canonical;
+}
+
+// Account for the length of the counters themselves, including the final LF.
+Answer Meter(Answer answer, int limit) throws Fault {
+    var bytes = 0;
+    let compact = Canonical(answer.Text)?;
+    let body = compact.SliceBytes(1,compact.ByteLength);
+    while (true) {
+        let measured = $"{{\"usage\":{{\"requests\":1,\"bytes\":{bytes}}},{body}";
+        if (measured.ByteLength + 1 == bytes) {
+            if (limit >= 0 && bytes > limit) { throw Fault.Budget(bytes); }
+            return Answer(Canonical(measured)?,answer.Code);
+        }
+        bytes = measured.ByteLength + 1;
+    }
+}
+
+Answer Execute(List<string> args) throws Fault {
+    if (args[0] == "capabilities") { return Answer(Canonical(Capabilities(args)?)?,0); }
+    if (args.Count < 2) { throw Fault.Invalid("expected plan, verify or report"); }
+    let op = args[1];
+    if (op == "compare" || op == "resume") { return Session(args)?; }
+    if (op == "mcp" && args.Count == 4 && args[2] == "--request") { return Bridge(args[3])?; }
+    if (op == "report" && args.Count == 4 && args[3] == "--json") { return Report(args[2])?; }
+    if (op != "verify" && op != "plan") { throw Fault.Invalid("invalid agent operation or report arguments"); }
+    var seen = SetBuilder<string>();
+    var request = "";
+    var i = 2;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (!seen.Add(arg)) { throw Fault.Invalid("duplicate argument"); }
+        if (arg == "--request" && i < args.Count) { request = args[i]; i += 1; }
+        else if (arg != "--json" && (op != "verify" || (arg != "--allow-build" && arg != "--allow-run" && arg != "--jsonl"))) {
+            throw Fault.Invalid($"unexpected option {arg}");
+        }
+    }
+    let stream = seen.Contains("--jsonl");
+    if (request == "" || (stream && seen.Contains("--json"))) { throw Fault.Invalid("expected --request FILE and one output format"); }
+    let doc = json.Parse(Read(request,1048576)?)?(Fault.Parse);
+    let task = ParseTask(doc,"task." + op)?;
+    let base = task.Open()?;
+    if (op == "plan") { return Meter(Plan(task,base)?,task.Budget)?; }
+    let answer = Verify(task,base,seen.Contains("--allow-build"),seen.Contains("--allow-run"))?;
+    if (!stream) { return Meter(answer,task.Budget)?; }
+    let record = json.Parse(answer.Text)?(Fault.Parse);
+    let run = record.Get("runId").Raw();
+    let key = $"\"schema\":\"lite.agent.event/1\",\"requestId\":{Q(task.Id)},\"runId\":{run}";
+    let start = $"{{{key},\"seq\":1,\"kind\":\"start\"}}";
+    let event = $"{{{key},\"seq\":2,\"kind\":\"verification\",\"verification\":{record.Get("verification").Raw()}}}";
+    let stop = $"{{{key},\"seq\":3,\"kind\":\"summary\",\"response\":{answer.Text}}}";
+    let text = start + "\n" + event + "\n" + stop;
+    if (task.Budget >= 0 && text.ByteLength >= task.Budget) { throw Fault.Budget(text.ByteLength+1); }
+    return Answer(text,answer.Code);
+}
+
+int Write(Answer answer) {
+    return match (io.WriteLine(answer.Text)) {
+        Ok => match (io.FlushStdout()) { Ok => answer.Code, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+pub int Run(List<string> args) {
+    match (Execute(args)) {
+        Ok(answer) => { return Write(answer); }
+        Err(fault) => {
+            var op = "capabilities";
+            if (args[0] == "agent" && args.Count > 1) { op = "task." + args[1]; }
+            var extra = "";
+            match (fault) {
+                Fault.Budget(n) => { extra = $",\"requiredBytes\":{n}"; }
+                Fault.Read(_) => {}
+                Fault.Write(_) => {}
+                Fault.Invalid(_) => {}
+                Fault.Temporary(_) => {}
+                Fault.Environment(_) => {}
+                Fault.Path(_) => {}
+                Fault.Input(_) => {}
+                Fault.Parse(_) => {}
+                Fault.Launch(_) => {}
+            }
+            let error = $"\"status\":\"failed\",\"reason\":{Q(Reason(fault))},\"writeEligible\":false{extra}";
+            return Write(Answer($"{{\"schema\":\"lite.agent/1\",\"operation\":{Q(op)},{error}}}",2));
+        }
+    }
+}

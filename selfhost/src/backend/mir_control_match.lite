@@ -75,6 +75,8 @@ MPlace MCPropagate(mut check.CoreInput w, mut MBuilder b, ast.Node node) {
 
 int MCPatternTag(check.CoreInput w, int file, ast.Node pattern, check.Ty t) {
     let path = pattern.Data;
+    if (path == "NumericError.Invalid") { return 0; }
+    if (path == "NumericError.Overflow") { return 1; }
     if (path == "Option.None" || path == "InsertResult.Inserted") { return 0; }
     if (path == "Option.Some" || path == "InsertResult.Existing") { return 1; }
     let def = w.Lookup(check.CoreBodyVariantSite(file, pattern));

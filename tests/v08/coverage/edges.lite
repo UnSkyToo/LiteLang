@@ -1,0 +1,71 @@
+import std.env;
+import std.fs;
+import std.path;
+
+enum Fault { Requested, Temp(fs.TempError) }
+enum Choice { First, Second }
+
+T Echo<T>(T value) { return value; }
+
+bool Right() {
+    print("rhs");
+    return true;
+}
+
+bool Fallback() {
+    print("fallback");
+    return false;
+}
+
+int Fetch(bool fail) throws Fault {
+    if (fail) { throw Fault.Requested; }
+    return Echo<int>(7);
+}
+
+bool Check(int n) throws Fault {
+    if (n < 0) { throw Fault.Requested; }
+    return n == 7;
+}
+
+int Guard(path.Path dir, bool fail) throws Fault {
+    let work = fs.CreateTempDirIn(dir, "探针-")?(Fault.Temp);
+    let n = Fetch(fail)?;
+    if (Check(n)?) { return n; }
+    return 89;
+}
+
+bool? Optional(bool run) {
+    if (run) { return Some(true); }
+    return None;
+}
+
+int Inspect(path.Path dir, string id) {
+    // 多字节前缀，偏移按原始 UTF-8 字节计。
+    let run = id == "ok";
+    let choice = {
+        if (run && Right() || Fallback()) { yield Choice.First; }
+        yield Choice.Second;
+    };
+    match (choice) {
+        Choice.Second => { print("second"); }
+        Choice.First => { print("first"); }
+    }
+    if (false && Right()) { return 91; }
+    if (Optional(run) ?? false) {
+        if (!run) { return 88; }
+    }
+    let fail = Echo<bool>(id == "错误");
+    return match (Guard(dir, fail)) {
+        Err(_) => 17,
+        Ok(value) => value
+    };
+}
+
+int Main(List<string> args) {
+    if (args.Count != 1) { return 90; }
+    if (args[0] == "crash") { return 1 / (args.Count - 1); }
+    return match (env.CurrentDirectory()) {
+        Ok(dir) => Inspect(dir, args[0]),
+        Err(_) => 92
+    };
+}

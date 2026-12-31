@@ -1,0 +1,7 @@
+[project]
+name = "numbers"
+source = "src"
+
+[targets]
+consumer = "app"
+denied = "denied"

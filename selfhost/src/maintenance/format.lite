@@ -1,0 +1,207 @@
+import syntax.scanner;
+import semantics.source;
+
+// A quoted token includes all holes. Even trivia inside a hole belongs to
+// its spelling. Comments are separate items with an explicit attachment.
+type Item { int Start; int End; string Text; string Kind; }
+type Edit { int Start; int End; string Text; string Rule; }
+
+bool Quoted(scanner.Token token) {
+    return match (token.Kind) {
+        scanner.TokenKind.StringStart => true,
+        scanner.TokenKind.InterpolatedStart => true,
+        scanner.TokenKind.Word => false,
+        scanner.TokenKind.Symbol => false,
+        scanner.TokenKind.Digits => false,
+        scanner.TokenKind.CharLiteral(_) => false,
+        scanner.TokenKind.ByteLiteral(_) => false
+    };
+}
+
+void SkipLiteral(string raw, mut scanner.Cursor cursor, scanner.Token opening)
+    throws scanner.Diagnostic
+{
+    while (true) {
+        let part = scanner.NextStringPart(raw, mut cursor, opening)?;
+        if (part.End == scanner.PartEnd.Quote) { return; }
+        var depth = 1;
+        while (depth > 0) {
+            match (scanner.Next(raw, mut cursor)?) {
+                scanner.LexStep.End(at) => { throw scanner.Diagnostic("E0001", at, "unfinished hole"); }
+                scanner.LexStep.Found(token) => {
+                    if (Quoted(token)) { SkipLiteral(raw, mut cursor, token)?; }
+                    else {
+                        let text = raw.SliceBytes(token.Location.Start, token.Location.End);
+                        if (text == "{") { depth += 1; }
+                        if (text == "}") { depth -= 1; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+int Bom(string raw) {
+    if (raw.ByteLength > 0 && raw.CharAtByte(0) == '\uFEFF') { return 3; }
+    return 0;
+}
+
+string LineEnding(string raw) throws source.SourceError {
+    var ending = "";
+    var i = 0;
+    while (i < raw.ByteLength) {
+        let start = i;
+        let b = raw.ByteAt(i);
+        i += 1;
+        if (b == b'\r') {
+            if (i == raw.ByteLength || raw.ByteAt(i) != b'\n') {
+                throw source.SourceError.Failure("unsupported CR");
+            }
+            i += 1;
+        } else if (b != b'\n') { continue; }
+        let eol = raw.SliceBytes(start, i);
+        if (ending != "" && ending != eol) { throw source.SourceError.Failure("mixed line endings"); }
+        ending = eol;
+    }
+    if (ending == "") { return "\n"; }
+    return ending;
+}
+
+void Trivia(string raw, int start, int end, mut ListBuilder<Item> items) throws scanner.Diagnostic {
+    var i = start;
+    var own = items.Count == 0;
+    while (i < end) {
+        let b = raw.ByteAt(i);
+        if (b == b'\n') { own = true; }
+        if (b == b'/') {
+            let pos = i;
+            while (i < end && raw.ByteAt(i) != b'\r' && raw.ByteAt(i) != b'\n') { i += 1; }
+            var kind = "tail";
+            if (own) { kind = "line"; }
+            items.Add(Item(pos, i, raw.SliceBytes(pos, i), kind));
+        } else {
+            if (b != b'\r' && b != b'\n' && b != b' ' && b != b'\t') {
+                throw scanner.Diagnostic("E0001", scanner.Span(i, i + 1), "unknown trivia");
+            }
+            i += 1;
+        }
+    }
+}
+
+List<Item> Scan(string raw) throws scanner.Diagnostic {
+    var items = ListBuilder<Item>();
+    var cursor = scanner.CreateCursor();
+    var start = Bom(raw);
+    while (start < raw.ByteLength) {
+        match (scanner.Next(raw, mut cursor)?) {
+            scanner.LexStep.End(_) => {
+                Trivia(raw, start, raw.ByteLength, mut items)?;
+                break;
+            }
+            scanner.LexStep.Found(token) => {
+                let pos = token.Location.Start;
+                Trivia(raw, start, pos, mut items)?;
+                if (Quoted(token)) { SkipLiteral(raw, mut cursor, token)?; }
+                start = scanner.Offset(cursor);
+                items.Add(Item(pos, start, raw.SliceBytes(pos, start), "token"));
+            }
+        }
+    }
+    return List<Item>.From(move items);
+}
+
+List<Item> Tokens(string raw) throws source.SourceError {
+    match (Scan(raw)) {
+        Ok(items) => { return items; }
+        Err(e) => { throw source.SourceError.Failure($"lexical gap {e.Code} at {e.Location.Start}"); }
+    }
+}
+
+bool Operator(string s) {
+    return s == "=" || s == "==" || s == "!=" || s == "<=" || s == ">=" ||
+           s == "+=" || s == "-=" || s == "=>" || s == "->" || s == "+" ||
+           s == "*" || s == "/" || s == "%" || s == "&&" || s == "||" ||
+           s == "??" || s == "|" || s == "&";
+}
+
+// Keep ambiguous operator boundaries (generics, shifts, unary minus) as
+// written. Rescanning the candidate also guards against accidental fusion.
+string Horizontal(string left, string right, bool gap) {
+    if (right == "{" || left == "," || left == ":" || right == "else") { return " "; }
+    if (right == ")" || right == "]" || right == ";" || right == "," || right == "." ||
+        right == "?." || left == "(" || left == "[" || left == "." || left == "?." ||
+        left == "!" || left == "@") { return ""; }
+    if (Operator(left) || Operator(right) || left == "return" || left == "yield" ||
+        left == "throw" || left == "if" || left == "while" || left == "match" ||
+        left == "foreach") { return " "; }
+    if (right == "(" || right == ":") { return ""; }
+    if (gap) { return " "; }
+    return "";
+}
+
+string Pad(int depth) {
+    var out = StringBuilder();
+    var i = 0;
+    while (i < depth) { out.Append("    "); i += 1; }
+    return string.From(move out);
+}
+
+int Breaks(string raw, int start, int end) {
+    var lines = 0;
+    var i = start;
+    while (i < end) {
+        if (raw.ByteAt(i) == b'\n') { lines += 1; }
+        i += 1;
+    }
+    return lines;
+}
+
+List<Edit> Format(string raw, List<Item> items, string eol) throws source.SourceError {
+    var edits = ListBuilder<Edit>();
+    var pos = Bom(raw);
+    var depth = 0;
+    var nest = 0;
+    var column = 0;
+    var left = "";
+    var comment = false;
+    foreach (let item in items) {
+        let right = item.Text;
+        if (right == "}") { depth -= 1; }
+        if (right == ")" || right == "]") { nest -= 1; }
+        let lines = Breaks(raw, pos, item.Start);
+        var gap = "";
+        if (comment && right == "{") {
+            throw source.SourceError.Failure($"comment before opening brace at {pos}");
+        }
+        if (left != "") {
+            gap = Horizontal(left, right, pos < item.Start);
+            let empty = left == "{" && right == "}";
+            let close = left == "}" && right != "else" && right != ";" && right != "," &&
+                        right != ")" && right != "]" && right != "." && right != "?";
+            let split = left == "{" || right == "}" || left == ";" || close;
+            let wrap = left == "," && column + 1 + right.RuneCount() > 100;
+            if (item.Kind == "tail") { gap = " "; }
+            else if (empty) { gap = ""; }
+            else if (right == "{" || (!comment && right == "else")) { gap = " "; }
+            else if (comment || item.Kind == "line" || split || lines > 0 || wrap) {
+                var level = depth;
+                if (!split && (nest > 0 || wrap || left == "," || Operator(left))) { level += 1; }
+                gap = eol + Pad(level);
+                if (lines > 1) { gap = eol + gap; }
+                column = level * 4;
+            }
+        }
+        if (gap != raw.SliceBytes(pos, item.Start)) { edits.Add(Edit(pos, item.Start, gap, "fmt")); }
+        if (gap == " ") { column += 1; }
+        column += right.RuneCount();
+        if (right == "{") { depth += 1; }
+        if (right == "(" || right == "[") { nest += 1; }
+        comment = item.Kind != "token";
+        pos = item.End;
+        left = right;
+    }
+    var tail = eol;
+    if (items.Count == 0) { tail = ""; }
+    if (tail != raw.SliceBytes(pos, raw.ByteLength)) { edits.Add(Edit(pos, raw.ByteLength, tail, "fmt")); }
+    return List<Edit>.From(move edits);
+}

@@ -232,7 +232,11 @@ string VCall(check.CoreInput w, MirBody b, AbiPlan abi, MCall call, MPlace error
         }
         MCallee.Builtin(name) => {
             if (name == "") { return "empty builtin"; }
-            if (MPresent(error) != (name == "FromInt")) { return "builtin failure edge"; }
+            if (MNumericMethod(name)) {
+                if (!VNumericCall(w, name, call, error)) { return "numeric builtin signature"; }
+                return "";
+            }
+            if (MPresent(error)) { return "builtin failure edge"; }
             // Set() constructs a collection. Set(receiver, index, value)
             // is the indexed store on list and dictionary builders.
             if (name == "Set" && call.Args.Count > 0) {

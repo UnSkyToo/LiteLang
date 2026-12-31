@@ -1,0 +1,54 @@
+import std.path;
+
+pub enum Environment { Inherit, Explicit }
+
+pub type Variable {
+    pub constructor;
+    pub string Name;
+    pub string Value;
+}
+
+// Absolute paths. Args excludes argv[0]. Inherit requires an empty Variables
+// list. Empty Stdin closes the input stream. Capture limits are per stream.
+pub type RunSpec {
+    pub constructor;
+    pub path.Path Executable;
+    pub List<string> Args;
+    pub path.Path WorkingDirectory;
+    pub Environment Environment;
+    pub List<Variable> Variables;
+    pub List<byte> Stdin;
+    pub int StdoutLimit;
+    pub int StderrLimit;
+    pub int TimeoutMs;
+}
+
+// Exited preserves all 32 bits of the Windows exit status.
+pub enum Termination { Exited(int), TimedOut }
+
+pub type Output {
+    pub List<byte> Bytes;
+    // -1 if the total does not fit in int.
+    pub int Total;
+    pub bool Truncated;
+}
+
+pub type RunResult {
+    pub Termination Termination;
+    pub Output Stdout;
+    pub Output Stderr;
+}
+
+pub type Failure {
+    // 1 invalid, 2 start, 3 pipe, 4 wait, 5 cleanup (reaping unconfirmed).
+    pub int Stage;
+    pub int Code;
+}
+
+pub enum ProcessError { Failed(Failure) }
+
+RunResult RawRun(RunSpec spec) throws ProcessError;
+
+pub RunResult Run(RunSpec spec) throws ProcessError {
+    return RawRun(spec)?;
+}

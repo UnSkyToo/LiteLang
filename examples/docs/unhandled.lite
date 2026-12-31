@@ -1,0 +1,5 @@
+import std.binary;
+int Main() {
+    let bytes = [b'A', b'B'];
+    return binary.ReadU16LE(bytes[..], 0);
+}

@@ -66,17 +66,17 @@ pub fn sha256(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn standard() -> Result<String, String> {
-    // Same order and raw UTF-8 as semantics.builtin.Source in native.exe.
+    // Keep the external v0.7 reference lock independent of the candidate library.
     sha256(
         concat!(
-            include_str!("../std/ascii.lite"),
-            include_str!("../std/binary.lite"),
-            include_str!("../std/env.lite"),
-            include_str!("../std/fs.lite"),
-            include_str!("../std/identity.lite"),
-            include_str!("../std/io.lite"),
-            include_str!("../std/path.lite"),
-            include_str!("../std/process.lite")
+            include_str!("../tests/fixtures/v07/std/ascii.lite"),
+            include_str!("../tests/fixtures/v07/std/binary.lite"),
+            include_str!("../tests/fixtures/v07/std/env.lite"),
+            include_str!("../tests/fixtures/v07/std/fs.lite"),
+            include_str!("../tests/fixtures/v07/std/identity.lite"),
+            include_str!("../tests/fixtures/v07/std/io.lite"),
+            include_str!("../tests/fixtures/v07/std/path.lite"),
+            include_str!("../tests/fixtures/v07/std/process.lite")
         )
         .as_bytes(),
     )

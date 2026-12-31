@@ -3,8 +3,11 @@ import syntax.ast;
 
 pub enum Failure {
     Output(io.OutputError),
-    InvalidTree
+    InvalidTree,
+    VersionMismatch
 }
+
+pub enum Version { Auto, V3, V4 }
 
 void AppendEscaped(mut StringBuilder buffer, char ch) {
     let n = ch.ToInt();
@@ -64,7 +67,8 @@ void WriteFlags(string flags) throws io.OutputError {
 // spelling stays quoted even when its value would not fit a machine integer.
 void WriteData(string kind, string data) throws io.OutputError {
     if (kind == "Name" || kind == "Type" || kind == "Integer" ||
-        kind == "Import" || kind == "Pattern" || kind == "Collection") {
+        kind == "Import" || kind == "Pattern" || kind == "Collection" ||
+        kind == "Annotation" || kind == "Case") {
         io.Write(",\"text\":")?;
     } else if (kind == "String") {
         io.Write(",\"value\":")?;
@@ -126,16 +130,80 @@ void WriteNode(ast.Node node, string role) throws io.OutputError {
     io.WriteLine("}")?;
 }
 
-// Parse limits tree height. A frame borrows the tree and iterates direct
-// children by reference, even when an argument contains another call.
-int WriteSubtree(ast.Tree tree, ast.NodeId id, string role) throws Failure {
-    if (let node = tree.Get(id)) {
-        WriteNode(node, role)?(Failure.Output);
-        var count = 1;
-        foreach (let edge in node.Children) {
-            count += WriteSubtree(tree, edge.Child, edge.Role)?;
+// v3 Integer.text is decimal only and its operator vocabulary is closed.
+// Decide from reachable events, never from discarded parser rows or trivia.
+bool NewNode(ast.Node node) {
+    let kind = node.Kind;
+    if (kind == "Const" || kind == "Annotation" || kind == "Case") { return true; }
+    if (kind == "Function") {
+        return node.Flags == "test" || node.Flags == "property" || node.Flags == "bench";
+    }
+    let op = node.Data;
+    if (kind == "Unary") { return op == "~"; }
+    if (kind == "Binary") {
+        return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
+    }
+    if (kind == "Integer") {
+        var i = 0;
+        while (i < op.ByteLength) {
+            let c = op.ByteAt(i);
+            if (c < b'0' || c > b'9') { return true; }
+            i += 1;
         }
-        return count;
+    }
+    return false;
+}
+
+bool NewDiagnostic(string code) {
+    return code == "E0011" || code == "E0012" || code == "E0013" ||
+           code == "E0014" || code == "E0015";
+}
+
+// Auto negotiates during the normal output walk. Explicit v3 alone needs
+// a read-only preflight so even a late incompatibility emits no prefix.
+mutable type Projection {
+    bool Preflight;
+    mut int Version;
+    mut int Nodes;
+}
+
+void WriteSubtree(ast.Tree tree, ast.NodeId id, string role, mut Projection stream) throws Failure {
+    if (let node = tree.Get(id)) {
+        if (stream.Version == 3 && NewNode(node)) {
+            if (stream.Preflight) { throw Failure.VersionMismatch; }
+            stream.Version = 4;
+        }
+        if (!stream.Preflight) {
+            WriteNode(node, role)?(Failure.Output);
+            stream.Nodes += 1;
+        }
+        // The AST appends cases and then annotations to an ordinary
+        // declaration. Emit those two suffixes first in source order.
+        // A local Bind.annotation is a v3 type and stays after its name.
+        let edges = node.Children;
+        var end = edges.Count;
+        if (role == "decl") {
+            while (end > 0 && edges[end - 1].Role == "annotation") { end -= 1; }
+            let firstAnnotation = end;
+            while (end > 0 && edges[end - 1].Role == "case") { end -= 1; }
+            var i = firstAnnotation;
+            while (i < edges.Count) {
+                WriteSubtree(tree, edges[i].Child, "annotation", mut stream)?;
+                i += 1;
+            }
+            i = end;
+            while (i < firstAnnotation) {
+                WriteSubtree(tree, edges[i].Child, "case", mut stream)?;
+                i += 1;
+            }
+        }
+        var index = 0;
+        while (index < end) {
+            let edge = edges[index];
+            WriteSubtree(tree, edge.Child, edge.Role, mut stream)?;
+            index += 1;
+        }
+        return;
     }
     throw Failure.InvalidTree;
 }
@@ -171,24 +239,45 @@ void WriteDiagnostic(ast.Diagnostic diag, List<ast.Link> links) throws io.Output
     io.WriteLine("}")?;
 }
 
-int Summary(int bytes, int nodes, int errors, bool truncated) throws io.OutputError {
+int Summary(int version, int bytes, int nodes, int errors, bool truncated) throws io.OutputError {
     var status = "ok";
     if (errors != 0 || truncated) { status = "error"; }
-    io.WriteLine($"{{\"event\":\"Summary\",\"version\":3,\"status\":\"{status}\",\"bytes\":{bytes},\"nodes\":{nodes},\"errors\":{errors},\"truncated\":{truncated}}}")?;
+    io.WriteLine($"{{\"event\":\"Summary\",\"version\":{version},\"status\":\"{status}\",\"bytes\":{bytes},\"nodes\":{nodes},\"errors\":{errors},\"truncated\":{truncated}}}")?;
     io.FlushStdout()?;
     if (status == "error") { return 1; }
     return 0;
 }
 
 pub int WriteTree(ast.Tree tree) throws Failure {
-    let count = WriteSubtree(tree, tree.Root, "root")?;
+    return WriteVersion(tree, Version.Auto)?;
+}
+
+pub int WriteVersion(ast.Tree tree, Version requested) throws Failure {
+    var version = 3;
+    if (requested == Version.V4) { version = 4; }
+    foreach (let diag in tree.Diagnostics) {
+        if (NewDiagnostic(diag.Code)) { version = 4; break; }
+    }
+    if (requested == Version.V3) {
+        if (version == 4) { throw Failure.VersionMismatch; }
+        var check = Projection(true, 3, 0);
+        WriteSubtree(tree, tree.Root, "root", mut check)?;
+    }
+    var stream = Projection(false, version, 0);
+    WriteSubtree(tree, tree.Root, "root", mut stream)?;
     foreach (let diag in tree.Diagnostics) {
         WriteDiagnostic(diag, tree.Links)?(Failure.Output);
     }
-    return Summary(tree.Source.ByteLength, count, tree.ErrorCount(), tree.Truncated)?(Failure.Output);
+    return Summary(stream.Version, tree.Source.ByteLength, stream.Nodes, tree.ErrorCount(), tree.Truncated)?(Failure.Output);
 }
 
 pub int InvalidUtf8(int start, int end, int bytes) throws io.OutputError {
+    return InvalidUtf8Version(start, end, bytes, Version.Auto)?;
+}
+
+pub int InvalidUtf8Version(int start, int end, int bytes, Version requested) throws io.OutputError {
+    var version = 3;
+    if (requested == Version.V4) { version = 4; }
     io.WriteLine($"{{\"event\":\"Diagnostic\",\"code\":\"E0000\",\"start\":{start},\"end\":{end},\"recovery\":\"stop\"}}")?;
-    return Summary(bytes, 0, 1, false)?;
+    return Summary(version, bytes, 0, 1, false)?;
 }

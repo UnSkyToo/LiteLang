@@ -1,0 +1,29 @@
+// setseq(42,54). Keep the six expected words independent of std.random.
+mutable type Stream { mut u64 State; }
+
+u32 Draw(mut Stream state) {
+    let before = state.State;
+    state.State = before.WrappingMul(6364136223846793005u64).WrappingAdd(109u64);
+    let bits = u32.LowBits(((before >> 18) ^ before) >> 27);
+    let r = int.LowBits(before >> 59);
+    return (bits >> r) | (bits << ((-r) & 31));
+}
+
+int Main() {
+    var state = Stream(0u64);
+    Draw(mut state);
+    state.State += 42u64;
+    Draw(mut state);
+    if (Draw(mut state) != 0xa15c02b7u32) { return 1; }
+    if (Draw(mut state) != 0x7b47f409u32) { return 2; }
+    if (Draw(mut state) != 0xba1d3330u32) { return 3; }
+    if (Draw(mut state) != 0x83d2f293u32) { return 4; }
+    if (Draw(mut state) != 0xbfa4784bu32) { return 5; }
+    if (Draw(mut state) != 0xcbed606eu32) { return 6; }
+    let seconds = 5;
+    let ns = seconds.ToI64() * 1_000_000_000i64;
+    var count = 4294967295u64;
+    count += 1u64;
+    if (ns != 5000000000i64 || count != 4294967296u64) { return 7; }
+    return 0;
+}

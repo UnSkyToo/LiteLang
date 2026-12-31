@@ -1,0 +1,56 @@
+import syntax.ast;
+
+// "case Read(int n) { ... }" may be an existing function returning a
+// user-defined type named case. Probe the formals without consuming input.
+bool TestReturnType(Parser p) {
+    var look = Probe(p.Source, p.Cursor, p.Current);
+    look.Advance();
+    if (!look.Name() || !look.Eat("(")) { return false; }
+    if (!p.At("case")) { return true; }
+    if (!look.Eat(")")) {
+        while (true) {
+            if (!look.Eat("mut")) { look.Eat("move"); }
+            if (!look.TypeRef(1) || !look.Name()) { return false; }
+            if (!look.Eat(",")) { break; }
+        }
+        if (!look.Eat(")")) { return false; }
+    }
+    return look.At("{") || look.At(";") || look.At("throws") || look.At("where");
+}
+
+ast.NodeId TestDeclaration(mut Parser p) {
+    let start = p.Start();
+    if (TestReturnType(p)) {
+        let resultType = TypeRef(mut p, 1);
+        let fnName = Name(mut p, false, 1);
+        return Function(mut p, start, "", resultType, fnName, FunctionKind.Free);
+    }
+    var rows = ListBuilder<ast.Edge>();
+    while (p.At("case") && !p.Halted()) {
+        let begin = p.Start();
+        p.Advance();
+        if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+        let label = p.Text();
+        p.Advance();
+        var args = ListBuilder<ast.Edge>();
+        Arguments(mut p, 1, mut args);
+        let row = p.Make(ast.NodeKind.ClientLabel("Case"), begin, List<ast.Edge>.From(move args), label, "");
+        Add(mut rows, "case", row);
+    }
+    if (!p.At("test") && !p.At("property") && !p.At("bench")) {
+        return BadDeclaration(mut p, "test", start);
+    }
+    let kind = p.Text();
+    p.Advance();
+    if (!p.At("void")) { return BadDeclaration(mut p, "void", start); }
+    let result = TypeRef(mut p, 1);
+    if (!p.HasName()) { return BadDeclaration(mut p, "identifier", start); }
+    let name = Name(mut p, false, 1);
+    let id = Function(mut p, start, kind, result, name, FunctionKind.Free);
+    if (rows.Count == 0 || p.Halted()) { return id; }
+    let fn = p.Tree.Get(id);
+    var children = ListBuilder<ast.Edge>();
+    foreach (let edge in fn.Children) { children.Add(edge); }
+    foreach (let edge in rows) { children.Add(edge); }
+    return p.Make(ast.NodeKind.FunctionNode, start, List<ast.Edge>.From(move children), "", kind);
+}

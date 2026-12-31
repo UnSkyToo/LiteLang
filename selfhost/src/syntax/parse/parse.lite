@@ -510,7 +510,7 @@ bool KeyModifier(Parser p) {
 }
 
 bool DeclarationKeyword(Parser p) {
-    return p.At("pub") || p.At("enum") || p.At("type") || p.At("unique") ||
+    return p.At("@") || p.At("pub") || p.At("enum") || p.At("type") || p.At("unique") ||
            p.At("mutable") || p.At("import") || p.At("interface") || KeyModifier(p);
 }
 
@@ -519,7 +519,7 @@ bool DeclarationStart(Parser p) {
 }
 
 bool StatementStart(Parser p) {
-    return p.At("let") || p.At("var") || p.At("return") || p.At("if") || p.At("while") ||
+    return (p.At("const") && Identifier(p.Source, Peek(p))) || p.At("let") || p.At("var") || p.At("return") || p.At("if") || p.At("while") ||
            p.At("foreach") || p.At("match") || p.At("yield") || p.At("throw") ||
            p.At("break") || p.At("continue");
 }

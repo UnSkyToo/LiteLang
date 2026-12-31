@@ -1,0 +1,16 @@
+import std.test as testing;
+
+property void RejectAll(mut testing.Context t, mut testing.Generator g) {
+    let value = g.Bool();
+    g.Reject();
+}
+
+property void Counterexample(mut testing.Context t, mut testing.Generator g) {
+    let n = g.Int(1, 21);
+    t.True(n < 1);
+}
+
+property void Small(mut testing.Context t, mut testing.Generator g) {
+    let n = g.Int(0, 4);
+    t.True(n >= 0 && n < 4);
+}

@@ -1,0 +1,9 @@
+import std.random;
+
+int Main() {
+    var rng = random.FromSeed(random.Seed(42u64));
+    var owner = move rng;
+    if (owner.NextBool()) { return 1; }
+    if (rng.NextBool()) { return 2; }
+    return 0;
+}

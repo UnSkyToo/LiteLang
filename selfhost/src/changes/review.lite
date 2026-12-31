@@ -1,0 +1,74 @@
+import inspect;
+import workspace;
+import semantics.source;
+import semantics.check;
+
+// Keep the compiler-owned selection and comparison here. No candidate
+// snapshot returned by this API carries a publication guard.
+pub type Subject {
+    pub string Resolution;
+    pub bool Public;
+    pub int References;
+    pub string Declaration;
+    pub inspect.Navigation Navigation;
+}
+
+pub Subject ResolveSubject(workspace.Snapshot base, string symbol, bool all) throws source.SourceError {
+    let w = check.Analyze(base.Project,false,false);
+    if (!check.ViewValid(w)) { throw source.SourceError.Failure("invalid semantic records"); }
+    let nav = inspect.Describe(base,w,false,true,all);
+    var selected = -1;
+    var i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        if (check.ViewName(w,i) == symbol || RenameQualified(w,i) == symbol) {
+            if (selected >= 0) { return Subject("ambiguous",false,0,"null",nav); }
+            selected = i;
+        }
+        i += 1;
+    }
+    if (selected < 0) { return Subject("missing",false,0,"null",nav); }
+    var count = 0;
+    i = 0;
+    while (i < check.ViewUseCount(w)) {
+        if (check.ViewUseBinding(w,i).Def == selected) { count += 1; }
+        i += 1;
+    }
+    return Subject("resolved", check.ViewSymbolAt(w,selected).Public, count, RenameSymbol(base,w,selected),nav);
+}
+
+pub type Review {
+    pub workspace.Snapshot Candidate;
+    pub bool Before;
+    pub bool After;
+    pub string Changes;
+    pub string Checks;
+    pub string Retest;
+    pub string Diagnostics;
+    pub string DistinctTargets;
+}
+
+pub Review ReviewPatch(workspace.Snapshot base, string patch) throws source.SourceError {
+    if (let batch = ImpactDecode(base,patch,false)?) {
+        if (batch.Edits.Count == 0) { throw source.SourceError.Failure("empty patch"); }
+        let candidate = workspace.WithImpactChanges(base,batch.Texts)?;
+        let w = check.Analyze(base.Project,false,false);
+        let v = check.Analyze(candidate.Project,false,false);
+        if (!check.ViewValid(w) || !check.ViewValid(v)) { throw source.SourceError.Failure("invalid analysis"); }
+        let args = ImpactRequest(List<string>(),base.Entry,"",false,false,true,true,"","",-1,"",-1,"");
+        let facts = ImpactJson("{" + ImpactCompare(args,base,w,candidate,v,batch)? + "}")?;
+        let checks = facts.Get("checks");
+        var before = ImpactOk(w);
+        var after = ImpactOk(v);
+        var i = 0;
+        while (i < checks.Count()) {
+            before = before && checks.At(i).Get("before").Get("checked").Text == "true";
+            after = after && checks.At(i).Get("after").Get("checked").Text == "true";
+            i += 1;
+        }
+        if (i != base.Project.Targets.Count) { throw source.SourceError.Failure("incomplete target checks"); }
+        workspace.Recheck(base)?;
+        return Review(candidate,before,after,batch.Changeset,checks.Raw(),facts.Get("retest").Raw(),
+                      facts.Get("diagnostic_changes").Raw(),facts.Get("affected_targets").Raw());
+    }
+    throw source.SourceError.Failure("stale_reference");
+}

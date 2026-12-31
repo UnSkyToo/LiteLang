@@ -1,0 +1,26 @@
+import std.test as testing;
+import std.binary;
+import backend;
+import semantics.source;
+
+test void NativeReturn(mut testing.Context t) throws source.SourceError {
+    var files = DictionaryBuilder<string,string>();
+    files.Add("main.lite", "int Main(){return 42;}");
+    let input = source.Memory(Dictionary<string,string>.From(move files));
+    let project = source.LoadFrom(input, ["main.lite"])?;
+    let options = backend.NativeOptions(true, false, false, false, false, "", -1, 0, "", "");
+    let result = backend.Generate(project, options);
+    t.Equal(0, result.Status);
+    t.False(result.Gc);
+    t.True(result.Ir.ByteLength > 0);
+    t.Equal("", backend.VerifyMir());
+}
+
+test void DataBounds(mut testing.Context t) throws binary.BinaryError {
+    let data = [b'\x01', b'\xFF', b'\x80'];
+    t.Equal(33023, binary.ReadU16LE(data[..], 1)?);
+    match (binary.ReadU16LE(data[..], 2)) {
+        Ok(_) => { t.Fail("short read succeeded"); }
+        Err(_) => {}
+    }
+}

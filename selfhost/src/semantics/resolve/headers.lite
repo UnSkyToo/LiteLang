@@ -7,6 +7,7 @@ string DeclarationKind(string kind, bool member) {
         if (member) { return "method"; }
         return "function";
     }
+    if (kind == "Const") { return "constant"; }
     if (kind == "TypeDecl") { return "type"; }
     if (kind == "EnumDecl") { return "enum"; }
     if (kind == "Interface") { return "interface"; }
@@ -71,6 +72,7 @@ void BindName(mut Index index, names.ScopeId scope, ast.Node node, string kind) 
 
 void Register(mut Index index, names.ScopeId scope, names.FileId file, ast.Tree tree,
               ast.Node node, string container) {
+    MetadataBind(mut index, file, tree, node);
     let kind = DeclarationKind(node.Kind, container != "");
     if (kind == "") { return; }
     if (let name = Part(tree, node, "name")) {

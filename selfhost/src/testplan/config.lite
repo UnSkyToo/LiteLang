@@ -1,0 +1,178 @@
+import std.ascii;
+import std.fs;
+import std.path;
+import std.env;
+import semantics.source;
+import std.process;
+import json;
+
+enum Error {
+    Invalid(string), Path(path.PathError), Environment(env.EnvError), Source(source.SourceError),
+    Read(fs.FsError), Write(fs.WriteError), Process(process.ProcessError), Json(json.Error)
+}
+
+type Request {
+    string Project;
+    string Target;
+    string Build;
+    string Kind;
+    bool Coverage;
+}
+
+Request Options(List<string> args) throws Error {
+    var values = DictionaryBuilder<string,string>();
+    var i = 1;
+    while (i < args.Count) {
+        let key = args[i];
+        i += 1;
+        var value = "true";
+        if ((key == "--project" || key == "--target" || key == "--build" || key == "--kind") && i < args.Count) {
+            value = args[i];
+            i += 1;
+        } else if (key != "--json" && key != "--coverage") {
+            throw Error.Invalid($"invalid option {key}");
+        }
+        if (value == "" || Starts(value, "--") || !values.TryAdd(key, value)) {
+            throw Error.Invalid($"empty or duplicate option {key}");
+        }
+    }
+    let kind = values.TryGet("--kind") ?? "suite";
+    let build = values.TryGet("--build") ?? "";
+    let coverage = values.ContainsKey("--coverage");
+    if ((kind != "suite" && kind != "bench" && kind != "all") ||
+        (kind == "all" && build != "") || (coverage && kind != "suite")) {
+        throw Error.Invalid("expected a test suite, --kind bench, or list-only --kind all");
+    }
+    return Request(values.TryGet("--project") ?? "lite.toml", values.TryGet("--target") ?? "", build, kind, coverage);
+}
+
+bool Starts(string text, string prefix) {
+    let end = prefix.ByteLength;
+    return text.ByteLength >= end && text.IsBoundary(end) && text.ViewBytes(0, end).Equals(prefix);
+}
+
+bool SafeName(string text, bool file) {
+    var first = true;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        let separator = c == b'.' || (file && c == b'/');
+        let letter = c >= b'a' && c <= b'z';
+        if (first && !letter) { return false; }
+        if (!separator && !letter && !ascii.IsDigit(c) && c != b'_') { return false; }
+        first = separator;
+        i += 1;
+    }
+    return !first;
+}
+
+type FileSpec { string Section; string File; string Module; }
+type Config {
+    string Root;
+    string Target;
+    List<FileSpec> Files;
+    Set<string> Resources;
+    Set<string> Retry;
+}
+
+string Trim(string value) {
+    var a = 0;
+    var b = value.ByteLength;
+    while (a < b && ascii.IsWhitespace(value.ByteAt(a))) { a += 1; }
+    while (b > a && ascii.IsWhitespace(value.ByteAt(b - 1))) { b -= 1; }
+    return value.SliceBytes(a, b);
+}
+
+string Quoted(string value) throws Error {
+    let n = value.ByteLength;
+    if (n < 3 || value.ByteAt(0) != b'"' || value.ByteAt(n - 1) != b'"') {
+        throw Error.Invalid($"expected nonempty quoted token {value}");
+    }
+    var i = 1;
+    while (i < n - 1) {
+        if (value.ByteAt(i) == b'"' || value.ByteAt(i) == b'\\') { throw Error.Invalid("invalid quoted token"); }
+        i += 1;
+    }
+    return value.SliceBytes(1, n - 1);
+}
+
+// Both manifests use a restricted string-only subset. The product manifest
+// has already passed source.ParseManifest, including duplicate-key checks.
+string ProjectName(string text) throws Error {
+    let lines = Lines(text);
+    var project = false;
+    foreach (let line in lines) {
+        if (Starts(line, "[")) { project = line == "[project]"; }
+        else if (project && Starts(line, "name")) {
+            let tail = Trim(line.SliceBytes(4, line.ByteLength));
+            return Quoted(Trim(tail.SliceBytes(1, tail.ByteLength)))?;
+        }
+    }
+    throw Error.Invalid("missing project name");
+}
+
+List<string> Lines(string text) {
+    var result = ListBuilder<string>();
+    var i = 0;
+    if (text.ByteLength >= 3 && text.ByteAt(0) == 239 && text.ByteAt(1) == 187 && text.ByteAt(2) == 191) { i = 3; }
+    while (i < text.ByteLength) {
+        let start = i;
+        while (i < text.ByteLength && text.ByteAt(i) != b'\n' && text.ByteAt(i) != b'#') { i += 1; }
+        let line = Trim(text.SliceBytes(start, i));
+        if (line != "") { result.Add(line); }
+        while (i < text.ByteLength && text.ByteAt(i) != b'\n') { i += 1; }
+        i += 1;
+    }
+    return List<string>.From(move result);
+}
+
+Config Manifest(string text) throws Error {
+    var root = "";
+    var target = "";
+    var files = ListBuilder<FileSpec>();
+    var resources = SetBuilder<string>();
+    var retry = SetBuilder<string>();
+    var sections = SetBuilder<string>();
+    var seen = SetBuilder<string>();
+    var section = "";
+    foreach (let line in Lines(text)) {
+        if (Starts(line, "[") && line.ByteAt(line.ByteLength - 1) == b']') {
+            section = line.SliceBytes(1, line.ByteLength - 1);
+            if ((section != "test" && section != "resources" && section != "retry" &&
+                 section != "unit" && section != "integration" && section != "regression" && section != "bench" && section != "support") ||
+                !sections.Add(section)) { throw Error.Invalid($"unknown or duplicate table {line}"); }
+            continue;
+        }
+        var i = 0;
+        while (i < line.ByteLength && line.ByteAt(i) != b'=') { i += 1; }
+        if (i == line.ByteLength) { throw Error.Invalid($"expected assignment {line}"); }
+        let key = Trim(line.SliceBytes(0, i));
+        let value = Quoted(Trim(line.SliceBytes(i + 1, line.ByteLength)))?;
+        if (section == "test") {
+            if (key == "root" && root == "" && SafeName(value, false)) { root = value; }
+            else if (key == "target" && target == "" && SafeName(value, false)) { target = value; }
+            else { throw Error.Invalid($"invalid test field {key}"); }
+        } else if (section == "retry") {
+            if (value != "safe" || !retry.Add(Quoted(key)?)) { throw Error.Invalid($"invalid retry {key}"); }
+        } else if (section == "resources") {
+            if ((key != "*" && key != "\"*\"" && !SafeName(key, false)) ||
+                value != "shared" || !resources.Add(UnquoteStar(key))) { throw Error.Invalid($"invalid resource {key}"); }
+        } else {
+            let file = Quoted(key)?;
+            let n = file.ByteLength;
+            if (section == "" || !Starts(file, section + "/") || !SafeName(file, true) ||
+                n <= 5 || file.SliceBytes(n - 5, n) != ".lite" || !SafeName(value, false) ||
+                value == "std" || Starts(value, "std.") || value == "utentry" || !seen.Add(file)) {
+                throw Error.Invalid($"invalid test file {file}");
+            }
+            files.Add(FileSpec(section, file, value));
+        }
+    }
+    if (root == "" || target == "" || files.Count == 0) { throw Error.Invalid("expected test root, target and explicit file mappings"); }
+    return Config(root, target, List<FileSpec>.From(move files), Set<string>.From(move resources), Set<string>.From(move retry));
+}
+
+string UnquoteStar(string key) {
+    if (key == "\"*\"") { return "*"; }
+    return key;
+}

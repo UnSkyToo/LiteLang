@@ -1,0 +1,6 @@
+pub interface Source { int Read(); }
+
+pub type Holder<T> where T : Source {
+    T Value;
+    pub int Run() { return this.Value.Read(); }
+}

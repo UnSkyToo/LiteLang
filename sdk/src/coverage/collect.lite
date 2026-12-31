@@ -1,0 +1,75 @@
+import std.fs;
+import std.path;
+import std.json;
+
+pub type Result {
+    pub bool Complete;
+    pub string Json;
+}
+
+Result Gap(string head, string state, string reason) {
+    return Result(false, $"{head},\"state\":\"{state}\",\"reason\":{json.Quote(reason)}}}");
+}
+
+enum Failure { Path(path.PathError), File(fs.FsError), Reparse }
+
+string Read(path.Path root, string name, int budget) throws Failure {
+    let file = path.Join(root, name)?(Failure.Path);
+    if (fs.IsReparsePoint(file)?(Failure.File)) { throw Failure.Reparse; }
+    return fs.ReadUtf8(file, budget)?(Failure.File);
+}
+
+// Compiler output has a fixed prefix. Check the exact map digest, including
+// all instances and source hashes, without decoding a large JSON tree for
+// every test. The bit vector is indexed by coverage.points[].id.
+bool At(string text, int start, string token) {
+    if (start < 0 || start > text.ByteLength - token.ByteLength) { return false; }
+    let end = start + token.ByteLength;
+    return text.IsBoundary(start) && text.IsBoundary(end) && text.ViewBytes(start, end).Equals(token);
+}
+
+Result Measure(string head, string caseId, string map, string report) {
+    let hash = match (fs.TextDigest(map)) { Ok(value) => value, Err(_) => "" };
+    let header = $"LLCOV1\n{hash}\n";
+    if (hash.ByteLength != 64 || !At(report, 0, header)) {
+        return Gap(head, "blocked", "map_mismatch");
+    }
+    let first = header.ByteLength;
+    let tail = $"\n{caseId}\nEND\n";
+    let end = report.ByteLength - tail.ByteLength;
+    if (end <= first || !At(report, end, tail)) { return Gap(head, "blocked", "case_or_trailer"); }
+    let count = end - first;
+    if (!At(map, 0, $"{{\"coverage\":{{\"version\":1,\"count\":{count},\"points\":[")) {
+        return Gap(head, "blocked", "map_version_or_count");
+    }
+    if (report.ByteAt(first) != b'1') { return Gap(head, "blocked", "entry_not_hit"); }
+    var hits = 0;
+    var i = first;
+    while (i < end) {
+        let value = report.ByteAt(i);
+        if (value == b'1') { hits += 1; }
+        else if (value != b'0') { return Gap(head, "blocked", "invalid_probe"); }
+        i += 1;
+    }
+    let record = match (fs.TextDigest(report)) { Ok(value) => value, Err(_) => "" };
+    if (record == "") { return Gap(head, "blocked", "report_digest"); }
+    let files = $"\"map\":\"instances.json\",\"mapSha256\":\"{hash}\",\"report\":\"lite.coverage\",\"reportSha256\":\"{record}\"";
+    return Result(true, $"{head},\"state\":\"collected\",{files},\"hits\":{hits},\"misses\":{count - hits}}}");
+}
+
+pub Result Collect(string caseId, string target, path.Path exe, path.Path cwd, string status) {
+    let head = $"{{\"schema\":\"lite.coverage/1\",\"case\":{json.Quote(caseId)},\"target\":{json.Quote(target)},\"status\":{json.Quote(status)}";
+    if (status != "passed" && status != "failed") { return Gap(head, "uncollected", status); }
+    if (let parent = path.Parent(exe)) {
+        var report = "";
+        match (Read(cwd, "lite.coverage", 16777216)) {
+            Ok(text) => { report = text; }
+            Err(_) => { return Gap(head, "uncollected", "missing_or_unreadable_report"); }
+        }
+        match (Read(parent, "instances.json", 134217728)) {
+            Ok(map) => { return Measure(head, caseId, map, report); }
+            Err(_) => { return Gap(head, "blocked", "missing_or_unreadable_map"); }
+        }
+    }
+    return Gap(head, "blocked", "program_path");
+}

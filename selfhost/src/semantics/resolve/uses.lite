@@ -5,7 +5,7 @@ import syntax.ast;
 // particular, constructing a record or calling a function produces a Value.
 enum Receiver {
     Value, Imported(names.SymbolId), Enumeration(names.SymbolId),
-    Optional, Insertion, Blocked
+    Optional, Insertion, Numeric, Blocked
 }
 
 type Word {
@@ -49,6 +49,7 @@ Receiver Defined(mut Index index, Word word, string role, names.SymbolId id, boo
 Receiver Predefined(mut Index index, Word word, string role, string text) {
     let actual = ActualRole(role, "", text);
     index.Record(word.Scope, word.At, word.Id, actual, "resolved", "", None, text);
+    if (text == "NumericError") { return Receiver.Numeric; }
     if (text == "Option") { return Receiver.Optional; }
     if (text == "InsertResult") { return Receiver.Insertion; }
     return Receiver.Value;
@@ -114,6 +115,13 @@ Receiver Member(mut Index index, Receiver base, Word word, string role) {
         Receiver.Optional => {
             let text = index.Pool.Text(word.Id) ?? "";
             if (text == "Some" || text == "None") {
+                return Predefined(mut index, word, "variant", text);
+            }
+            return Missing(mut index, word, "variant", "E0103");
+        }
+        Receiver.Numeric => {
+            let text = index.Pool.Text(word.Id) ?? "";
+            if (text == "Invalid" || text == "Overflow") {
                 return Predefined(mut index, word, "variant", text);
             }
             return Missing(mut index, word, "variant", "E0103");

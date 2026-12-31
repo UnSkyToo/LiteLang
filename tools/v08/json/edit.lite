@@ -1,0 +1,24 @@
+import std.toml;
+
+// X08 only. A unique scalar in a non-repeating table can be replaced by
+// another single token of the same kind. Return the candidate, never write it.
+string? ReplaceScalar(string text, string tableName, string key, string replacement) throws toml.Error {
+    let doc = toml.Parse(text)?;
+    let probe = toml.Parse("x=" + replacement)?;
+    if (probe.Tables.Count != 1 || probe.Tables[0].Fields.Count != 1) { return None; }
+    let next = probe.Tables[0].Fields[0].Value;
+    if (next.Start != 2 || next.End - 2 != replacement.ByteLength || next.Kind == "array") { return None; }
+    foreach (let table in doc.Tables) {
+        if (table.Name == tableName && !table.Repeated) {
+            foreach (let field in table.Fields) {
+                if (field.Name == key && field.Value.Kind == next.Kind) {
+                    let result = text.SliceBytes(0, field.Value.Start) + replacement +
+                                 text.SliceBytes(field.Value.End, text.ByteLength);
+                    toml.Parse(result)?;
+                    return Some(result);
+                }
+            }
+        }
+    }
+    return None;
+}

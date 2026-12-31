@@ -57,7 +57,7 @@ List<string> LinkDependencies() {
 Dictionary<string, string> LockHeader(string linker) throws Fault {
     var fields = DictionaryBuilder<string, string>();
     fields.Add("format", "2");
-    fields.Add("version", "0.7.0");
+    fields.Add("version", "0.8.0");
     fields.Add("target", "x86_64-pc-windows-msvc");
     fields.Add("platform", "windows-x64");
     fields.Add("llvm", "20.1.8");
@@ -66,8 +66,7 @@ Dictionary<string, string> LockHeader(string linker) throws Fault {
     fields.Add("linker", linker);
     fields.Add("profiles", "legacy:none:2,fast-build:none:0,speed:O2:2,size:Oz:2");
     var content = StringBuilder();
-    let names = ["ascii", "binary", "env", "fs", "identity", "io", "path", "process"];
-    foreach (let name in names) {
+    foreach (let name in builtin.Modules()) {
         if (let text = builtin.Source($"std.{name}")) {
             content.Append(text);
             let digest = Hash(text)?;

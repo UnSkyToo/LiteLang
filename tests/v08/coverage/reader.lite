@@ -1,0 +1,21 @@
+import coverage;
+import std.io;
+import std.path;
+
+int Read(string id, string status, path.Path exe, path.Path cwd) {
+    let result = coverage.Collect(id, "edges", exe, cwd, status);
+    match (io.WriteLine(result.Json)) { Err(_) => { return 2; } Ok => {} }
+    if (result.Complete) { return 0; }
+    return 1;
+}
+
+int Main(List<string> args) {
+    if (args.Count != 4) { return 2; }
+    return match (path.Parse(args[2])) {
+        Err(_) => 2,
+        Ok(exe) => match (path.Parse(args[3])) {
+            Err(_) => 2,
+            Ok(cwd) => Read(args[0], args[1], exe, cwd)
+        }
+    };
+}

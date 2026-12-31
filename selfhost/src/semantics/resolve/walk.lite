@@ -17,9 +17,12 @@ void DeclarationBody(mut Index index, ast.Tree tree, names.ScopeId outer, ast.No
             }
             foreach (let edge in node.Children) {
                 let role = edge.Role;
-                if (role == "type_param" || role == "name" || role == "body") { continue; }
+                if (role == "type_param" || role == "name" || role == "body" ||
+                    role == "annotation" || role == "case") { continue; }
                 let part = Child(tree, edge.Child);
-                if (part.Kind == "Function") {
+                if (node.Kind == "Const" && role == "value") {
+                    Walk(mut index, tree, signature, part, "read");
+                } else if (part.Kind == "Function") {
                     DeclarationBody(mut index, tree, signature, part);
                 } else if (role == "member" || role == "variant" || role == "param") {
                     foreach (let item in part.Children) {
@@ -173,7 +176,11 @@ void Binding(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node)
         Walk(mut index, tree, scope, Child(tree, edge.Child), ChildRole(node, edge.Role));
     }
     foreach (let edge in node.Children) {
-        if (edge.Role == "name") { BindName(mut index, scope, Child(tree, edge.Child), "local"); }
+        if (edge.Role == "name") {
+            var kind = "local";
+            if (node.Kind == "Const") { kind = "constant"; }
+            BindName(mut index, scope, Child(tree, edge.Child), kind);
+        }
         if (edge.Role == "field") {
             if (let target = Part(tree, Child(tree, edge.Child), "binding")) {
                 BindName(mut index, scope, target, "local");
@@ -206,7 +213,7 @@ void Walk(mut Index index, ast.Tree tree, names.ScopeId scope, ast.Node node, st
         Lambda(mut index, tree, scope, node);
         return;
     }
-    if (kind == "Bind" || kind == "Destructure") {
+    if (kind == "Bind" || kind == "Const" || kind == "Destructure") {
         Binding(mut index, tree, scope, node);
         return;
     }

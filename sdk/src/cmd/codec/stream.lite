@@ -1,0 +1,107 @@
+import std.fs;
+import std.io;
+import std.json;
+import std.path;
+import protocol;
+
+void WriteChunks(mut fs.FileWriter writer, string text) throws Fault {
+    var offset = 0;
+    while (offset < text.ByteLength) {
+        var chunk = ListBuilder<byte>();
+        while (offset < text.ByteLength && chunk.Count < 17) {
+            chunk.Add(text.ByteAt(offset));
+            offset += 1;
+        }
+        let bytes = List<byte>.From(move chunk);
+        let progress = io.WriteAll(mut writer, bytes[..]);
+        if (progress.Code != 0) {
+            let written = offset - bytes.Count + progress.Written;
+            throw Fault.Invalid($"short_write {written} {progress.Code}");
+        }
+    }
+    writer.Flush()?(Fault.Write);
+}
+
+void Publish(path.Path file, string text) throws Fault {
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?(Fault.Write);
+    match (WriteChunks(mut writer, text)) {
+        Err(error) => {
+            let abort = fs.AbortReport(move writer);
+            if (abort.State != 0 || abort.Code != 0 || abort.CleanupCode != 0) {
+                throw Fault.Invalid($"{Message(error)} abort {abort.State} {abort.Code} {abort.CleanupCode}");
+            }
+            throw error;
+        }
+        Ok => {
+            let result = fs.CommitReport(move writer);
+            if (result.State != 1 || result.Code != 0 || result.CleanupCode != 0) {
+                throw Fault.Invalid($"commit {result.State} {result.Stage} {result.Code} {result.CleanupCode}");
+            }
+        }
+    }
+}
+
+// Only four events followed by the summary may reach the verification step.
+// Retained values own immutable rows. Nothing borrows the next read buffer.
+List<json.Value> ReadReport(path.Path file, int size) throws Fault {
+    var reader = fs.OpenReader(file)?(Fault.Read);
+    var lines = json.NewLines(json.Limits(4096, 8, 64));
+    var rows = ListBuilder<json.Value>();
+    while (true) {
+        let chunk = reader.Read(size)?(Fault.Read);
+        if (chunk.Eof) { break; }
+        foreach (let b in chunk.Bytes) {
+            if (let row = lines.Push(b)?(Fault.Data)) {
+                if (rows.Count == 4) {
+                    if (row.Get("schema").Text != "lite.codec-summary/1") { throw Fault.Invalid("summary"); }
+                    lines.MarkSummary()?(Fault.Data);
+                }
+                rows.Add(row);
+            }
+        }
+    }
+    fs.CloseReader(move reader)?(Fault.Read);
+    lines.FinishReport()?(Fault.Data);
+    return List<json.Value>.From(move rows);
+}
+
+string Check(Demo demo, List<json.Value> rows) throws Fault {
+    let tail = rows[4];
+    let runId = tail.Get("runId").AsString()?(Fault.Data);
+    if (runId.ByteLength != 64) { throw Fault.Invalid("run_id"); }
+    var pos = 0;
+    while (pos < runId.ByteLength) {
+        let ch = runId.ByteAt(pos);
+        if (!(ch >= b'0' && ch <= b'9') && !(ch >= b'a' && ch <= b'f')) { throw Fault.Invalid("run_id"); }
+        pos += 1;
+    }
+    let hz = tail.Get("frequencyHz").AsString()?(Fault.Data);
+    match (i64.Parse(hz)) {
+        Ok(n) => {
+            if (n <= 0i64 || n.ToString() != hz) { throw Fault.Invalid("frequency"); }
+        }
+        Err(_) => { throw Fault.Invalid("frequency"); }
+    }
+    var body = StringBuilder();
+    var i = 0;
+    while (i < 2) {
+        let original = rows[i * 2];
+        let manifest = protocol.ReadReplayManifest(original)?(Fault.Data);
+        let hex = Input(demo, i)?;
+        let expected = Manifest(demo, i, hex)?;
+        if (manifest.InputHex != hex || $"{original.Raw()}\n" != expected) {
+            throw Fault.Invalid($"manifest {i}");
+        }
+        let actual = rows[i * 2 + 1];
+        let result = protocol.ReadTestResult(actual)?(Fault.Data);
+        let output = Result(runId, i, result.DurationNs, hex)?;
+        if ($"{actual.Raw()}\n" != output) { throw Fault.Invalid($"result {i}"); }
+        body.Append(expected);
+        body.Append(output);
+        i += 1;
+    }
+    let digest = fs.TextDigest(string.From(move body))?(Fault.Read);
+    let summary = Summary(runId, hz, digest);
+    if ($"{tail.Raw()}\n" != summary) { throw Fault.Invalid("summary"); }
+    return summary;
+}

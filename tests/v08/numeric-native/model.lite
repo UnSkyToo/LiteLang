@@ -1,0 +1,40 @@
+// Values are emitted in a fixed order. The independent reader uses BigInteger.
+void Long(i64 x, i64 y, int n) {
+    print($"{x.WrappingAdd(y)} {x.WrappingSub(y)} {x.WrappingMul(y)} {x.SaturatingAdd(y)}");
+    print($"{x / y} {x % y} {x >> n} {x << n} {~x} {x | y} {x ^ y} {x & y}");
+}
+
+void Wide(u64 x, u64 y, int n) {
+    print($"{x.WrappingAdd(y)} {x.WrappingSub(y)} {x.WrappingMul(y)} {x.SaturatingAdd(y)}");
+    print($"{x / y} {x % y} {x >> n} {x << n} {~x} {x | y} {x ^ y} {x & y}");
+}
+
+void Word(u32 x, u32 y, int n) {
+    print($"{x.WrappingAdd(y)} {x.WrappingSub(y)} {x.WrappingMul(y)} {x.SaturatingAdd(y)}");
+    print($"{x / y} {x % y} {x >> n} {x << n} {~x} {x | y} {x ^ y} {x & y}");
+}
+
+void Int(int x, int y, int n) {
+    print($"{x.WrappingAdd(y)} {x.WrappingSub(y)} {x.WrappingMul(y)} {x.SaturatingAdd(y)}");
+    print($"{x / y} {x % y} {x >> n} {x << n} {~x} {x | y} {x ^ y} {x & y}");
+}
+
+void Small(byte x, byte y, int n) {
+    print($"{x.WrappingAdd(y)} {x.WrappingSub(y)} {x.WrappingMul(y)} {x.SaturatingAdd(y)}");
+    print($"{x / y} {x % y} {x >> n} {x << n} {~x} {x | y} {x ^ y} {x & y}");
+}
+
+int Main() {
+    Long(-9223372036854775808i64, -3i64, 63);
+    Long(9223372036854775807i64, 123456789i64, 37);
+    Long(-5357103087960145421i64, 4294967297i64, 9);
+    Wide(18446744073709551615u64, 4294967297u64, 63);
+    Wide(123456789123456789u64, 9223372036854775809u64, 29);
+    Word(4294967295u32, 2147483649u32, 31);
+    Word(2147483649u32, 65537u32, 5);
+    Int(-2147483648, -70003, 3);
+    Int(2147483647, 3, 31);
+    Small(255u8, 7u8, 0);
+    Small(128u8, 129u8, 7);
+    return 0;
+}

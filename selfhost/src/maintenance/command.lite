@@ -1,0 +1,296 @@
+import std.io;
+import semantics.source;
+import workspace;
+import semantics.check;
+import json;
+import changes;
+
+type Request { string Command; List<string> Inputs; bool Apply; bool Fix; string Project; }
+
+Request Parse(List<string> args) throws source.SourceError {
+    let fmt = args[0] == "fmt";
+    if (!fmt && args[0] != "lint") { throw source.SourceError.Failure("expected fmt or lint"); }
+    var path = "";
+    var project = "";
+    var modes = 0;
+    var seen = SetBuilder<string>();
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "" || !seen.Add(arg)) { throw source.SourceError.Failure("empty or duplicate argument"); }
+        if (arg == "--project") {
+            if (i == args.Count || args[i] == "" || args[i].ByteAt(0) == b'-') {
+                throw source.SourceError.Failure("missing manifest");
+            }
+            project = args[i];
+            i += 1;
+        } else if (arg == "--json" || arg == "--all-targets" || (!fmt && arg == "--fix")) {
+            continue;
+        } else if (arg == "--apply" || (fmt && (arg == "--diff" || arg == "--check"))) {
+            modes += 1;
+        } else if (arg.ByteAt(0) != b'-' && path == "") { path = arg; }
+        else { throw source.SourceError.Failure($"unexpected argument {arg}"); }
+    }
+    let apply = seen.Contains("--apply");
+    let fix = seen.Contains("--fix");
+    if (modes > 1 || (!fmt && apply && !fix) || (path == "") == (project == "") ||
+        (project == "" && seen.Contains("--all-targets"))) {
+        throw source.SourceError.Failure("conflicting arguments or incomplete request");
+    }
+    var inputs = [path];
+    if (project != "") { inputs = ["--project",project,"--all-targets"]; }
+    return Request(args[0],inputs,apply,fix,project);
+}
+
+string Array(List<string> rows) {
+    var out = StringBuilder();
+    out.Append("[");
+    var first = true;
+    foreach (let row in rows) {
+        if (!first) { out.Append(","); }
+        out.Append(row);
+        first = false;
+    }
+    out.Append("]");
+    return string.From(move out);
+}
+
+string Report(Finding hit, string file, List<string> targets) throws source.SourceError {
+    let fields = Describe(hit.Id)?;
+    return $"{{{fields},\"file\":{json.Quote(file)},\"start\":{hit.Start},\"end\":{hit.End}," +
+           $"\"relatedStart\":{hit.Related},\"targets\":{json.Strings(targets)}}}";
+}
+
+type Patch { string Text; string Record; List<Shift> Shifts; }
+
+Patch Replace(workspace.Snapshot base, int index, List<Edit> edits) throws source.SourceError {
+    let file = base.Project.Files[index];
+    let text = file.Text;
+    var rows = ListBuilder<string>();
+    var shifts = ListBuilder<Shift>();
+    var pos = 0;
+    var previous = -1;
+    var delta = 0;
+    var out = StringBuilder();
+    foreach (let edit in edits) {
+        if (edit.Start <= previous || edit.Start < pos || edit.End < edit.Start ||
+            edit.End > text.ByteLength || !text.IsBoundary(edit.Start) || !text.IsBoundary(edit.End)) {
+            throw source.SourceError.Failure($"conflicting edits at {file.Path}:{edit.Start}");
+        }
+        if (edit.Rule != "fmt" && (edit.Rule != "L1002" || edit.Text != "let" ||
+            text.SliceBytes(edit.Start, edit.End) != "var")) {
+            throw source.SourceError.Failure("unsafe repair");
+        }
+        out.Append(text.SliceBytes(pos, edit.Start));
+        out.Append(edit.Text);
+        delta += edit.Text.ByteLength - (edit.End - edit.Start);
+        shifts.Add(Shift(edit.End,delta,edit.Start == edit.End));
+        let group = $"{edit.Rule}:{index}:{edit.Start}";
+        rows.Add($"{{\"start\":{edit.Start},\"end\":{edit.End},\"group\":\"{group}\"," +
+                 $"\"replacement\":{json.Quote(edit.Text)}}}");
+        previous = edit.Start;
+        pos = edit.End;
+    }
+    out.Append(text.SliceBytes(pos,text.ByteLength));
+    let hash = workspace.InputDigest(base,index);
+    let records = Array(List<string>.From(move rows));
+    let record = $"{{\"file\":{json.Quote(file.Path)},\"original_fingerprint\":\"sha256:{hash}\",\"edits\":{records}}}";
+    return Patch(string.From(move out),record,List<Shift>.From(move shifts));
+}
+
+void StableFormat(string before, string after) throws source.SourceError {
+    let a = Tokens(before)?;
+    let b = Tokens(after)?;
+    if (Bom(before) != Bom(after) || a.Count != b.Count || LineEnding(before)? != LineEnding(after)?) {
+        throw source.SourceError.Failure("format changed source encoding or token count");
+    }
+    var i = 0;
+    foreach (let x in a) {
+        if (x.Text != b[i].Text || x.Kind != b[i].Kind) {
+            throw source.SourceError.Failure($"token or comment changed at {x.Start}");
+        }
+        i += 1;
+    }
+    let repeated = Format(after,b,LineEnding(after)?)?;
+    if (repeated.Count != 0) {
+        throw source.SourceError.Failure("format did not converge");
+    }
+}
+
+void SourceReady(workspace.Snapshot view) throws source.SourceError {
+    if (!view.Complete) { throw source.SourceError.Failure("partial project coverage"); }
+    foreach (let file in view.Project.Files) {
+        if (let bad = file.Invalid) { throw source.SourceError.InvalidUtf8(bad); }
+        if (file.Tree.Truncated || file.Tree.ErrorCount() > 0) {
+            var detail = "truncated";
+            if (let issue = file.Tree.Diagnostics.TryGet(0)) { detail = $"{issue.Code} at {issue.Location.Start}"; }
+            throw source.SourceError.Failure($"syntax recovery {file.Path} {detail}");
+        }
+    }
+}
+
+int Emit(string text, int status) {
+    return match (io.WriteLine(text)) {
+        Ok => match (io.FlushStdout()) { Ok => status, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+int Execute(Request r) throws source.SourceError {
+    let base = workspace.Open(r.Inputs,"")?;
+    let policy = Policy(base)?;
+    SourceReady(base)?;
+    let w = check.Analyze(base.Project,false,false);
+    Ready(w)?;
+    let fmt = r.Command == "fmt";
+    let facts = Facts(w);
+    var files = ListBuilder<string>();
+    var findings = ListBuilder<string>();
+    var skipped = ListBuilder<string>();
+    var replacements = DictionaryBuilder<string,string>();
+    var shifts = DictionaryBuilder<string,List<Shift>>();
+    var i = 0;
+    var count = 0;
+    var automatic = 0;
+    var testScope = "null";
+    if (!fmt) { testScope = TestReview(base,r.Project,mut findings)?; }
+    var eligible = 0;
+    var excluded = ListBuilder<string>();
+    foreach (let file in base.Project.Files) {
+        let index = i;
+        i += 1;
+        if (file.Module == file.Path) { continue; }
+        if (Protected(base,file)) {
+            if (base.Project.Manifest && file.Module == "semantics.builtin" &&
+                Contains(file.Path, "/semantics/builtin/sources.lite")) {
+                excluded.Add(file.Path);
+                continue;
+            }
+            skipped.Add($"{{\"file\":{json.Quote(file.Path)},\"reason\":\"protected\"}}");
+            continue;
+        }
+        eligible += 1;
+        var ending = "";
+        match (LineEnding(file.Text)) {
+            Ok(eol) => { ending = eol; }
+            Err(error) => {
+                match (error) {
+                    source.SourceError.Failure(reason) => { throw source.SourceError.Failure($"{file.Path}: {reason}"); }
+                    source.SourceError.InvalidUtf8(_) => { throw error; }
+                }
+            }
+        }
+        let items = Tokens(file.Text)?;
+        var edits = List<Edit>();
+        if (fmt) { edits = Format(file.Text,items,ending)?; }
+        else {
+            let rows = Lint(w,facts,index,items)?;
+            foreach (let hit in rows) { findings.Add(Report(hit,file.Path,file.Targets)?); }
+            edits = Repairs(rows);
+            automatic += edits.Count;
+        }
+        if (edits.Count == 0) { continue; }
+        let patch = Replace(base,index,edits)?;
+        if (fmt) { StableFormat(file.Text,patch.Text)?; }
+        count += edits.Count;
+        replacements.Add(file.Path,patch.Text);
+        shifts.Add(file.Path,patch.Shifts);
+        if (fmt || r.Fix) { files.Add(patch.Record); }
+    }
+    let blocked = skipped.Count > 0 || eligible == 0;
+    let texts = Dictionary<string,string>.From(move replacements);
+    let mapping = Dictionary<string,List<Shift>>.From(move shifts);
+    var applied = false;
+    var fingerprint = base.Fingerprint;
+    var remaining = findings.Count;
+    if (fmt) { remaining = count; }
+    if (count > 0) {
+        let candidate = workspace.WithChanges(base,texts)?;
+        SourceReady(candidate)?;
+        let next = check.Analyze(candidate.Project,false,false);
+        Compare(w,next,mapping)?;
+        if (base.Project.Manifest) {
+            foreach (let target in base.Available) { VerifyTarget(base,candidate,target,mapping)?; }
+        }
+        let after = Facts(next);
+        i = 0;
+        var pending = remaining - automatic;
+        foreach (let file in candidate.Project.Files) {
+            let old = base.Project.Files[i];
+            if (texts.ContainsKey(file.Path)) {
+                let a = old.Tree;
+                let b = file.Tree;
+                if (!SyntaxSame(a,b,check.Child(a,a.Root),check.Child(b,b.Root),fmt)) {
+                    throw source.SourceError.Failure($"syntax changed in {file.Path}");
+                }
+                if (!fmt) {
+                    let rows = Lint(next,after,i,Tokens(file.Text)?)?;
+                    if (Repairs(rows).Count != 0) { throw source.SourceError.Failure("repair did not converge"); }
+                    let prior = Lint(w,facts,i,Tokens(old.Text)?)?;
+                    pending += rows.Count - (prior.Count - Repairs(prior).Count);
+                }
+            }
+            i += 1;
+        }
+        fingerprint = candidate.Fingerprint;
+        if (r.Apply && !blocked) {
+            if (Policy(base)? != policy) { throw source.SourceError.Failure("quality policy changed"); }
+            if (!fmt) {
+                var rechecked = ListBuilder<string>();
+                if (TestReview(base,r.Project,mut rechecked)? != testScope) {
+                    throw source.SourceError.Failure("registered test inputs changed");
+                }
+            }
+            let error = changes.Publish(base,candidate,texts);
+            if (error != "") { throw source.SourceError.Failure(error); }
+            let disk = workspace.Open(r.Inputs,"")?;
+            if (disk.Content != candidate.Content) { throw source.SourceError.Failure("published content changed"); }
+            if (fmt) { remaining = 0; }
+            else { remaining = pending; }
+            fingerprint = disk.Fingerprint;
+            applied = true;
+        }
+    }
+    if (!applied) { workspace.Recheck(base)?; }
+    var status = 0;
+    if (remaining > 0) { status = 1; }
+    if (blocked) { status = 2; }
+    let groups = Array(List<string>.From(move files));
+    let report = Array(List<string>.From(move findings));
+    let gaps = Array(List<string>.From(move skipped));
+    let change = $"{{\"version\":1,\"base_snapshot\":\"sha256:{base.Fingerprint}\",\"files\":{groups}}}";
+    let head = $"{{\"schema\":\"lite.maintenance/1\",\"command\":\"{r.Command}\",\"policy\":1," +
+               $"\"targets\":{json.Strings(base.Available)},\"tests\":{testScope},\"snapshot\":\"sha256:{base.Fingerprint}\",";
+    let omitted = json.Strings(List<string>.From(move excluded));
+    let tail = $"\"findings\":{report},\"unanalysed\":{gaps},\"excluded\":{omitted},\"changeSet\":{change}," +
+               $"\"resultSnapshot\":\"sha256:{fingerprint}\",\"applied\":{applied},\"remaining\":{remaining}," +
+               $"\"runtimeVerified\":false,\"ok\":{status == 0}}}";
+    return Emit(head + tail,status);
+}
+
+int Command(List<string> args) throws source.SourceError {
+    if (args.Count == 0) { throw source.SourceError.Failure("expected command"); }
+    if (args[0] == "explain") {
+        if (args.Count == 2 || (args.Count == 3 && args[2] == "--json")) {
+            let fields = Describe(args[1])?;
+            return Emit($"{{{fields}}}",0);
+        }
+        throw source.SourceError.Failure("expected explain RULE [--json]");
+    }
+    return Execute(Parse(args)?)?;
+}
+
+pub int Run(List<string> args) {
+    match (Command(args)) {
+        Ok(code) => { return code; }
+        Err(error) => {
+            let why = match (error) {
+                source.SourceError.InvalidUtf8(at) => $"invalid UTF-8 [{at.Start},{at.End})",
+                source.SourceError.Failure(message) => message
+            };
+            return Emit($"{{\"schema\":\"lite.maintenance/1\",\"ok\":false,\"status\":\"blocked\"," +
+                        $"\"unanalysed\":[{{\"reason\":{json.Quote(why)}}}]}}",2);
+        }
+    }
+}

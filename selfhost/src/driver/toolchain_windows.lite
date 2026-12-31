@@ -122,3 +122,21 @@ string LibrarySearch() throws Fault {
     let um = path.ToString(Resolve(sdk, "um/x64")?);
     return $"{vc};{crt};{um}";
 }
+
+// The agent runs the compiler with an explicit environment. Resolve the
+// same library search path as build, without forwarding unrelated variables.
+// Only the actual build authenticates each file against its selected lock.
+pub string? LinkLibraries() {
+    match (LibrarySearch()) {
+        Err(_) => { return None; }
+        Ok(dirs) => {
+            foreach (let name in SystemLibraries()) {
+                match (Find("LIB", dirs, name)) {
+                    Err(_) => { return None; }
+                    Ok(_) => {}
+                }
+            }
+            return Some(dirs);
+        }
+    }
+}

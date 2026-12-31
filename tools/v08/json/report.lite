@@ -1,0 +1,56 @@
+import std.io;
+import std.fs;
+import std.json;
+
+// A caller chooses the final summary and owns publication. Successful
+// encoding alone says nothing about transport, flushing or commit.
+interface Output {
+    mut io.Progress Send(ListView<byte> bytes);
+    mut bool Flush();
+}
+
+unique mutable type Stream : Output {
+    mut fs.FileWriter File;
+
+    pub mut io.Progress Send(ListView<byte> bytes) {
+        return io.WriteAll(mut this.File, bytes);
+    }
+
+    pub mut bool Flush() {
+        return match (this.File.Flush()) { Ok => true, Err(_) => false };
+    }
+}
+
+void SendLine<borrow S>(mut S dest, move json.Writer writer, int width) throws json.Error
+    where S : Output
+{
+    if (width <= 0) { throw json.Problem("width", "", 0, 0, 0); }
+    let text = json.FinishLine(move writer)?;
+    var block = ListBuilder<byte>();
+    var i = 0;
+    while (i < text.ByteLength) {
+        block.Add(text.ByteAt(i));
+        i += 1;
+        if (block.Count == width || i == text.ByteLength) {
+            let data = block.ToList();
+            let status = dest.Send(data[..]);
+            if (status.Code != 0 || status.Written != data.Count) {
+                throw json.Problem("send", "", i - data.Count, i, 0);
+            }
+            block.Clear();
+        }
+    }
+    if (!dest.Flush()) { throw json.Problem("flush", "", i, i, 0); }
+}
+
+void WriteReport<borrow S>(mut S dest, int width) throws json.Error where S : Output {
+    var event = json.NewWriter(32);
+    event.String("中😀")?;
+    SendLine(mut dest, move event, width)?;
+    var summary = json.NewWriter(32);
+    summary.BeginObject()?;
+    summary.Field("summary")?;
+    summary.Int(1)?;
+    summary.EndObject()?;
+    SendLine(mut dest, move summary, width)?;
+}

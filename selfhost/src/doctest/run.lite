@@ -1,0 +1,197 @@
+import std.fs;
+import std.path;
+import std.env;
+import std.process;
+import json;
+
+type Result {
+    int Code;
+    string Status;
+    string Stage;
+    string First;
+    string Observed;
+}
+
+Result Blocked(string stage, string reason) {
+    return Result(2, "blocked", stage, reason, "null");
+}
+
+Result Verdict(string stage, string first, string observed) {
+    if (first != "") { return Result(1, "failed", stage, first, observed); }
+    return Result(0, "passed", stage, "", observed);
+}
+
+string Captured(int code, process.RunResult result) {
+    let out = Q(Hex(result.Stdout.Bytes));
+    let err = Q(Hex(result.Stderr.Bytes));
+    let truncated = result.Stdout.Truncated || result.Stderr.Truncated;
+    return $"{{\"exit\":{code},\"stdoutHex\":{out},\"stderrHex\":{err},\"truncated\":{truncated}}}";
+}
+
+process.RunResult Invoke(path.Path file, List<string> args, path.Path cwd, bool program) throws Problem {
+    var variables = List<process.Variable>();
+    var environment = process.Environment.Inherit;
+    if (program) {
+        environment = process.Environment.Explicit;
+        let root = env.Get("SystemRoot")?(Problem.Env) ?? "";
+        variables = [process.Variable("SystemRoot", root), process.Variable("TEMP", path.ToString(cwd)),
+                     process.Variable("TMP", path.ToString(cwd))];
+    }
+    let spec = process.RunSpec(file, args, cwd, environment, variables, List<byte>(), 1048576, 1048576, 30000);
+    return process.Run(spec)?(Problem.Run);
+}
+
+// The only project dependencies are SDK sources on this fixed allowlist.
+// A missing, duplicated or mismatched package member cannot become code.
+string Member(string sums, string name) throws Problem {
+    var digest = "";
+    var i = 0;
+    while (i < sums.ByteLength) {
+        let start = i;
+        while (i < sums.ByteLength && sums.ByteAt(i) != b'\n') { i += 1; }
+        var end = i;
+        if (end > start && sums.ByteAt(end - 1) == b'\r') { end -= 1; }
+        if (end - start == 66 + name.ByteLength && sums.IsBoundary(start + 66) &&
+            sums.ViewBytes(start + 66, end).Equals(name)) {
+            if (digest != "" || !sums.IsBoundary(start + 64)) { throw Problem.Invalid("invalid SDK index"); }
+            digest = sums.SliceBytes(start, start + 64);
+        }
+        i += 1;
+    }
+    return digest;
+}
+
+void Put(path.Path dir, string name, string text) throws Problem {
+    fs.WriteUtf8(File(dir, name)?, text, fs.WriteMode.CreateNew)?(Problem.Write);
+}
+
+Dictionary<string,string> Stage(path.Path sdk, path.Path dir, json.Value item, string raw) throws Problem {
+    var inputs = DictionaryBuilder<string,string>();
+    fs.EnsureDirectory(File(dir, "src/main")?)?(Problem.Write);
+    Put(dir, "src/main/main.lite", raw)?;
+    inputs.Add("src/main/main.lite", Hash(raw)?);
+    Put(dir, "lite.toml", "[project]\nname = \"doc\"\nsource = \"src\"\n[targets]\nexample = \"main\"\n")?;
+    if (item.Get("id").Text == "ast.cross-tree") {
+        let sums = Read(sdk, "SHA256SUMS")?;
+        fs.EnsureDirectory(File(dir, "src/syntax/ast")?)?(Problem.Write);
+        fs.EnsureDirectory(File(dir, "src/syntax/scanner")?)?(Problem.Write);
+        foreach (let pathName in ["src/syntax/ast/ast.lite", "src/syntax/scanner/scan.lite", "src/syntax/scanner/integer.lite"]) {
+            let name = $"selfhost/{pathName}";
+            let digest = Member(sums, name)?;
+            if (digest == "" && pathName == "src/syntax/scanner/integer.lite") { continue; }
+            let text = Read(sdk, name)?;
+            if (digest == "" || Hash(text)? != digest) { throw Problem.Invalid($"unverified SDK input {name}"); }
+            Put(dir, pathName, text)?;
+            inputs.Add(pathName, digest);
+        }
+    }
+    return Dictionary<string,string>.From(move inputs);
+}
+
+bool Linked(json.Value commands) {
+    if (commands.Kind != "array" || commands.Count() == 0) { return false; }
+    var i = 0;
+    while (i < commands.Count()) {
+        let command = commands.At(i);
+        i += 1;
+        if (command.Get("exit").Raw() != "0" || command.Get("stdout_truncated").Raw() != "false" ||
+            command.Get("stderr_truncated").Raw() != "false") { return false; }
+        if (command.Get("stage").Text == "link") { return i == commands.Count(); }
+    }
+    return false;
+}
+
+bool Built(json.Value report, Dictionary<string,string> inputs, string compiler) {
+    let outputs = report.Get("outputs");
+    let target = outputs.At(0);
+    if (report.Get("configuration").Get("reproducible").Raw() != "true" ||
+        report.Get("config").Get("reproducible").Raw() != "true" ||
+        target.Get("config").Get("reproducible").Raw() != "true" ||
+        report.Get("targets").Count() != 1 ||
+        report.Get("targets").At(0).Get("config").Get("reproducible").Raw() != "true") { return false; }
+    if (report.Get("ok").Raw() != "true" || report.Get("command").Text != "build" ||
+        report.Get("status").Text != "built" || report.Get("publication").Text != "published" ||
+        report.Get("stage").Text != "complete" || report.Get("truncated").Raw() != "false" ||
+        report.Get("generation").Text == "" || report.Get("cache").Get("enabled").Raw() != "false" ||
+        outputs.Count() != 1 || target.Get("target").Text != "example" || !Linked(target.Get("commands")) ||
+        report.Get("output").Text == "" || report.Get("sha256").Get("exe").Text.ByteLength != 64 ||
+        target.Get("compiler").Text != compiler || target.Get("status").Text != "built" ||
+        target.Get("output").Text != report.Get("output").Text ||
+        target.Get("sha256").Get("exe").Text != report.Get("sha256").Get("exe").Text) { return false; }
+    foreach (let row in inputs) {
+        if (target.Get("inputs").Get(row.Key).Text != row.Value) { return false; }
+    }
+    return true;
+}
+
+Result Perform(path.Path sdk, path.Path dir, json.Value item, string raw) throws Problem {
+    let mode = item.Get("mode").Text;
+    let checking = mode == "check" || mode == "compile_fail";
+    let inputs = Stage(sdk, dir, item, raw)?;
+    let lite = File(sdk, "lite.exe")?;
+    let compiler = fs.FileDigest(lite)?(Problem.Read);
+    var args = ["build", "--project", "lite.toml", "--target", "example", "--jobs", "1", "--linker", "lld", "--reproducible", "--no-cache", "--json"];
+    if (checking) { args = ["check", "src/main/main.lite", "--json", "--json-version", "2"]; }
+    let child = Invoke(lite, args, dir, false)?;
+    var code = 0;
+    match (child.Termination) {
+        process.Termination.TimedOut => { return Result(2, "timeout", args[0], "timeout", Captured(-1, child)); }
+        process.Termination.Exited(n) => { code = n; }
+    }
+    if (child.Stdout.Truncated || !Exact(child.Stderr, "") || code < 0 || code > 1) {
+        return Result(2, "blocked", args[0], "compiler", Captured(code, child));
+    }
+    let bytes = child.Stdout.Bytes;
+    fs.WriteBytes(File(dir, "report.json")?, bytes[..], fs.WriteMode.CreateNew)?(Problem.Write);
+    let report = json.Parse(Read(dir, "report.json")?)?(Problem.Json);
+    if (checking) {
+        let first = StaticDifference(item, raw, code, report);
+        if (first == "incomplete_check") { return Result(2, "blocked", "check", first, report.Raw()); }
+        return Verdict("check", first, report.Raw());
+    }
+    if (code != 0 || !Built(report, inputs, compiler)) { return Result(2, "blocked", "build", "build", report.Raw()); }
+    let output = report.Get("output").Text;
+    let prefix = path.ToString(File(dir, ".lite/build")?) + "\\";
+    if (output.ByteLength <= prefix.ByteLength || !output.IsBoundary(prefix.ByteLength) ||
+        !output.ViewBytes(0, prefix.ByteLength).Equals(prefix)) { return Blocked("build", "unexpected output"); }
+    let exe = File(dir, output)?;
+    let hash = report.Get("sha256").Get("exe").Text;
+    if (path.ToString(exe) != output || fs.IsReparsePoint(exe)?(Problem.Read) ||
+        fs.FileDigest(exe)?(Problem.Read) != hash) { return Blocked("build", "artifact mismatch"); }
+    let snapshot = Q(report.Get("snapshot").Text);
+    let build = $"\"compiler\":{Q(compiler)},\"snapshot\":{snapshot},\"exe\":{Q(hash)},\"linked\":true";
+    if (mode == "build") { return Verdict("build", "", $"{{{build}}}"); }
+    if (mode != "run" && mode != "trap") { return Blocked("select", "unknown mode"); }
+    let cwd = File(dir, "run")?;
+    fs.EnsureDirectory(cwd)?(Problem.Write);
+    let result = Invoke(exe, List<string>(), cwd, true)?;
+    match (result.Termination) {
+        process.Termination.TimedOut => { return Result(2, "timeout", mode, "timeout", Captured(-1, result)); }
+        process.Termination.Exited(n) => { code = n; }
+    }
+    let observed = $"{{{build},\"process\":{Captured(code, result)}}}";
+    if (code < 0) { return Result(1, "crashed", mode, "exit", observed); }
+    let first = RunDifference(item.Get("expect"), code, result);
+    let entries = fs.ReadDir(cwd)?(Problem.Read);
+    if (first == "" && entries.Count != 0) { return Verdict(mode, "files", observed); }
+    return Verdict(mode, first, observed);
+}
+
+Result Execute(path.Path sdk, json.Value item, string raw) throws Problem {
+    if (item.Get("mode").Text == "illustrative") { return Result(0, "skipped", "display", "", "null"); }
+    let parent = env.Get("TEMP")?(Problem.Env) ?? "";
+    if (parent == "") { throw Problem.Invalid("TEMP unavailable"); }
+    let temp = fs.CreateTempDirIn(path.Parse(parent)?(Problem.Path), "doc")?(Problem.Temp);
+    let result = match (Perform(sdk, temp.Path(), item, raw)) {
+        Ok(row) => row,
+        Err(error) => Blocked("prepare", Describe(error))
+    };
+    match (fs.CloseTempDir(move temp)) {
+        Ok => { return result; }
+        Err(_) => {
+            let prior = Q(result.First);
+            let detail = $"{{\"prior\":{result.Observed},\"firstDifference\":{prior}}}";
+            return Result(2, "blocked", "cleanup", "cleanup", detail);
+        }
+    }
+}

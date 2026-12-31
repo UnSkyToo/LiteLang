@@ -1,0 +1,1 @@
+{"coverage":{"complete":false,"scope":"target"},"nextActions":[],"operation":"task.plan","page":{"returned":0,"total":0,"truncated":false},"requestId":"p","result":{"writeEligible":false},"schema":"lite.agent/1","status":"blocked","verification":{"behavior":"not_run"},"workspace":{"snapshot":"s","view":"disk"},"x":{"a":1e+3}}

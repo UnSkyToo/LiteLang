@@ -1,0 +1,161 @@
+import semantics.check;
+import semantics.resolve;
+import syntax.ast;
+
+// Names and offsets are display data. Only the analysis that produced the
+// row may interpret Header.Type, Members, Params, Inputs or Bounds.
+pub type Declaration {
+    pub int World;
+    pub int Def;
+    pub string Name;
+    pub string Kind;
+    pub string Module;
+    pub string Path;
+    pub string Owner;
+    pub List<string> Targets;
+    pub bool Public;
+    pub bool PublicConstructor;
+    pub check.Site Origin;
+    pub check.Site Span;
+    pub check.Site? Doc;
+    pub check.Decl Header;
+    pub string? Constant;
+    pub List<resolve.MetadataItem> Annotations;
+    pub List<check.MetadataBranch> Branches;
+}
+
+pub type Snapshot {
+    pub int World;
+    pub List<string> Targets;
+    pub bool Complete;
+    pub List<Declaration> Declarations;
+    pub List<Instance> Instances;
+}
+
+// The original declaration is shared by all reaches. Keep target, owner
+// arguments and method arguments separate even when their spelling agrees.
+pub type Instance {
+    pub int Def;
+    pub check.ViewInstanceId Id;
+    pub string Target;
+    pub List<check.Ty> OwnerArgs;
+    pub List<check.Ty> Args;
+}
+
+List<Instance> Instances(check.World w) {
+    var instances = ListBuilder<Instance>();
+    var i = 0;
+    while (i < check.ViewInstanceCount(w)) {
+        if (let id = check.ViewInstanceIdAt(w, i)) {
+            let call = check.ViewInstanceAt(w, i);
+            let body = check.ViewBodyAt(w, call.Body);
+            if (body.Def >= 0) {
+                instances.Add(Instance(body.Def, id, call.Target, call.OwnerArgs, call.Args));
+            }
+        }
+        i += 1;
+    }
+    return List<Instance>.From(move instances);
+}
+
+bool Horizontal(byte b) { return b == b' ' || b == b'\t'; }
+
+// Preserve input bytes (including CRLF and indentation on later lines).
+// A blank line, a normal comment or another declaration breaks attachment.
+pub check.Site? Documentation(string text, check.Site declaration) {
+    if (declaration.Start < 0 || declaration.Start > text.ByteLength ||
+        !text.IsBoundary(declaration.Start)) { return None; }
+    var i = declaration.Start;
+    var start = i;
+    var end = i;
+    while (i > 0) {
+        while (i > 0 && Horizontal(text.ByteAt(i - 1))) { i -= 1; }
+        if (i == 0) { break; }
+        if (text.ByteAt(i - 1) == b'\n') {
+            i -= 1;
+            if (i > 0 && text.ByteAt(i - 1) == b'\r') { i -= 1; }
+        } else if (text.ByteAt(i - 1) == b'\r') { i -= 1; }
+        else { break; }
+        let last = i;
+        while (i > 0 && text.ByteAt(i - 1) != b'\n' && text.ByteAt(i - 1) != b'\r') { i -= 1; }
+        var first = i;
+        if (first == 0 && last >= 3 && text.CharAtByte(0) == '\uFEFF') { first = 3; }
+        while (first < last && Horizontal(text.ByteAt(first))) { first += 1; }
+        if (last - first < 3 || text.ByteAt(first) != b'/' || text.ByteAt(first + 1) != b'/' ||
+            text.ByteAt(first + 2) != b'/') { break; }
+        if (start == declaration.Start) { end = last; }
+        start = first;
+    }
+    if (start == declaration.Start) { return None; }
+    return Some(check.Site(declaration.File, start, end));
+}
+
+bool ExportedConstructor(ast.Tree tree, ast.Node node) {
+    foreach (let edge in node.Children) {
+        if (edge.Role == "member" && check.Child(tree, edge.Child).Kind == "Constructor") { return true; }
+    }
+    return false;
+}
+
+// Header.Members is the original source order (including methods). The
+// synthetic member is kept separately so rules never see their own output.
+pub Snapshot Freeze(check.World w) {
+    let input = check.ViewProject(w);
+    let world = check.ViewOwner(w);
+    var rows = ListBuilder<Declaration>();
+    let coverage = check.ViewCoverageOf(w);
+    let complete = check.ViewValid(w) && !check.ViewTruncated(w) && !coverage.Failed &&
+                   coverage.Blocked == 0 && check.ViewIssueCount(w) == 0;
+    var i = 0;
+    while (i < check.ViewDeclCount(w)) {
+        let def = i;
+        i += 1;
+        let header = check.ViewDeclAt(w, def);
+        let node = header.Node;
+        if (node.Kind != "Function" && node.Kind != "EnumDecl" && node.Kind != "TypeDecl" &&
+            node.Kind != "Interface" && node.Kind != "Field" && node.Kind != "Variant" &&
+            node.Kind != "Const") { continue; }
+        if (node.Kind == "Const" && check.ViewScopeAt(w, check.ViewSymbolScope(w, def)).Kind != "module") {
+            continue;
+        }
+        let symbol = check.ViewSymbolAt(w, def);
+        let file = input.Files[symbol.File];
+        let span = check.At(symbol.File, node);
+        let origin = check.ViewLocation(w, def);
+        let owner = check.ViewName(w, header.Owner);
+        let visible = symbol.Public && (header.Owner < 0 || check.ViewSymbolAt(w, header.Owner).Public);
+        let constructor = visible && node.Kind == "TypeDecl" && ExportedConstructor(file.Tree, node);
+        let doc = Documentation(file.Text, span);
+        let annotations = resolve.MetadataRead(file.Tree, node).Items;
+        let branches = check.MetadataExpansion(w, def);
+        rows.Add(Declaration(world, def, symbol.Name, symbol.Kind, file.Module, file.Path, owner, file.Targets,
+                             visible, constructor, origin, span, doc, header, check.ViewConstant(w, def),
+                             annotations, branches));
+    }
+    return Snapshot(world, input.Targets, complete, List<Declaration>.From(move rows), Instances(w));
+}
+
+pub Declaration? Find(Snapshot snapshot, string target, string module, string owner, string name) {
+    var result: Declaration? = None;
+    foreach (let row in snapshot.Declarations) {
+        if (row.Module != module || row.Owner != owner || row.Name != name) { continue; }
+        if (target == "" && row.Targets.Count == 0) {
+            if (let previous = result) { return None; }
+            result = Some(row);
+        }
+        foreach (let item in row.Targets) {
+            if (item != target) { continue; }
+            if (let previous = result) { return None; }
+            result = Some(row);
+        }
+    }
+    return result;
+}
+
+// A generator outside the defining module needs explicit construction
+// authority. The record Codec experiment excludes unique and mutable data.
+pub bool CanConstruct(Snapshot snapshot, Declaration row, string requestingModule) {
+    return snapshot.Complete && row.World == snapshot.World && row.Kind == "type" &&
+           !row.Header.Mutable && !row.Header.Unique &&
+           (row.Module == requestingModule || row.PublicConstructor);
+}

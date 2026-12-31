@@ -1,0 +1,86 @@
+import std.bench;
+import std.json;
+import measurement;
+
+List<i64> Values(i64 value, int high) {
+    var a = ListBuilder<i64>();
+    var i = 0;
+    while (i < 12) {
+        if (i < high) { a.Add(101i64); }
+        else { a.Add(value); }
+        i += 1;
+    }
+    return List<i64>.From(move a);
+}
+
+bool Status(List<i64> a, List<i64> control, List<i64> b, string expected) {
+    match (measurement.Compare(a, control, b, 1i64)) {
+        Err(_) => { return false; }
+        Ok(text) => {
+            return match (json.Parse(text)) {
+                Ok(row) => row.Get("status").Text == expected,
+                Err(_) => false
+            };
+        }
+    }
+}
+
+bool Config(string field) {
+    let head = "{\"debug\":\"none\",\"profile\":\"release\",\"optimize\":\"speed\",\"platform\":\"windows-x64\"";
+    let rest = "\"emit\":\"exe\",\"linker\":\"lld\",\"no_gc\":true,\"mir_opt\":\"on\",\"gc\":false";
+    return match (json.Parse($"{head},{rest},{field}}}")) {
+        Ok(row) => measurement.Ordinary(row),
+        Err(_) => false
+    };
+}
+
+bool Runtime(string extra) {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let rt = $"{{\"file\":\"lite_rt.lib\",\"sha256\":\"{hash}\"}}";
+    return match (json.Parse($"{{\"rt\":{rt}{extra}}}")) {
+        Ok(row) => measurement.OrdinaryRuntime(row),
+        Err(_) => false
+    };
+}
+
+int Checks() {
+    let a = Values(80i64, 0);
+    if (!Status(a, a, Values(100i64, 0), "within")) { return 11; }
+    if (!Status(a, a, Values(100i64, 2), "within")) { return 12; }
+    if (!Status(a, a, Values(100i64, 3), "uncertain")) { return 13; }
+    if (!Status(a, a, Values(100i64, 10), "excess")) { return 14; }
+    if (!Status(a, Values(60i64, 0), a, "unstable_control")) { return 15; }
+    if (!Status(Values(81i64, 0), Values(81i64, 0), Values(101i64, 0), "within")) { return 16; }
+    match (measurement.Compare(a, a, [1i64], 1i64)) {
+        Ok(_) => { return 17; }
+        Err(_) => {}
+    }
+    if (!Config("\"test_runtime\":false") || Config("\"test_runtime\":true") ||
+        Config("\"test_runtime\":false,\"coverage\":true")) { return 18; }
+    if (!Runtime("") || Runtime(",\"rt_test\":{}") || Runtime(",\"gc_test\":{}")) { return 20; }
+    let order = ["012","120","201","210","102","021"];
+    var i = 0;
+    while (i < 12) {
+        if (measurement.Order(i) != order[i % 6]) { return 19; }
+        i += 1;
+    }
+    return 0;
+}
+
+int Main(List<string> args) {
+    if (args.Count == 0) { return Checks(); }
+    var b = bench.Begin(args);
+    if (args[0] == "never") { return bench.Finish(move b); }
+    var n = 0;
+    while (b.Loop()) {
+        if (args[0] == "skip") { continue; }
+        if (args[0] == "break") { break; }
+        if (args[0] == "dirty") { n += 1; }
+        b.Consume(b.Input().ByteLength + n);
+        if (args[0] == "double") { b.Consume(1); }
+    }
+    if (args[0] == "again") {
+        while (b.Loop()) { b.Consume(1); }
+    }
+    return bench.Finish(move b);
+}

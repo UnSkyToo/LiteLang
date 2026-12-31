@@ -1,0 +1,5 @@
+import measurement;
+
+int Main(List<string> args) {
+    return measurement.Run(args);
+}

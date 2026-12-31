@@ -1,0 +1,130 @@
+import protocol;
+import propertycheck;
+import std.json;
+
+Observation Attempt(mut Journal log, Build b, Work work) throws Fault {
+    let index = log.Count + 1;
+    let item = RunOne(b, work, index)?;
+    if (item.Completion > 0 && log.Peak == 0) { log.Peak = 1; }
+    Record(mut log, b, item)?;
+    return item;
+}
+
+void Retry(mut Journal log, Build b, Observation first) throws Fault {
+    if (!first.Work.Row.RetrySafe || first.Result.Status != "failed") { return; }
+    var i = 0;
+    while (i < b.S.Opt.Retry && !Stopped(mut log, b.S)?) {
+        let next = first.Work with { Role = "retry", Parent = first.Number, Tape = first.Property.Tape };
+        let again = Attempt(mut log, b, next)?;
+        if (again.Result.Status == "passed") { log.Unstable = true; break; }
+        if (again.Result.Status != "failed") { break; }
+        i += 1;
+    }
+}
+
+bool Same(Observation original, Observation replay, string tape) {
+    return replay.Result.Status == "failed" && replay.Result.Stage == original.Result.Stage &&
+        replay.Result.Exit == original.Result.Exit && replay.Work.Row.Id == original.Work.Row.Id &&
+        replay.Clean && replay.Result.Reaped && !replay.Result.Truncated &&
+        propertycheck.Reproduced(original.Property, replay.Property, tape);
+}
+
+int Minimize(mut Journal log, Build b, Observation first) throws Fault {
+    if (Stopped(mut log, b.S)?) { return 0; }
+    let original = first.Work with { Role = "confirm", Parent = first.Number, Tape = first.Property.Tape };
+    let confirm = Attempt(mut log, b, original)?;
+    if (!Same(first, confirm, original.Tape)) { log.Unstable = true; return 0; }
+    var best = original.Tape;
+    var remaining = 64;
+    while (remaining > 0 && !Stopped(mut log, b.S)?) {
+        var improved = false;
+        foreach (let tape in propertycheck.Candidates(best, remaining)) {
+            if (remaining == 0 || Stopped(mut log, b.S)?) { break; }
+            remaining -= 1;
+            let trial = Attempt(mut log, b, original with { Tape = tape, Role = "shrink" })?;
+            if (Same(first, trial, tape)) {
+                best = tape;
+                improved = true;
+                break;
+            }
+        }
+        if (!improved) { break; }
+    }
+    if (Stopped(mut log, b.S)?) { return 0; }
+    let last = Attempt(mut log, b, original with { Tape = best, Role = "minimum" })?;
+    if (!Same(first, last, best)) { log.Unstable = true; return 0; }
+    return last.Number;
+}
+
+void Property(mut Journal log, Build b, protocol.TestCase row) throws Fault {
+    let o = b.S.Opt;
+    var planned = o.Cases;
+    var start = 0;
+    if (o.Sample >= 0) { planned = 1; start = o.Sample; }
+    var attempted = 0;
+    var accepted = 0;
+    var rejected = 0;
+    var checked = 0;
+    var duplicates = 0;
+    var minimum = 0;
+    var seen = SetBuilder<string>();
+    while (attempted < planned && !Stopped(mut log, b.S)?) {
+        let w = Work(row, start + attempted, "", "sample", 0);
+        let sample = Attempt(mut log, b, w)?;
+        attempted += 1;
+        let p = sample.Property;
+        if (p.Valid) {
+            if (!seen.Add(p.Tape)) { duplicates += 1; }
+            if (p.Rejected) { rejected += 1; }
+            else {
+                accepted += 1;
+                if (p.Checks > 0) { checked += 1; }
+            }
+        }
+        if (sample.Result.Status == "failed" && sample.Result.Stage == "assertion") {
+            minimum = Minimize(mut log, b, sample)?;
+        }
+        Retry(mut log, b, sample)?;
+        if (sample.Result.Status != "passed" && sample.Result.Stage != "rejected") { break; }
+    }
+    let enough = propertycheck.Enough(planned, attempted, checked);
+    if (!enough) { log.Blocked += 1; }
+    log.NotRun += planned - attempted;
+    if (log.HasProperty) { log.Properties.Append(","); }
+    log.HasProperty = true;
+    let counts = $"\"planned\":{planned},\"attempted\":{attempted},\"accepted\":{accepted},\"rejected\":{rejected},\"checked\":{checked},\"duplicates\":{duplicates}";
+    log.Properties.Append($"{{\"id\":{json.Quote(row.Id)},{counts},\"enough\":{enough},\"shrink\":\"lite.shrink/1\",\"minimum\":{minimum}}}");
+}
+
+void Schedule(mut Journal log, Build b, List<protocol.TestCase> rows) throws Fault {
+    let o = b.S.Opt;
+    if (o.Repeat > 2147483647 / rows.Count) { throw Fault.Invalid("test count overflow"); }
+    var round = 0;
+    while (round < o.Repeat) {
+        var i = 0;
+        while (i < rows.Count) {
+            if (Stopped(mut log, b.S)?) {
+                log.NotRun += (o.Repeat - round) * rows.Count - i;
+                return;
+            }
+            let row = rows[i];
+            let w = Work(row, 0, "", "test", 0);
+            i += 1;
+            if (row.Kind == "property") {
+                Property(mut log, b, row)?;
+            } else if (o.Jobs == 2 && i < rows.Count && rows[i].Kind == "test" &&
+                Compatible(row.Resource, rows[i].Resource)) {
+                let pair = RunTwo(b, w, Work(rows[i], 0, "", "test", 0), log.Count + 1)?;
+                i += 1;
+                if (pair[0].Completion > 0 && pair[1].Completion > 0) { log.Peak = 2; }
+                foreach (let item in pair) { Record(mut log, b, item)?; }
+                foreach (let item in pair) { Retry(mut log, b, item)?; }
+            } else {
+                let item = Attempt(mut log, b, w)?;
+                Retry(mut log, b, item)?;
+            }
+        }
+        round += 1;
+    }
+    Stopped(mut log, b.S)?;
+}

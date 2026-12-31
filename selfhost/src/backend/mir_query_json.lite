@@ -113,6 +113,7 @@ string MQCallee(check.CoreInput w, MCallee target) {
 string MQOp(check.CoreInput w, MOp op) {
     return match (op) {
         MOp.Integer(n) => $"\"Integer\",\"value\":{n}",
+        MOp.Decimal(value) => $"\"Decimal\",\"value\":{MJson(value)}",
         MOp.Text(s) => $"\"Text\",\"value\":{MJson(s)}",
         MOp.Unary(s) => $"\"Unary\",\"operator\":{MJson(s)}",
         MOp.Binary(s) => $"\"Binary\",\"operator\":{MJson(s)}",

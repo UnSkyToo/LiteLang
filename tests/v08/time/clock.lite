@@ -1,0 +1,185 @@
+import std.time;
+
+// Independent clocks in one fixture. Monotonic changes never observe UTC.
+mutable type Script : time.MonotonicClock, time.WallClock {
+    i64 Domain;
+    mut i64 Tick;
+    mut i64 Wall;
+
+    pub mut time.Instant MonotonicNow() throws time.Error {
+        return time.FromTicks(this.Domain, this.Tick, 10000000i64)?;
+    }
+
+    pub mut time.Timestamp UtcNow() throws time.Error {
+        return time.FromUnixNanoseconds(this.Wall);
+    }
+}
+
+int Conversion() throws time.Error {
+    let wide = time.Milliseconds(2147483647)?;
+    if (wide.Nanoseconds != 2147483647000000i64) { return 1; }
+    if (wide.TimeoutMilliseconds()? != 2147483647) { return 2; }
+    let one = time.FromNanoseconds(1i64);
+    let over = wide.Add(one)?;
+    match (over.TimeoutMilliseconds()) {
+        Ok(_) => { return 3; }
+        Err(e) => { if (e != time.Error.Overflow(NumericError.Overflow)) { return 4; } }
+    }
+    if (one.TimeoutMilliseconds()? != 1) { return 5; }
+    if (time.FromNanoseconds(0i64).TimeoutMilliseconds()? != 0) { return 6; }
+    if (time.FromNanoseconds(2147483648i64).TimeoutMilliseconds()? != 2148) { return 7; }
+    let negative = time.Seconds(-5)?;
+    if (negative.Nanoseconds != -5000000000i64) { return 8; }
+    match (negative.TimeoutMilliseconds()) {
+        Ok(_) => { return 9; }
+        Err(e) => { if (e != time.Error.NegativeTimeout) { return 10; } }
+    }
+    match (time.FromSeconds(9223372037i64)) {
+        Ok(_) => { return 11; }
+        Err(e) => { if (e != time.Error.Overflow(NumericError.Overflow)) { return 12; } }
+    }
+    let origin = time.FromTicks(5i64, 100i64, 10000000i64)?;
+    let end = time.FromTicks(5i64, 9230000101i64, 10000000i64)?;
+    let elapsed = end.Since(origin)?;
+    if (elapsed.Nanoseconds != 923000000100i64) { return 13; }
+    match (origin.Since(end)) {
+        Ok(_) => { return 14; }
+        Err(e) => { if (e != time.Error.Reversed) { return 15; } }
+    }
+    let other = time.FromTicks(6i64, 100i64, 10000000i64)?;
+    match (origin.Since(other)) {
+        Ok(_) => { return 16; }
+        Err(e) => { if (e != time.Error.DifferentClock) { return 17; } }
+    }
+    let max = 9223372036854775807i64;
+    let earlier = time.FromTicks(1i64, -9223372036854775808i64, max)?;
+    let later = time.FromTicks(1i64, max, max)?;
+    let span = later.Since(earlier)?;
+    if (span.Nanoseconds != 2000000000i64) { return 18; }
+    let almost = time.FromTicks(1i64, 1i64, max)?;
+    let fraction = later.Since(almost)?;
+    if (fraction.Nanoseconds != 999999999i64) { return 19; }
+    match (time.DeadlineAfter(origin, negative)) {
+        Ok(_) => { return 20; }
+        Err(e) => { if (e != time.Error.NegativeTimeout) { return 21; } }
+    }
+    match (time.FromTicks(0i64, 0i64, 1i64)) {
+        Ok(_) => { return 22; }
+        Err(e) => { if (e != time.Error.InvalidDomain) { return 23; } }
+    }
+    match (time.FromTicks(1i64, 0i64, 0i64)) {
+        Ok(_) => { return 24; }
+        Err(e) => { if (e != time.Error.InvalidFrequency) { return 25; } }
+    }
+    return 0;
+}
+
+int Calendar() throws time.Error {
+    let before = time.FromUnixNanoseconds(-500000000i64);
+    if (before.UnixSeconds != -1i64 || before.Nanoseconds != 500000000) { return 26; }
+    if (before.FormatUtc()? != "1969-12-31T23:59:59.500000000Z") { return 27; }
+    let leap = time.FromUnixSeconds(951782400i64, 1)?;
+    if (leap.FormatUtc()? != "2000-02-29T00:00:00.000000001Z") { return 28; }
+    let century = time.FromUnixSeconds(-2203891200i64, 0)?;
+    if (century.FormatUtc()? != "1900-03-01T00:00:00.000000000Z") { return 29; }
+    let first = time.FromUnixSeconds(-62135596800i64, 0)?;
+    let last = time.FromUnixSeconds(253402300799i64, 999999999)?;
+    if (first.FormatUtc()? != "0001-01-01T00:00:00.000000000Z") { return 30; }
+    if (last.FormatUtc()? != "9999-12-31T23:59:59.999999999Z") { return 31; }
+    let outside = time.FromUnixSeconds(253402300800i64, 0)?;
+    match (outside.FormatUtc()) {
+        Ok(_) => { return 32; }
+        Err(e) => { if (e != time.Error.YearOutOfRange) { return 33; } }
+    }
+    match (last.UnixNanoseconds()) {
+        Ok(_) => { return 34; }
+        Err(e) => { if (e != time.Error.Overflow(NumericError.Overflow)) { return 35; } }
+    }
+    let min = -9223372036854775808i64;
+    let max = 9223372036854775807i64;
+    if (time.FromUnixNanoseconds(min).UnixNanoseconds()? != min) { return 36; }
+    if (time.FromUnixNanoseconds(max).UnixNanoseconds()? != max) { return 37; }
+    match (time.FromUnixSeconds(0i64, 1000000000)) {
+        Ok(_) => { return 38; }
+        Err(e) => { if (e != time.Error.InvalidFraction) { return 39; } }
+    }
+    return 0;
+}
+
+int Rollback() throws time.Error {
+    var clock = Script(7i64, 0i64, 5000000000i64);
+    let a = time.ReadMonotonic(mut clock)?;
+    let wall = time.ReadUtc(mut clock)?;
+    let deadline = time.DeadlineAfter(a, time.Seconds(1)?)?;
+    clock.Tick = 9999999i64;
+    clock.Wall = -1i64;
+    let b = time.ReadMonotonic(mut clock)?;
+    let rewind = time.ReadUtc(mut clock)?;
+    if (rewind.UnixSeconds >= wall.UnixSeconds || deadline.Expired(b)?) { return 40; }
+    let left = deadline.Remaining(b)?;
+    if (left.Nanoseconds != 100i64 || left.TimeoutMilliseconds()? != 1) { return 41; }
+    clock.Tick += 1i64;
+    let c = time.ReadMonotonic(mut clock)?;
+    if (!deadline.Expired(c)?) { return 42; }
+
+    var watch = time.NewStopwatch();
+    watch.StopAt(a)?;
+    watch.StartAt(a)?;
+    watch.StartAt(b)?;
+    watch.StopAt(c)?;
+    watch.StopAt(c)?;
+    watch.StartAt(c)?;
+    clock.Tick += 2i64;
+    let d = time.ReadMonotonic(mut clock)?;
+    let live = watch.ElapsedAt(d)?;
+    if (!watch.IsRunning() || live.Nanoseconds != 1000000200i64) { return 43; }
+    match (watch.StopAt(b)) {
+        Ok => { return 44; }
+        Err(e) => { if (e != time.Error.Reversed || !watch.IsRunning()) { return 45; } }
+    }
+    watch.StopAt(d)?;
+    if (watch.Elapsed()? != live) { return 46; }
+    watch.Reset();
+    if (watch.IsRunning() || watch.Elapsed()? != time.FromNanoseconds(0i64)) { return 47; }
+    let x = time.FromTicks(3i64, -1i64, 1000000000i64)?;
+    let y = time.FromTicks(3i64, 9223372036854775806i64, 1000000000i64)?;
+    let z = time.FromTicks(3i64, 9223372036854775807i64, 1000000000i64)?;
+    watch.StartAt(x)?;
+    watch.StopAt(y)?;
+    watch.StartAt(y)?;
+    match (watch.StopAt(z)) {
+        Ok => { return 48; }
+        Err(e) => { if (e != time.Error.Overflow(NumericError.Overflow)) { return 49; } }
+    }
+    if (!watch.IsRunning()) { return 50; }
+    watch.StopAt(y)?;
+    let saved = watch.Elapsed()?;
+    if (saved.Nanoseconds != 9223372036854775807i64) { return 51; }
+    return 0;
+}
+
+int Platform() throws time.Error {
+    var clock = time.SystemClock();
+    let a = time.ReadMonotonic(mut clock)?;
+    if (a.Source() != "QPC" || a.Frequency() <= 0i64) { return 52; }
+    let wall = time.ReadUtc(mut clock)?;
+    let n = wall.UnixNanoseconds()?;
+    if (time.FromUnixNanoseconds(n) != wall || n <= 0i64) { return 53; }
+    let frequency = a.Frequency();
+    print($"{frequency} {n}");
+    let duration = a.Elapsed()?;
+    if (duration.Nanoseconds < 0i64) { return 54; }
+    var watch = time.NewStopwatch();
+    watch.Start()?;
+    watch.Stop()?;
+    let result = watch.Elapsed()?;
+    if (result.Nanoseconds < 0i64) { return 55; }
+    return 0;
+}
+
+int Main() {
+    match (Conversion()) { Ok(n) => { if (n != 0) { return n; } } Err(_) => { return 90; } }
+    match (Calendar()) { Ok(n) => { if (n != 0) { return n; } } Err(_) => { return 91; } }
+    match (Rollback()) { Ok(n) => { if (n != 0) { return n; } } Err(_) => { return 92; } }
+    return match (Platform()) { Ok(n) => n, Err(_) => 93 };
+}

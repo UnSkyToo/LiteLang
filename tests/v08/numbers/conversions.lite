@@ -1,0 +1,38 @@
+int Convert() throws NumericError {
+    let max = u64.Parse("18446744073709551615")?;
+    let min = i64.Parse("-9223372036854775808")?;
+    let small = byte.Parse("000255")?;
+    let x = u32.Parse("4294967295")?;
+    let y = int.Parse("-2147483648")?;
+    if (max.ToString() != "18446744073709551615" || min.ToString() != "-9223372036854775808") { return 1; }
+    if (small.ToString() != "255" || x.ToString() != "4294967295" || y.ToString() != "-2147483648") { return 2; }
+    if (u64.FromBits(min) != 1u64 << 63 || i64.FromBits(max) != -1i64) { return 3; }
+    if (int.FromBits(x) != -1 || u32.FromBits(y) != 2147483648u32) { return 4; }
+    if (small.ToU64() != 255u64 || small.ToI64() != 255i64 || small.ToU32() != 255u32 || small.ToInt() != 255) { return 5; }
+    if (x.ToI64() != 4294967295i64 || x.ToU64() != 4294967295u64 || y.ToI64() != -2147483648i64) { return 6; }
+    let narrow = byte.FromU64(255u64)?;
+    let sum = narrow.CheckedAdd(0u8)?;
+    if (sum != small || x.WrappingAdd(1u32) != 0u32 || min.WrappingSub(1i64) != 9223372036854775807i64) { return 7; }
+    return 0;
+}
+
+int Main() {
+    match (int.FromU64(2147483648u64)) {
+        Ok(_) => { return 8; }
+        Err(reason) => { if (reason != NumericError.Overflow) { return 9; } }
+    }
+    match (u32.Parse("42949672960x")) {
+        Ok(_) => { return 10; }
+        Err(reason) => {
+            match (reason) {
+                NumericError.Invalid => {}
+                NumericError.Overflow => { return 11; }
+            }
+        }
+    }
+    match (255u8.CheckedAdd(1u8)) {
+        Ok(_) => { return 12; }
+        Err(reason) => { if (reason != NumericError.Overflow) { return 13; } }
+    }
+    return match (Convert()) { Ok(result) => result, Err(_) => 14 };
+}

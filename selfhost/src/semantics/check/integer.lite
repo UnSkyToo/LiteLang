@@ -1,0 +1,233 @@
+// C0 reads this module with checked 32-bit arithmetic. Sixteen base-256
+// digits hold even a full u64 product. Intermediate products, carries,
+// and decimal division remainders are bounded independently of the host.
+string IntegerName(string text) {
+    let end = text.ByteLength;
+    if (end >= 3 && text.ViewBytes(end - 2, end).Equals("u8")) { return "byte"; }
+    if (end >= 4) {
+        let suffix = text.ViewBytes(end - 3, end);
+        if (suffix.Equals("i64")) { return "i64"; }
+        if (suffix.Equals("u64")) { return "u64"; }
+        if (suffix.Equals("u32")) { return "u32"; }
+    }
+    return "int";
+}
+
+List<int> IntegerZero() { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; }
+
+List<int> IntegerNegate(List<int> a) {
+    var result = ListBuilder<int>();
+    var carry = 1;
+    foreach (let item in a) {
+        let value = 255 - item + carry;
+        result.Add(value % 256);
+        carry = value / 256;
+    }
+    return List<int>.From(move result);
+}
+
+// Empty means the magnitude already exceeds u64. The scanner guarantees
+// separator placement, radix digits, and the spelling of the suffix.
+List<int> IntegerRead(string text) {
+    var radix = 10;
+    var i = 0;
+    if (text.ByteLength > 2 && text.ByteAt(0) == b'0') {
+        if (text.ByteAt(1) == b'x') { radix = 16; i = 2; }
+        if (text.ByteAt(1) == b'b') { radix = 2; i = 2; }
+    }
+    let negative = text.ByteLength > 0 && text.ByteAt(0) == b'-';
+    if (negative) { i = 1; }
+    var digits = ListBuilder<int>();
+    foreach (let zero in IntegerZero()) { digits.Add(zero); }
+    var used = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        i += 1;
+        if (c == b'_') { continue; }
+        if (c == b'u' || c == b'i') { break; }
+        var carry = c - b'0';
+        if (c >= b'a') { carry = c - b'a' + 10; }
+        else if (c >= b'A') { carry = c - b'A' + 10; }
+        if (carry < 0 || carry >= radix) { return []; }
+        var j = 0;
+        while (j < used) {
+            let value = digits[j] * radix + carry;
+            digits.Set(j, value % 256);
+            carry = value / 256;
+            j += 1;
+        }
+        if (carry > 0) {
+            if (used == 8) { return []; }
+            digits.Set(used, carry);
+            used += 1;
+        }
+    }
+    let positive = List<int>.From(move digits);
+    if (negative) { return IntegerNegate(positive); }
+    return positive;
+}
+
+string IntegerPrint(List<int> input) {
+    if (input.Count == 0) { return ""; }
+    let negative = input[15] >= 128;
+    var magnitude = input;
+    if (negative) { magnitude = IntegerNegate(input); }
+    var digits = ListBuilder<int>();
+    foreach (let value in magnitude) { digits.Add(value); }
+    var text = "";
+    var end = digits.Count;
+    while (end > 0) {
+        while (end > 0 && digits[end - 1] == 0) { end -= 1; }
+        if (end == 0) { break; }
+        var i = end;
+        var remainder = 0;
+        while (i > 0) {
+            i -= 1;
+            let part = remainder * 256 + digits[i];
+            digits.Set(i, part / 10);
+            remainder = part % 10;
+        }
+        text = $"{remainder}" + text;
+    }
+    if (text == "") { return "0"; }
+    if (negative) { return "-" + text; }
+    return text;
+}
+
+pub string CoreIntegerDecimal(string raw) {
+    if (let small = DecimalDigits(raw)) { return $"{small}"; }
+    return IntegerPrint(IntegerRead(raw));
+}
+
+int IntegerFill(List<int> bits, string name) {
+    if (SignedInteger(name) && bits[IntegerWidth(name) / 8 - 1] >= 128) { return 255; }
+    return 0;
+}
+
+bool IntegerFits(List<int> bits, string name) {
+    if (bits.Count != 16) { return false; }
+    let fill = IntegerFill(bits, name);
+    var i = IntegerWidth(name) / 8;
+    while (i < bits.Count) {
+        if (bits[i] != fill) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+List<int> IntegerWrap(List<int> bits, string name) {
+    let fill = IntegerFill(bits, name);
+    let size = IntegerWidth(name) / 8;
+    var result = ListBuilder<int>();
+    foreach (let part in bits) {
+        if (result.Count < size) { result.Add(part); }
+        else { result.Add(fill); }
+    }
+    return List<int>.From(move result);
+}
+
+int IntegerCompare(List<int> a, List<int> b) {
+    if ((a[15] >= 128) != (b[15] >= 128)) {
+        if (a[15] >= 128) { return -1; }
+        return 1;
+    }
+    var i = a.Count;
+    while (i > 0) {
+        i -= 1;
+        if (a[i] != b[i]) { return a[i] - b[i]; }
+    }
+    return 0;
+}
+
+List<int> IntegerSum(List<int> a, List<int> b) {
+    var result = ListBuilder<int>();
+    var carry = 0;
+    var i = 0;
+    while (i < a.Count) {
+        let digit = a[i] + b[i] + carry;
+        result.Add(digit % 256);
+        carry = digit / 256;
+        i += 1;
+    }
+    return List<int>.From(move result);
+}
+
+List<int> IntegerProduct(List<int> a, List<int> b) {
+    var result = ListBuilder<int>();
+    foreach (let zero in IntegerZero()) { result.Add(zero); }
+    var i = 0;
+    while (i < a.Count) {
+        var carry = 0;
+        var j = 0;
+        while (j + i < a.Count) {
+            let digit = result[i + j] + a[i] * b[j] + carry;
+            result.Set(i + j, digit % 256);
+            carry = digit / 256;
+            j += 1;
+        }
+        i += 1;
+    }
+    return List<int>.From(move result);
+}
+
+int IntegerBit(List<int> bits, int i) {
+    if (i < 0) { return 0; }
+    if (i >= 128) { return bits[15] / 128; }
+    var value = bits[i / 8];
+    var count = i % 8;
+    while (count > 0) { value = value / 2; count -= 1; }
+    return value % 2;
+}
+
+List<int> IntegerBits(string op, List<int> a, List<int> b, int shift) {
+    var result = ListBuilder<int>();
+    var i = 0;
+    while (i < 128) {
+        var byteValue = 0;
+        var factor = 1;
+        while (factor < 256) {
+            var bit = IntegerBit(a, i);
+            if (op == "<<") { bit = IntegerBit(a, i - shift); }
+            else if (op == ">>") { bit = IntegerBit(a, i + shift); }
+            else if (op == "~") { bit = 1 - bit; }
+            else if (op == "&") { bit = bit * IntegerBit(b, i); }
+            else if (op == "|") {
+                if (IntegerBit(b, i) == 1) { bit = 1; }
+            } else { bit = (bit + IntegerBit(b, i)) % 2; }
+            byteValue += bit * factor;
+            factor = factor * 2;
+            i += 1;
+        }
+        result.Add(byteValue);
+    }
+    return List<int>.From(move result);
+}
+
+// Magnitudes fit 64 bits. Long division uses a 65-bit partial remainder.
+List<int> IntegerDivide(List<int> a, List<int> b, bool remainder) {
+    var dividend = a;
+    var divisor = b;
+    if (a[15] >= 128) { dividend = IntegerNegate(a); }
+    if (b[15] >= 128) { divisor = IntegerNegate(b); }
+    let subtract = IntegerNegate(divisor);
+    var r = IntegerZero();
+    var q = IntegerZero();
+    let one = IntegerRead("1");
+    var i = 64;
+    while (i > 0) {
+        i -= 1;
+        r = IntegerSum(r, r);
+        if (IntegerBit(dividend, i) != 0) { r = IntegerSum(r, one); }
+        q = IntegerSum(q, q);
+        if (IntegerCompare(r, divisor) >= 0) {
+            r = IntegerSum(r, subtract);
+            q = IntegerSum(q, one);
+        }
+    }
+    if (remainder) {
+        if (a[15] >= 128) { return IntegerNegate(r); }
+        return r;
+    }
+    if ((a[15] >= 128) != (b[15] >= 128)) { return IntegerNegate(q); }
+    return q;
+}

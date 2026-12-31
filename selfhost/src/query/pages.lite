@@ -136,6 +136,10 @@ string Results(Response data, Window win, int start) {
     if (batch) { rows.Append("["); }
     var first = true;
     foreach (let reply in data.Results) {
+        if (data.Args.Agent && (base >= win.End || base + reply.Count <= win.First)) {
+            base += reply.Count;
+            continue;
+        }
         if (!first) { rows.Append(","); }
         first = false;
         let n = reply.Count;
@@ -236,6 +240,21 @@ string Decorate(Response data, Window win) throws Failure {
         coverage = info.Coverage(win.First - base, win.End - base);
     }
     let meta = $"\"page\":{page},\"coverage\":{coverage},\"diagnostics\":{errors}";
+    if (data.Args.Agent) {
+        var state = "completed";
+        var resolution = "resolved";
+        if (data.Code != 0) { state = "blocked"; resolution = "partial"; }
+        let source = $"\"workspace\":{{\"view\":\"disk\",\"snapshot\":\"{data.Snapshot}\"}},\"targets\":{info.Targets}";
+        let result = $"\"result\":{{\"results\":{payload}}},\"work\":{data.Work},\"diagnosticsTotal\":{info.Errors.Count}";
+        var next = "[]";
+        if (win.End < data.Total) {
+            let request = $"\"batch\":{json.Quote(data.Args.BatchFile)},\"noGc\":{data.Args.NoGc},\"maxResponseBytes\":{data.Args.Budget}";
+            next = $"[{{\"operation\":\"query.batch\",\"arguments\":{{{request},\"cursor\":{json.Quote(Token(data.Key,win.End)?)}}}}}]";
+        }
+        return $"{{\"schema\":\"lite.agent/1\",\"operation\":\"query.batch\",\"requestId\":\"{data.Key}\",\"status\":\"{state}\"," +
+               $"\"resolution\":\"{resolution}\",\"rules\":\"query/2\",\"toolchain\":\"sha256:{data.Snap.Tool}\",{source},{meta},{result}," +
+               $"\"verification\":{{\"behavior\":\"not_run\"}},\"nextActions\":{next}}}";
+    }
     let reply = data.Results[0];
     var fields = "";
     if (v == 1) {

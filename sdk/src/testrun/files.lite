@@ -1,0 +1,138 @@
+import std.path;
+import std.env;
+import std.io;
+import std.fs;
+import std.json;
+import std.time;
+import std.process;
+import std.random;
+
+enum Fault {
+    Invalid(string), Path(path.PathError), Environment(env.EnvError), Read(fs.FsError),
+    Write(fs.WriteError), Temp(fs.TempError), Json(json.Error), Clock(time.Error),
+    Process(process.ProcessError), Random(random.RandomError)
+}
+
+string Describe(Fault fault) {
+    return match (fault) {
+        Fault.Invalid(s) => s,
+        Fault.Path(_) => "invalid path",
+        Fault.Environment(_) => "environment unavailable",
+        Fault.Read(_) => "missing or unreadable input",
+        Fault.Write(e) => match (e) { fs.WriteError.Failed(f) => $"write failed at {f.Stage} ({f.Code})" },
+        Fault.Temp(e) => match (e) { fs.TempError.Failed(f) => $"temporary directory failed at {f.Stage} ({f.Code})" },
+        Fault.Json(e) => match (e) { json.Error.Invalid(v) => $"invalid JSON {v.Code} at {v.Path} byte {v.Start}" },
+        Fault.Clock(_) => "monotonic clock unavailable",
+        Fault.Process(e) => match (e) { process.ProcessError.Failed(f) => $"process failure at {f.Stage} ({f.Code})" },
+        Fault.Random(_) => "invalid order stream"
+    };
+}
+
+int Print(string text, int code) {
+    return match (io.Write(text)) {
+        Ok => match (io.FlushStdout()) { Ok => code, Err(_) => 2 },
+        Err(_) => 2
+    };
+}
+
+path.Path Join(path.Path parent, string name) throws Fault {
+    return path.Join(parent, name)?(Fault.Path);
+}
+
+path.Path Absolute(string name) throws Fault {
+    return path.Resolve(env.CurrentDirectory()?(Fault.Environment), path.Parse(name)?(Fault.Path))?(Fault.Path);
+}
+
+path.Path Parent(path.Path child) throws Fault {
+    if (let dir = path.Parent(child)) { return dir; }
+    throw Fault.Invalid("expected parent directory");
+}
+
+bool Exists(path.Path file) throws Fault {
+    match (fs.IsReparsePoint(file)) {
+        Ok(link) => {
+            if (link) { throw Fault.Invalid("unexpected reparse point"); }
+            return true;
+        }
+        Err(error) => {
+            match (error) {
+                fs.FsError.NotFound(_) => { return false; }
+                fs.FsError.Denied(_) => {}
+                fs.FsError.WrongKind(_) => {}
+                fs.FsError.InvalidUtf8(_) => {}
+                fs.FsError.TooLarge(_) => {}
+                fs.FsError.InvalidLimit(_) => {}
+                fs.FsError.System(_) => {}
+                fs.FsError.InvalidName => {}
+            }
+            throw Fault.Read(error);
+        }
+    }
+}
+
+void Save(path.Path dir, string file, string data) throws Fault {
+    fs.WriteUtf8(Join(dir, file)?, data, fs.WriteMode.CreateNew)?(Fault.Write);
+}
+
+void SaveBytes(path.Path dir, string file, List<byte> data) throws Fault {
+    fs.WriteBytes(Join(dir, file)?, data[0..data.Count], fs.WriteMode.CreateNew)?(Fault.Write);
+}
+
+string Read(path.Path dir, string file) throws Fault {
+    let input = Join(dir, file)?;
+    if (!Exists(input)?) { throw Fault.Invalid($"missing {file}"); }
+    return fs.ReadUtf8(input, 16777216)?(Fault.Read);
+}
+
+string Hash(string s) throws Fault { return fs.TextDigest(s)?(Fault.Read); }
+
+string Digest(path.Path p) throws Fault {
+    if (!Exists(p)?) { throw Fault.Invalid($"missing {path.ToString(p)}"); }
+    return fs.FileDigest(p)?(Fault.Read);
+}
+
+string Tree(path.Path dir, int depth) throws Fault {
+    if (depth > 128 || !Exists(dir)?) { throw Fault.Invalid("invalid input archive"); }
+    // Use name bytes, independent of the host's directory enumeration order.
+    var entries = ListBuilder<fs.DirEntry>();
+    foreach (let item in fs.ReadDir(dir)?(Fault.Read)) {
+        var i = entries.Count;
+        entries.Add(item);
+        while (i > 0 && Less(item.Name, entries[i - 1].Name)) {
+            let prior = entries[i - 1];
+            entries.Set(i, prior);
+            i -= 1;
+        }
+        entries.Set(i, item);
+    }
+    var table = StringBuilder();
+    foreach (let item in entries) {
+        let p = Join(dir, item.Name)?;
+        table.Append(json.Quote(item.Name));
+        match (item.Kind) {
+            fs.EntryKind.Directory => { table.Append("D" + Tree(p, depth + 1)?); }
+            fs.EntryKind.File => { table.Append("F" + Digest(p)?); }
+            fs.EntryKind.ReparsePoint => { throw Fault.Invalid("input link"); }
+            fs.EntryKind.Other => { throw Fault.Invalid("invalid input"); }
+        }
+    }
+    return Hash(string.From(move table))?;
+}
+
+time.Instant Now() throws Fault { return time.MonotonicNow()?(Fault.Clock); }
+
+i64 Elapsed(time.Instant start) throws Fault {
+    return (start.Elapsed()?(Fault.Clock)).Nanoseconds;
+}
+
+string Hex(string s) {
+    var b = StringBuilder();
+    let digits = "0123456789abcdef";
+    var i = 0;
+    while (i < s.ByteLength) {
+        let v = s.ByteAt(i).ToInt();
+        b.Append($"{digits.CharAtByte(v / 16)}{digits.CharAtByte(v % 16)}");
+        i += 1;
+    }
+    return string.From(move b);
+}

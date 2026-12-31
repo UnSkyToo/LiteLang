@@ -1,0 +1,32 @@
+import std.test as testing;
+import std.fs;
+import std.path;
+import workspace;
+import semantics.source;
+
+test void EditsUseOriginalBytes(mut testing.Context t) throws source.SourceError {
+    let name = "edit.lite";
+    let text = "//猫\nint Main(){return 4;}";
+    match (path.Parse(name)) {
+        Err(_) => { t.Fail("fixture path"); return; }
+        Ok(file) => {
+            match (fs.WriteUtf8(file, text, fs.WriteMode.CreateNew)) {
+                Err(_) => { t.Fail("fixture write"); return; }
+                Ok => {}
+            }
+        }
+    }
+    let base = workspace.Open([name], "")?;
+    var edits = ListBuilder<ImpactEdit>();
+    edits.Add(ImpactEdit(0, text.ByteLength - 3, text.ByteLength - 2, "42", "return"));
+    edits.Add(ImpactEdit(0, 2, 5, "x", "comment"));
+    let patch = ImpactPrepare(base, move edits)?;
+    t.Equal("//x\nint Main(){return 42;}", patch.Texts[name]);
+    t.Equal(text, base.Project.Files[0].Text);
+    var bad = ListBuilder<ImpactEdit>();
+    bad.Add(ImpactEdit(0, 3, 5, "", "split"));
+    match (ImpactPrepare(base, move bad)) {
+        Ok(_) => { t.Fail("accepted partial UTF-8 scalar"); }
+        Err(_) => {}
+    }
+}

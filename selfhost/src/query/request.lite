@@ -44,6 +44,8 @@ type Request {
     string Identity;
     List<Ask> Questions;
     string Rule;
+    bool Agent;
+    string BatchFile;
 }
 
 enum Failure {
@@ -76,7 +78,7 @@ bool NewQuery(string kind, string intent) {
 
 bool TakesValue(string name, string kind) {
     if (name == "--json-version" || name == "--max-bytes" || name == "--cursor") { return true; }
-    if (kind == "query") { return name == "--batch"; }
+    if (kind == "query") { return name == "--batch" || name == "--protocol"; }
     if (name == "--project" || name == "--target" || name == "--offset" ||
         name == "--file" || name == "--symbol") { return true; }
     if (kind == "type" || kind == "ownership") { return name == "--span"; }
@@ -135,7 +137,7 @@ Ask Single(string kind, Dictionary<string,string> opts) throws Failure {
         }
     }
     if (kind == "context" && intent != "inspect" && intent != "rename" && intent != "extend" &&
-        intent != "fix" && intent != "change-signature" && intent != "") {
+        intent != "fix" && intent != "implement" && intent != "change-signature" && intent != "") {
         throw Failure.Invalid("invalid --intent");
     }
     return Ask("", kind, file, offset, end, opts);
@@ -182,7 +184,12 @@ Request Arguments(List<string> args) throws Failure {
     if (cursor != "" && budget < 0) { throw Failure.Invalid("--cursor requires --max-bytes"); }
     let noGc = opts.ContainsKey("--no-gc");
     if (kind == "query") {
-        return Batch(opts.TryGet("--batch") ?? "", noGc, budget, cursor, identity)?;
+        let agent = opts.ContainsKey("--protocol");
+        if (agent && (opts["--protocol"] != "agent/1" || opts.ContainsKey("--json-version"))) {
+            throw Failure.Invalid("select either agent/1 or --json-version");
+        }
+        let request = Batch(opts.TryGet("--batch") ?? "", noGc, budget, cursor, identity)?;
+        return request with { Agent = agent };
     }
     let project = opts.TryGet("--project") ?? "";
     let all = opts.ContainsKey("--all-targets");
@@ -201,7 +208,7 @@ Request Arguments(List<string> args) throws Failure {
         rule = entry;
     }
     let question = Single(kind, opts)?;
-    return Request(kind, inputs, noGc, version, budget, cursor, identity, [question], rule);
+    return Request(kind, inputs, noGc, version, budget, cursor, identity, [question], rule,false,"");
 }
 
 Question Locate(Request r, workspace.Snapshot snap, Ask a) throws Failure {

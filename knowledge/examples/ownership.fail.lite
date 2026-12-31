@@ -1,0 +1,7 @@
+int Main() {
+    var b = StringBuilder();
+    b.Append("x");
+    let s = string.From(move b);
+    b.Append("y");
+    return s.ByteLength;
+}

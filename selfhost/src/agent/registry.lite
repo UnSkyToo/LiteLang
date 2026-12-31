@@ -1,0 +1,229 @@
+import json;
+import std.env;
+import std.path;
+import std.fs;
+import semantics.builtin;
+import driver;
+
+type Operation {
+    string Id;
+    string Usage;
+    string Effects;
+    bool Pages;
+    bool Native;
+}
+
+List<Operation> Registry() {
+    return [
+        Operation("capabilities","capabilities --json [--operation ID]","read",false,false),
+        Operation("check","check FILE.lite --json-version 2","read",true,false),
+        Operation("build","build FILE.lite --linker lld --json-version 2","read,build,publish-artifacts",false,true),
+        Operation("explain","explain CODE --json","read",false,false),
+        Operation("task.plan","agent plan --request FILE [--json]","read",false,false),
+        Operation("task.verify","agent verify --request FILE [--allow-build] [--allow-run] [--json|--jsonl]","read,report,optional-build,optional-run",false,false),
+        Operation("task.report","agent report RUN --json","read",false,false),
+        Operation("change.rename","rename FILE --symbol NAME --to NEW --protocol agent/1 [--max-bytes N] [--cursor TOKEN]","read,propose",true,false),
+        Operation("query.batch","query --batch FILE --protocol agent/1 [--max-bytes N] [--cursor TOKEN]","read",true,false),
+        Operation("change.analyze","impact FILE --patch FILE.json --json-version 2","read",true,false),
+        Operation("context","context FILE --intent implement --symbol NAME --json-version 2","read",true,false),
+        Operation("context.fix","context FILE --intent fix --diagnostic REF --json-version 2","read",true,false),
+        Operation("learn","learn --topic first-program --json","read",false,false),
+        Operation("learn.binary","learn --topic binary-io --max-bytes 4096 --json","read",false,false),
+        Operation("spec","spec errors.unhandled-call --json","read",false,false),
+        Operation("doc","doc SYMBOL --examples --json","read",false,false),
+        Operation("test.doc","test --doc --example ID --json","build,run",false,true),
+        Operation("test","test --project lite.toml [--target NAME] [--list] [--jobs 1|2] [--coverage] [--json]","build,run",false,true),
+        Operation("bench","bench [--project lite.toml] [--target NAME] [--exact ID] [--input TEXT] [--baseline RUN] [--json]","build,run",false,true),
+        Operation("fmt","fmt FILE|--project MANIFEST [--all-targets] [--check|--diff|--apply] [--json]","read,optional-write",false,false),
+        Operation("lint","lint FILE|--project MANIFEST [--all-targets] [--fix [--apply]] [--json]","read,propose,optional-write",false,false),
+        Operation("lint.explain","explain L1001 [--json]","read",false,false),
+        Operation("diff","diff --base BASE --json","read",false,false),
+        Operation("api.compare","api --compare BASE --json","read",false,false),
+        Operation("arch","arch --check --json","read",false,false),
+        Operation("quality","quality --compare BASE --json","read",false,false)
+    ];
+}
+
+pub string Help() {
+    var out = StringBuilder();
+    foreach (let op in Registry()) { out.Append($"lite {op.Usage}\n"); }
+    out.Append("Experimental X11: agent compare --request FILE --editor-version V, agent resume ID --editor-version V, agent mcp --request FILE\n");
+    return string.From(move out);
+}
+
+bool Installed(path.Path root, string name) {
+    match (path.Parse(name)) {
+        Err(_) => { return false; }
+        Ok(rel) => {
+            match (path.Resolve(root,rel)) {
+                Err(_) => { return false; }
+                Ok(file) => {
+                    return match (fs.ReadPrefix(file,1)) { Ok(bytes) => bytes.Count == 1, Err(_) => false };
+                }
+            }
+        }
+    }
+}
+
+bool NativeAvailable() {
+    match (env.ExecutablePath()) {
+        Err(_) => { return false; }
+        Ok(file) => {
+            if (let root = path.Parent(file)) {
+                var base = root;
+                var prefix = "toolchain/";
+                match (env.Get("LITE_TOOLCHAIN")) {
+                    Err(_) => { return false; }
+                    Ok(config) => {
+                        if (let text = config) {
+                            match (path.Parse(text)) {
+                                Ok(custom) => { base = custom; prefix = ""; }
+                                Err(_) => { return false; }
+                            }
+                        }
+                    }
+                }
+                foreach (let name in ["bin/opt.exe","bin/llc.exe","bin/lld-link.exe","lib/lite_rt.lib","lib/runtime.txt"]) {
+                    if (!Installed(base,prefix + name)) { return false; }
+                }
+                if (let dirs = driver.LinkLibraries()) { return dirs != ""; }
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+string TaskSchema(bool plan) {
+    let text = "{\"type\":\"string\",\"minLength\":1}";
+    let common = $"\"schema\":{{\"const\":\"lite.task/1\"}},\"requestId\":{text},\"project\":{text},\"targets\":{text}";
+    let limit = "{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647}";
+    let budget = $"\"budget\":{{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"maxResponseBytes\"],\"properties\":{{\"maxResponseBytes\":{limit}}}}}";
+    var fields = $"\"operation\":{{\"const\":\"task.verify\"}},\"baseline\":{text},\"patch\":{text},\"expected\":{text}," +
+                 "\"profile\":{\"enum\":[\"quick\",\"standard\",\"full\"]}";
+    var required = "\"baseline\",\"patch\",\"profile\"";
+    if (plan) {
+        fields = $"\"operation\":{{\"const\":\"task.plan\"}},\"subject\":{text},\"intent\":{{\"enum\":[\"implement\",\"fix\",\"rename\",\"change-signature\"]}}," +
+                 "\"constraints\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"preserveBehavior\":{\"type\":\"boolean\"},\"allowPublicChange\":{\"type\":\"boolean\"}}}";
+        required = "\"intent\",\"subject\"";
+    }
+    return $"{{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{{{common},{budget},{fields}}}," +
+           $"\"required\":[\"schema\",\"requestId\",\"operation\",\"project\",\"targets\",{required}]}}";
+}
+
+string Example(string id) {
+    if (id == "check") { return json.Strings(["check","examples/batch.lite","--json-version","2"]); }
+    if (id == "build") { return json.Strings(["build","examples/batch.lite","--linker","lld","--json-version","2"]); }
+    if (id == "explain") { return json.Strings(["explain","E0104","--json"]); }
+    if (id == "query.batch") { return json.Strings(["query","--batch","examples/questions.json","--protocol","agent/1"]); }
+    if (id == "change.rename") {
+        return json.Strings(["rename","--project","selfhost/lite.toml","--all-targets","--symbol","syntax.scanner.Next","--to","Advance","--protocol","agent/1","--max-bytes","4096"]);
+    }
+    if (id == "task.report") { return json.Strings(["agent","report","0000000000000000000000000000000000000000000000000000000000000000","--json"]); }
+    if (id == "context") { return json.Strings(["context","examples/batch.lite","--intent","implement","--offset","603","--json-version","2"]); }
+    if (id == "context.fix") { return json.Strings(["context","main.lite","--intent","fix","--diagnostic","REF","--json-version","2"]); }
+    if (id == "change.analyze") { return json.Strings(["impact","main.lite","--patch","review.json","--json-version","2"]); }
+    if (id == "learn") { return json.Strings(["learn","--topic","first-program","--json"]); }
+    if (id == "learn.binary") { return json.Strings(["learn","--topic","binary-io","--max-bytes","4096","--json"]); }
+    if (id == "spec") { return json.Strings(["spec","errors.unhandled-call","--json"]); }
+    if (id == "doc") { return json.Strings(["doc","std.binary.ReadU16LE","--examples","--json"]); }
+    if (id == "test.doc") { return json.Strings(["test","--doc","--example","binary.read-u16","--json"]); }
+    if (id == "test" || id == "bench" || id == "lint") { return json.Strings([id,"--project","lite.toml","--json"]); }
+    if (id == "fmt") { return json.Strings(["fmt","main.lite","--check","--json"]); }
+    if (id == "lint.explain") { return json.Strings(["explain","L1001","--json"]); }
+    if (id == "diff") { return json.Strings(["diff","--base","old/lite.toml","--json"]); }
+    if (id == "api.compare") { return json.Strings(["api","--compare","old/lite.toml","--json"]); }
+    if (id == "quality") { return json.Strings(["quality","--compare","old/lite.toml","--json"]); }
+    if (id == "arch") { return json.Strings(["arch","--check","--json"]); }
+    return json.Strings(["capabilities","--json"]);
+}
+
+bool Sidecar(string id) {
+    let knowledge = id == "learn" || id == "learn.binary" || id == "spec";
+    if (id != "bench" && id != "test" && !knowledge) { return true; }
+    var name = "runner";
+    if (id == "bench") { name = "bench"; }
+    match (env.ExecutablePath()) {
+        Err(_) => { return false; }
+        Ok(exe) => {
+            if (let root = path.Parent(exe)) {
+                if (knowledge) { return Installed(root,"knowledge/manifest.json") && Installed(root,"docs/spec/rules.json"); }
+                return Installed(root,name + ".exe") && Installed(root,name + ".txt");
+            }
+        }
+    }
+    return false;
+}
+
+string Descriptor(Operation op, bool native) {
+    let task = op.Id == "task.plan" || op.Id == "task.verify";
+    let plan = op.Id == "task.plan";
+    let batch = op.Id == "query.batch";
+    let protocol = task || batch || op.Id == "task.report" || op.Id == "change.rename";
+    let available = (!op.Native || native) && Sidecar(op.Id);
+    let permitted = !op.Native;
+    var example = Example(op.Id);
+    var input = "{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1}";
+    var output = "{\"type\":\"object\"}";
+    var wire = "cli";
+    if (task) {
+        input = TaskSchema(plan);
+        var extra = "\"baseline\":\"sha256:BASE\",\"patch\":\"review.json\",\"profile\":\"quick\"";
+        if (plan) { extra = "\"intent\":\"change-signature\",\"subject\":\"syntax.scanner.Next\""; }
+        example = $"{{\"schema\":\"lite.task/1\",\"requestId\":\"demo\",\"operation\":\"{op.Id}\",\"project\":\"selfhost/lite.toml\",\"targets\":\"all\",{extra}}}";
+    }
+    if (protocol) {
+        wire = "agent/1";
+        let fields = "\"requestId\",\"workspace\",\"coverage\",\"page\",\"result\",\"verification\",\"nextActions\"";
+        let detail = $"{{\"required\":[{fields}],\"properties\":{{\"requestId\":{{\"type\":\"string\"}}," +
+                     "\"workspace\":{\"type\":\"object\"},\"coverage\":{\"type\":\"object\"},\"page\":{\"type\":\"object\"," +
+                     "\"required\":[\"total\",\"returned\",\"truncated\"]},\"result\":{\"type\":\"object\"}," +
+                     "\"verification\":{\"type\":\"object\"},\"nextActions\":{\"type\":\"array\"}}}";
+        let rejected = "{\"required\":[\"reason\"],\"properties\":{\"status\":{\"const\":\"failed\"},\"reason\":{\"type\":\"string\"}}}";
+        output = $"{{\"type\":\"object\",\"required\":[\"schema\",\"operation\",\"status\"],\"oneOf\":[{detail},{rejected}]," +
+                 $"\"properties\":{{\"schema\":{{\"const\":\"lite.agent/1\"}},\"operation\":{{\"const\":{json.Quote(op.Id)}}}," +
+                 "\"status\":{\"enum\":[\"completed\",\"blocked\",\"failed\"]}}}";
+    }
+    let ready = op.Id == "capabilities";
+    var flags = $"\"supported\":true,\"available\":{available},\"permitted\":{permitted},\"ready\":{ready}";
+    if (op.Id == "task.verify") {
+        flags = flags + $",\"native\":{{\"available\":{native},\"permitted\":false,\"requires\":[\"--allow-build\",\"--allow-run\"]}}";
+    }
+    return $"{{\"id\":\"{op.Id}\",\"usage\":{json.Quote(op.Usage)},\"protocol\":\"{wire}\",{flags},\"effects\":\"{op.Effects}\"," +
+           $"\"inputSchema\":{input},\"outputSchema\":{output},\"example\":{example},\"pagination\":{op.Pages},\"batch\":{batch}," +
+           "\"cancel\":false,\"budgetUnit\":\"utf8-bytes-including-lf\"}";
+}
+
+string Capabilities(List<string> args) throws Fault {
+    var id = "";
+    var machine = false;
+    var i = 1;
+    while (i < args.Count) {
+        let arg = args[i];
+        i += 1;
+        if (arg == "--json" && !machine) { machine = true; }
+        else if (arg == "--operation" && id == "" && i < args.Count && args[i] != "") {
+            id = args[i];
+            i += 1;
+        } else { throw Fault.Invalid("expected capabilities --json [--operation ID]"); }
+    }
+    let native = NativeAvailable();
+    var rows = StringBuilder();
+    var found = false;
+    foreach (let op in Registry()) {
+        if (id != "" && op.Id != id) { continue; }
+        if (found) { rows.Append(","); }
+        rows.Append(Descriptor(op,native));
+        found = true;
+    }
+    if (!found) {
+        rows.Append($"{{\"id\":{json.Quote(id)},\"supported\":false,\"available\":false,\"permitted\":false,\"ready\":false}}");
+    }
+    let list = string.From(move rows);
+    var modules = ListBuilder<string>();
+    foreach (let name in builtin.Modules()) { modules.Add("std." + name); }
+    let names = json.Strings(List<string>.From(move modules));
+    let tool = fs.FileDigest(env.ExecutablePath()?(Fault.Environment))?(Fault.Read);
+    return "{\"schema\":\"lite.capabilities/1\",\"toolchain\":\"0.8.0\",\"platform\":\"windows-x64\",\"protocols\":[\"cli/1\",\"cli/2\",\"agent/1\"]," +
+           $"\"compiler\":\"sha256:{tool}\",\"modules\":{names},\"nativeInputsPresent\":{native},\"operations\":[{list}]}}";
+}

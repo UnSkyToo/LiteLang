@@ -478,7 +478,7 @@ fn declarations<'a>(program: &'a Program, facts: &'a Facts) -> Planner<'a> {
             );
         }
     }
-    let mut option = crate::parser::parse(include_str!("../std/option.lite"))
+    let mut option = crate::parser::parse(include_str!("../tests/fixtures/v07/std/option.lite"))
         .expect("trusted Option syntax")
         .enums
         .remove(0);

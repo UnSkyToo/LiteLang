@@ -1,0 +1,3 @@
+mutable type Count { mut int Value; }
+void Add(mut Count n) { n.Value += 1; }
+int Main() { let n = Count(1); Add(mut n); return n.Value; }

@@ -1,0 +1,173 @@
+import std.json;
+
+// Neither a change constraint nor a historical response conveys permission.
+pub type Constraints {
+    pub constructor;
+    pub bool? AllowPublicChange;
+    pub bool? PreserveBehavior;
+}
+
+pub type Plan {
+    pub constructor;
+    pub string Intent;
+    pub string Subject;
+    pub Constraints? Constraints;
+}
+
+pub type Verify {
+    pub constructor;
+    pub string Baseline;
+    pub string Patch;
+    pub string Profile;
+    pub string? Expected;
+}
+
+pub enum Task { PlanTask(Plan), VerifyTask(Verify) }
+
+bool Profile(string value) {
+    return value == "quick" || value == "standard" || value == "full";
+}
+
+bool IntentKnown(string value) {
+    return value == "rename" || value == "implement" || value == "fix" || value == "change-signature";
+}
+
+bool? OptionalFlag(json.Value v) throws json.Error {
+    if (v.Kind == "missing") { return None; }
+    return Some(v.AsBool()?);
+}
+
+void Budget(mut json.Writer out, int? limit) throws json.Error {
+    if (let size = limit) {
+        if (size < 1) { throw FieldError("/budget/maxResponseBytes", "budget"); }
+        out.Field("budget")?;
+        out.BeginObject()?;
+        Number(mut out, "maxResponseBytes", size)?;
+        out.EndObject()?;
+    }
+}
+
+pub type AgentRequest : Record {
+    pub constructor;
+    pub string RequestId;
+    pub string Project;
+    pub string Targets;
+    pub int? MaxResponseBytes;
+    pub Task Action;
+
+    pub void Encode(mut json.Writer out) throws json.Error {
+        match (this.Action) {
+            Task.PlanTask(p) => {
+                Budget(mut out, this.MaxResponseBytes)?;
+                if (let c = p.Constraints) {
+                    out.Field("constraints")?;
+                    out.BeginObject()?;
+                    if (let allow = c.AllowPublicChange) { Flag(mut out, "allowPublicChange", allow)?; }
+                    if (let keep = c.PreserveBehavior) { Flag(mut out, "preserveBehavior", keep)?; }
+                    out.EndObject()?;
+                }
+                if (!IntentKnown(p.Intent)) { throw FieldError("/intent", "intent"); }
+                Required(mut out, "intent", p.Intent)?;
+                Text(mut out, "operation", "task.plan")?;
+            }
+            Task.VerifyTask(v) => {
+                Required(mut out, "baseline", v.Baseline)?;
+                Budget(mut out, this.MaxResponseBytes)?;
+                if (let expected = v.Expected) { Required(mut out, "expected", expected)?; }
+                Text(mut out, "operation", "task.verify")?;
+                Required(mut out, "patch", v.Patch)?;
+                if (!Profile(v.Profile)) { throw FieldError("/profile", "profile"); }
+                Text(mut out, "profile", v.Profile)?;
+            }
+        }
+        Required(mut out, "project", this.Project)?;
+        Required(mut out, "requestId", this.RequestId)?;
+        Text(mut out, "schema", "lite.task/1")?;
+        match (this.Action) {
+            Task.PlanTask(p) => { Required(mut out, "subject", p.Subject)?; }
+            Task.VerifyTask(_) => {}
+        }
+        Required(mut out, "targets", this.Targets)?;
+    }
+}
+
+pub string WriteAgentRequest(AgentRequest value, int maxBytes) throws json.Error {
+    return Line(value, maxBytes)?;
+}
+
+Task ReadAction(json.Value v) throws json.Error {
+    let op = Name(v, "operation")?;
+    if (op == "task.plan") {
+        Fields(v, ["budget", "constraints", "intent", "operation", "project", "requestId",
+            "schema", "subject", "targets"])?;
+        let c = v.Get("constraints");
+        var rules: Constraints? = None;
+        if (c.Kind != "missing") {
+            Fields(c, ["allowPublicChange", "preserveBehavior"])?;
+            rules = Some(Constraints(OptionalFlag(c.Get("allowPublicChange"))?,
+                OptionalFlag(c.Get("preserveBehavior"))?));
+        }
+        let intent = Name(v, "intent")?;
+        if (!IntentKnown(intent)) { throw Invalid(v.Get("intent"), "intent"); }
+        return Task.PlanTask(Plan(intent, Name(v, "subject")?, rules));
+    }
+    if (op == "task.verify") {
+        Fields(v, ["baseline", "budget", "expected", "operation", "patch", "profile",
+            "project", "requestId", "schema", "targets"])?;
+        let profile = Name(v, "profile")?;
+        if (!Profile(profile)) { throw Invalid(v.Get("profile"), "profile"); }
+        var expected: string? = None;
+        if (v.Get("expected").Kind != "missing") { expected = Some(Name(v, "expected")?); }
+        return Task.VerifyTask(Verify(Name(v, "baseline")?, Name(v, "patch")?, profile, expected));
+    }
+    throw Invalid(v.Get("operation"), "operation");
+}
+
+pub AgentRequest ReadAgentRequest(json.Value v) throws json.Error {
+    Version(v, "lite.task/1")?;
+    let action = ReadAction(v)?;
+    var maxBytes: int? = None;
+    let b = v.Get("budget");
+    if (b.Kind != "missing") {
+        Fields(b, ["maxResponseBytes"])?;
+        let size = (b.Require("maxResponseBytes")?).AsInt()?;
+        if (size < 1) { throw Invalid(b.Get("maxResponseBytes"), "budget"); }
+        maxBytes = Some(size);
+    }
+    return AgentRequest(Name(v, "requestId")?, Name(v, "project")?, Name(v, "targets")?,
+        maxBytes, action);
+}
+
+// Open response envelope. Keep the entire immutable document, including
+// operation-specific extensions. Only the validating factory can build it.
+pub type AgentResponse {
+    pub string? RequestId;
+    pub string Operation;
+    pub string Status;
+    pub json.Value Document;
+}
+
+pub AgentResponse ReadAgentResponse(json.Value v) throws json.Error {
+    Version(v, "lite.agent/1")?;
+    let status = Name(v, "status")?;
+    if (status != "completed" && status != "blocked" && status != "failed") {
+        throw Invalid(v.Get("status"), "status");
+    }
+    if (status == "failed" && v.Get("requestId").Kind == "missing") {
+        Name(v, "reason")?;
+        let eligible = v.Get("writeEligible");
+        if (eligible.Kind != "missing" && eligible.AsBool()?) { throw Invalid(eligible, "permission"); }
+        return AgentResponse(None, Name(v, "operation")?, status, v);
+    }
+    Shape(v.Require("workspace")?, "object")?;
+    Shape(v.Require("coverage")?, "object")?;
+    Shape(v.Require("page")?, "object")?;
+    Shape(v.Require("result")?, "object")?;
+    Shape(v.Require("verification")?, "object")?;
+    Shape(v.Require("nextActions")?, "array")?;
+    return AgentResponse(Some(Name(v, "requestId")?), Name(v, "operation")?, status, v);
+}
+
+pub string WriteAgentResponse(AgentResponse value, int maxBytes) throws json.Error {
+    return DocumentLine(value.Document, maxBytes)?;
+}

@@ -1,0 +1,1 @@
+int Main() { let s = "中"; return s.ByteAt(0).ToInt(); }

@@ -1,0 +1,2 @@
+const int Bad = ;
+int After() { return 1; }

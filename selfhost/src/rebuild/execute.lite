@@ -3,6 +3,7 @@ import std.env;
 import std.fs;
 import std.process;
 import json;
+import semantics.builtin;
 
 type Builder {
     path.Path Exe;
@@ -176,9 +177,9 @@ void Generate(Project p, path.Path stage, path.Path project, Builder tool, bool 
     let table = Resolve(project, p.Generated)?;
     fs.EnsureDirectory(Parent(table)?)?(Failure.Write);
     Launch(dir, "embed-log", exe, row.Get("sha256").Get("exe").Text,
-           ["std", path.ToString(table)], List<byte>(), 0, false)?;
-    Check(table, "34d30b63fc72262b4a4a70107e267590be0149c3e58aa4a7ac63f2f11655835b")?;
-    Recheck(dir, "std", p.Standard, "")?;
+           ["std", path.ToString(table), ..builtin.Modules()], List<byte>(), 0, false)?;
+    Check(table, p.TableDigest)?;
+    Recheck(dir, "std", p.Standard, "", "")?;
     Validate(build)?;
 }
 

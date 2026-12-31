@@ -1,0 +1,101 @@
+import std.io;
+import std.time;
+
+pub enum MeasureError { System(int) }
+
+u64 RawPeak() throws MeasureError;
+
+// The runner supplies a fresh process for each batch. Prepare outside Loop.
+// Reset inside Loop if the operation mutates state. Consume exactly once
+// per operation. A different answer in the same batch invalidates it.
+pub unique mutable type Context {
+    string Data;
+    int Limit;
+    mut int Started;
+    mut int Consumed;
+    mut int Answer;
+    mut bool Invalid;
+    mut bool Closed;
+    mut time.Instant? Start;
+    mut i64 Elapsed;
+
+    pub string Input() { return this.Data; }
+
+    pub mut bool Loop() {
+        if (this.Invalid || this.Closed || this.Started != this.Consumed) {
+            this.Invalid = true;
+            return false;
+        }
+        if (this.Started == 0) {
+            match (time.MonotonicNow()) {
+                Ok(now) => { this.Start = Some(now); }
+                Err(_) => { this.Invalid = true; return false; }
+            }
+        }
+        if (this.Started == this.Limit) {
+            this.Closed = true;
+            if (let start = this.Start) {
+                match (start.Elapsed()) {
+                    Ok(duration) => { this.Elapsed = duration.Nanoseconds; }
+                    Err(_) => { this.Invalid = true; }
+                }
+            }
+            return false;
+        }
+        this.Started += 1;
+        return true;
+    }
+
+    pub mut void Consume(int answer) {
+        if (this.Closed || this.Consumed >= this.Started ||
+            (this.Consumed > 0 && this.Answer != answer)) {
+            this.Invalid = true;
+            return;
+        }
+        this.Answer = answer;
+        this.Consumed += 1;
+    }
+}
+
+int Iterations(string text) {
+    if (text.ByteLength == 0 || text.ByteLength > 7 || text.ByteAt(0) == b'0') { return 0; }
+    var n = 0;
+    var i = 0;
+    while (i < text.ByteLength) {
+        let c = text.ByteAt(i);
+        if (c < b'0' || c > b'9') { return 0; }
+        n = n * 10 + (c - b'0');
+        i += 1;
+    }
+    if (n > 1048576) { return 0; }
+    return n;
+}
+
+pub Context Begin(List<string> args) {
+    var data = "";
+    var n = 0;
+    if (args.Count == 3 && args[0] != "") {
+        data = args[2];
+        n = Iterations(args[1]);
+    }
+    return Context(data, n, 0, 0, 0, n == 0, false, None, -1i64);
+}
+
+// Only the measured loop contributes to ns. Peak is the process high-water
+// mark at reporting time, including setup. The driver rejects extra output.
+pub int Finish(move Context b) {
+    if (b.Invalid || !b.Closed || b.Consumed != b.Limit || b.Elapsed < 0i64) { return 1; }
+    if (let start = b.Start) {
+        match (RawPeak()) {
+            Ok(peak) => {
+                let row = $"{{\"answer\":{b.Answer},\"frequency\":\"{start.Frequency()}\",\"ns\":\"{b.Elapsed}\",\"operations\":{b.Consumed},\"peak\":\"{peak}\"}}";
+                return match (io.WriteLine(row)) {
+                    Ok => match (io.FlushStdout()) { Ok => 0, Err(_) => 1 },
+                    Err(_) => 1
+                };
+            }
+            Err(_) => { return 1; }
+        }
+    }
+    return 1;
+}

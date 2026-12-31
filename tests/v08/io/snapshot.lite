@@ -1,0 +1,77 @@
+// X08 only. This format is never accepted as a compiler cache or lock.
+import std.binary;
+import std.fs;
+import std.path;
+
+unique mutable type ByteBuffer {
+    mut ListBuilder<byte> Data;
+
+    mut void Record(StringView value) {
+        this.Data.Clear();
+        binary.AppendU32LE(mut this.Data, 0x3154494cu32);
+        binary.AppendU64LE(mut this.Data, 0x0807060504030201u64);
+        binary.AppendI32LE(mut this.Data, value.ByteLength);
+        binary.AppendUtf8(mut this.Data, value);
+    }
+}
+
+int Save(path.Path file) throws fs.WriteError {
+    var writer = fs.BeginWrite(file, fs.WriteMode.CreateNew)?;
+    var buffer = ByteBuffer(ListBuilder<byte>());
+    buffer.Data.Reserve(23);
+    let capacity = buffer.Data.Capacity;
+    let text = "中😀";
+    var i = 0;
+    while (i < 4096) {
+        buffer.Record(text.ViewBytes(0, text.ByteLength));
+        if (buffer.Data.Capacity != capacity) { return 1; }
+        // A builder is not a stable view. Snapshot the 23 payload bytes.
+        let frozen = buffer.Data.ToList();
+        writer.WriteBytes(frozen[..])?;
+        i += 1;
+    }
+    fs.Commit(move writer)?;
+    print($"records={i} capacity={capacity} copied={i * 23}");
+    return 0;
+}
+
+bool Valid(ListView<byte> bytes) throws binary.FieldError {
+    var cursor = binary.NewCursor(23)?;
+    if (cursor.ReadU32LE(bytes)? != 0x3154494cu32 ||
+        cursor.ReadU64LE(bytes)? != 0x0807060504030201u64 ||
+        cursor.ReadTextLE(bytes, 7)? != "中😀") { return false; }
+    return cursor.Position() == bytes.Count;
+}
+
+bool Accept(ListView<byte> data) {
+    return match (Valid(data)) { Ok(valid) => valid, Err(_) => false };
+}
+
+int Check(path.Path file) throws fs.FsError {
+    // Independent 23-byte record repeated 4096 times. Streaming uses the
+    // fixed 65536-byte FileDigest scratch, not the whole-file copy below.
+    let expected = "a2421beb4f254b5355d0885ca6ea70dd18a132e10b4d8d80ddb7e1d698fef6f0";
+    if (fs.FileDigest(file)? != expected) { return 2; }
+    let bytes = fs.ReadBytes(file, 94208)?;
+    if (bytes.Count != 94208 || fs.BytesDigest(bytes[..])? != expected) { return 3; }
+    var i = 0;
+    while (i < bytes.Count) {
+        if (!Accept(bytes[i..i + 23])) { return 4; }
+        i += 23;
+    }
+    if (Accept(bytes[..22]) || Accept(bytes[..24]) || Accept(bytes[1..24])) { return 5; }
+    return 0;
+}
+
+int Main() {
+    match (path.Parse("records.bin")) {
+        Err(_) => { return 90; }
+        Ok(file) => {
+            match (Save(file)) {
+                Err(_) => { return 91; }
+                Ok(code) => { if (code != 0) { return code; } }
+            }
+            return match (Check(file)) { Ok(code) => code, Err(_) => 92 };
+        }
+    }
+}

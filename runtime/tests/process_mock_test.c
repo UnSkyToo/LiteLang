@@ -123,6 +123,23 @@ int wmain(int argc, wchar_t **argv) {
     spec.timeout_ms = 100;
     check_failure(&spec, KILL, LITE_PROCESS_CLEANUP);
     check_failure(&spec, REAP, LITE_PROCESS_CLEANUP);
+    // TerminateJobObject really executes. Simulate losing the confirmation
+    // and verify that neither timeout nor Cancel can report success.
+    for (int cancel = 0; cancel <= 1; ++cancel) {
+        mode = KILL;
+        injected = 0;
+        spec.timeout_ms = cancel ? 5000 : 100;
+        LiteResource slot = {0};
+        LiteChildResult out;
+        memset(&out, 0xa5, sizeof(out));
+        unsigned char saved[sizeof(out)];
+        memcpy(saved, &out, sizeof(saved));
+        assert(lite_process_start(&slot, &process_error, &spec));
+        int success = cancel ? lite_process_cancel(&out, &process_error, &slot)
+                             : lite_process_wait(&out, &process_error, &slot);
+        assert(!success && !slot.handle && injected && !memcmp(saved, &out, sizeof(out)));
+        assert(process_error.stage == LITE_PROCESS_CLEANUP && process_error.code == ERROR_GEN_FAILURE);
+    }
     assert(GetProcessHandleCount(GetCurrentProcess(), &after));
     printf("handles before=%lu after=%lu\n", before, after);
     assert(before == after);

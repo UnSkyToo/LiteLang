@@ -1,0 +1,198 @@
+import inspect;
+import json;
+import semantics.check;
+import semantics.source;
+import std.fs;
+import workspace;
+
+type Summary {
+    Graph Graph;
+    string Inventory;
+    string Diagnostics;
+    bool Complete;
+    Dictionary<string,Fact> Facts;
+}
+
+Summary Analyze(workspace.Snapshot snap, Policy policy, MatchMap map, bool detail) {
+    let w = check.Analyze(snap.Project, false, false);
+    var facts = DictionaryBuilder<string,Fact>();
+    let graph = AnalyzeGraph(snap, w, policy, mut facts);
+    if (detail) { Uses(snap, w, map, mut facts); }
+    var modules = SetBuilder<string>();
+    var files = ListBuilder<string>();
+    var i = 0;
+    foreach (let file in snap.Project.Files) {
+        modules.Add(file.Module);
+        let unit = $"\"file\":{Q(file.Path)},\"module\":{Q(file.Module)},\"targets\":{json.Strings(file.Targets)}";
+        files.Add($"{{{unit},\"digest\":{Q(workspace.InputDigest(snap,i))}}}");
+        i += 1;
+    }
+    let coverage = check.ViewCoverageOf(w);
+    let valid = check.ViewValid(w);
+    let complete = valid && !coverage.Failed && !check.ViewTruncated(w) && check.ViewIssueCount(w) == 0 &&
+                   snap.Complete && graph.Missing == 0 && graph.Unknown == 0 && graph.Unresolved == 0 && coverage.Blocked == 0;
+    let project = $"\"content\":{Q(snap.Content)},\"targets\":{json.Strings(snap.Project.Targets)},\"modules\":{modules.Count}";
+    let deps = $"\"importCount\":{check.ViewImportCount(w)},\"directCount\":{graph.Direct},\"missingImports\":{graph.Missing}";
+    let calls = check.ViewEdgeCount(w) - graph.Address - graph.Unresolved - graph.LinkOnly;
+    let effects = $"\"callEdges\":{calls},\"addressEdges\":{graph.Address},\"linkOnlyEdges\":{graph.LinkOnly},\"unknownEffects\":{graph.Unknown},\"unresolvedCalls\":{graph.Unresolved}";
+    let status = $"\"valid\":{valid},\"complete\":{complete},\"truncated\":{check.ViewTruncated(w)},\"blocked\":{coverage.Blocked}";
+    let units = $"\"files\":{Join(move files)},\"missing\":{json.Strings(snap.Missing)},\"instances\":{check.ViewInstanceCount(w)}";
+    let inventory = $"{{{project},{deps},{effects},{status},{units}}}";
+    return Summary(graph, inventory, inspect.Diagnostics(snap, w, false), complete, Dictionary<string,Fact>.From(move facts));
+}
+
+type Verdict { string Text; int Status; }
+type Review { string Fields; bool Failed; }
+
+Review ReviewPolicy(Policy policy, Summary? previous, Summary current, List<string> targets) {
+    var old = Dictionary<string,Finding>();
+    var complete = false;
+    if (let base = previous) { old = base.Graph.Findings; complete = base.Complete; }
+    let now = current.Graph.Findings;
+    var issues = ListBuilder<string>();
+    var resolved = ListBuilder<string>();
+    var exceptions = ListBuilder<string>();
+    var failed = false;
+    foreach (let item in now) {
+        let prior = old.ContainsKey(item.Key);
+        var waived = false;
+        if (let note = policy.Exceptions.TryGet(item.Key)) {
+            waived = prior && complete && note.Review == "while_present";
+        }
+        let blocks = !waived && !(prior && item.Value.Cycle && complete);
+        if (blocks) { failed = true; }
+        issues.Add($"{{{item.Value.Row},\"new\":{!prior},\"waived\":{waived},\"blocking\":{blocks}}}");
+    }
+    foreach (let entry in old) {
+        if (now.ContainsKey(entry.Key) || !current.Complete || !Has(targets, entry.Value.Target)) { continue; }
+        resolved.Add($"{{{entry.Value.Row}}}");
+    }
+    foreach (let waiver in policy.Exceptions) {
+        var state = "unknown";
+        if (let before = old.TryGet(waiver.Key)) {
+            if (complete && current.Complete && Has(targets, before.Target)) {
+                state = "active";
+                if (!now.ContainsKey(waiver.Key)) { state = "stale"; }
+            }
+        } else if (complete) { state = "unmatched"; }
+        let note = waiver.Value;
+        if (note.Review == "expired") {
+            state = "expired";
+        }
+        if (state != "active") { failed = true; }
+        exceptions.Add($"{{\"key\":{waiver.Key},\"state\":{Q(state)},\"exception\":{note.Row}}}");
+    }
+    let result = $"\"findings\":{Join(move issues)},\"resolved\":{Join(move resolved)},\"exceptions\":{Join(move exceptions)}";
+    return Review(result, failed);
+}
+
+string Digest(string? text) throws source.SourceError {
+    if (let value = text) {
+        match (fs.TextDigest(value)) {
+            Ok(digest) => { return Q(digest); }
+            Err(_) => { throw source.SourceError.Failure("policy digest failed"); }
+        }
+    }
+    return "null";
+}
+
+string Changed(workspace.Snapshot base, workspace.Snapshot snap) {
+    var before = DictionaryBuilder<string,string>();
+    var after = SetBuilder<string>();
+    var rows = ListBuilder<string>();
+    var i = 0;
+    foreach (let f in base.Project.Files) { before.Add(f.Path, workspace.InputDigest(base, i)); i += 1; }
+    i = 0;
+    foreach (let f in snap.Project.Files) {
+        if (before.TryGet(f.Path) != Some(workspace.InputDigest(snap, i))) { rows.Add(f.Path); }
+        after.Add(f.Path);
+        i += 1;
+    }
+    foreach (let pair in before) { if (!after.Contains(pair.Key)) { rows.Add(pair.Key); } }
+    let manifest = base.ManifestText != snap.ManifestText;
+    if (manifest) { rows.Add(snap.Entry); }
+    let files = List<string>.From(move rows);
+    var touched = SetBuilder<string>();
+    // Both closures count, including a dependency that disappears entirely.
+    foreach (let view in [base,snap]) {
+        foreach (let file in view.Project.Files) {
+            if (!manifest && !Has(files, file.Path)) { continue; }
+            foreach (let target in file.Targets) { touched.Add(target); }
+        }
+    }
+    var predicted = ListBuilder<string>();
+    foreach (let name in touched) { predicted.Add(name); }
+    let targets = json.Strings(List<string>.From(move predicted));
+    return $"{json.Strings(files)},\"predictedTargets\":{targets},\"skippedTests\":0";
+}
+
+type Delta { string Fields; bool Ambiguous; bool Risk; }
+Delta Compare(Summary a, Summary b) {
+    var rows = ListBuilder<string>();
+    var ambiguous = ListBuilder<string>();
+    var risk = false;
+    foreach (let entry in a.Facts) {
+        let prior = entry.Value;
+        if (let same = b.Facts.TryGet(entry.Key)) {
+            if (!prior.Ambiguous && !same.Ambiguous && same.Value == prior.Value) { continue; }
+        }
+        let key = $"\"kind\":{Q(prior.Kind)},\"subject\":{Q(prior.Subject)}";
+        if (prior.Ambiguous) { ambiguous.Add(Q(entry.Key)); continue; }
+        if (let next = b.Facts.TryGet(entry.Key)) {
+            if (next.Ambiguous) { ambiguous.Add(Q(entry.Key)); continue; }
+            let sites = $"\"oldSite\":{prior.At},\"site\":{next.At}";
+            rows.Add($"{{{key},\"change\":\"changed\",{sites},\"before\":{prior.Value},\"after\":{next.Value}}}");
+        } else {
+            rows.Add($"{{{key},\"change\":\"removed\",\"oldSite\":{prior.At},\"before\":{prior.Value}}}");
+        }
+        if (prior.Kind == "api") { risk = true; }
+    }
+    foreach (let entry in b.Facts) {
+        if (a.Facts.ContainsKey(entry.Key)) { continue; }
+        let next = entry.Value;
+        if (next.Ambiguous) { ambiguous.Add(Q(entry.Key)); continue; }
+        let key = $"\"kind\":{Q(next.Kind)},\"subject\":{Q(next.Subject)}";
+        rows.Add($"{{{key},\"change\":\"added\",\"site\":{next.At},\"after\":{next.Value}}}");
+    }
+    let uncertain = ambiguous.Count > 0;
+    let fields = $"\"changes\":{Join(move rows)},\"ambiguous\":{Join(move ambiguous)},\"publicRisk\":{risk}";
+    return Delta(fields, uncertain, risk);
+}
+
+Verdict Report(Request r, workspace.Snapshot base, workspace.Snapshot snap, Controls old, Controls controls,
+               Policy policy, Summary? previous, Summary now, int unmatched) throws source.SourceError {
+    let review = ReviewPolicy(policy, previous, now, snap.Project.Targets);
+    let arch = old.Arch != controls.Arch;
+    let quality = old.Quality != controls.Quality;
+    let targets = json.Strings(base.Project.Targets) != json.Strings(snap.Project.Targets);
+    var failed = review.Failed || !now.Complete || arch || quality || targets;
+    var comparison = "";
+    var publicRisk = false;
+    if (let prior = previous) {
+        let difference = Compare(prior, now);
+        publicRisk = difference.Risk;
+        let info = $"\"baseline\":{prior.Inventory},\"baselineDiagnostics\":{prior.Diagnostics}";
+        let files = $"\"changedFiles\":{Changed(base,snap)},\"editedRegions\":{unmatched},\"targetsChanged\":{targets}";
+        comparison = $",{info},{files},{difference.Fields}";
+        if (!prior.Complete || difference.Ambiguous || (r.Command == "api" && difference.Risk)) { failed = true; }
+    }
+    let graph = now.Graph;
+    let imports = $"\"imports\":{graph.Imports},\"paths\":{graph.Paths},\"calls\":{graph.Calls},\"publicTypes\":{graph.PublicTypes}";
+    let before = $"\"approvedArch\":{Digest(old.Arch)?},\"approvedQuality\":{Digest(old.Quality)?}";
+    let after = $"\"arch\":{Digest(controls.Arch)?},\"quality\":{Digest(controls.Quality)?}";
+    let rules = $"\"policy\":{{{before},{after},\"archChanged\":{arch},\"qualityChanged\":{quality}}}";
+    let result = $"\"inventory\":{now.Inventory},\"diagnostics\":{now.Diagnostics},{imports},{review.Fields}";
+    let limits = "\"behavior\":\"not_run\",\"externalConsumers\":\"not_run\",\"abi\":\"not_assessed\",\"protocol\":\"not_run\"";
+    var extra = "";
+    if (r.Command == "quality") {
+        let evidence = $"\"analysisComplete\":{now.Complete},\"architectureBlocked\":{review.Failed},\"publicReview\":{publicRisk}";
+        let governance = $"\"policyReview\":{arch || quality},\"targetReview\":{targets}";
+        let missing = ["runtime", "coverage", "behavior", "contracts", "mutation", "stability", "resources", "performance"];
+        extra = $",\"quality\":{{{evidence},{governance}}},\"release\":\"blocked\",\"gaps\":{json.Strings(missing)}";
+        failed = true;
+    }
+    var status = 0;
+    if (failed) { status = 1; }
+    let header = $"\"schema\":\"lite.quality/1\",\"command\":{Q(r.Command)},\"ok\":{!failed},\"staticOnly\":true";
+    return Verdict($"{{{header},{rules},{result}{comparison},{limits}{extra}}}", status);
+}

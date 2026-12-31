@@ -1,0 +1,65 @@
+import std.statistics;
+
+bool Is(statistics.Ratio result, i64 num, i64 den, string unit) {
+    return result.Numerator == num && result.Denominator == den && result.Unit == unit;
+}
+
+int Check() throws statistics.Error {
+    // Differences in input order: -2, 1, 4, -10. Their sorted absolute
+    // distances from -1/2 are 3/2, 3/2, 9/2, 19/2.
+    let a: List<i64> = [100i64, 300i64, 200i64, 400i64];
+    let b: List<i64> = [98i64, 301i64, 204i64, 390i64];
+    let pairs = statistics.Paired(a[..], b[..], "ns")?;
+    if (pairs.Count != 4 || pairs.Min != -10i64 || pairs.Max != 4i64 || pairs.Sum != -7i64) { return 1; }
+    if (!Is(pairs.Mean, -7i64, 4i64, "ns")) { return 2; }
+    if (!Is(pairs.Median, -1i64, 2i64, "ns")) { return 3; }
+    if (!Is(pairs.Mad, 3i64, 1i64, "ns")) { return 4; }
+    if (a[1] != 300i64 || b[1] != 301i64) { return 5; }
+    let even: List<i64> = [10i64, 0i64, 2i64, 0i64, 1i64, 0i64];
+    let half = statistics.Summarize(even[..], "B")?;
+    if (!Is(half.Median, 1i64, 2i64, "B") || !Is(half.Mad, 1i64, 2i64, "B")) { return 6; }
+    let odd = statistics.Summarize(even[..3], "B")?;
+    if (!Is(odd.Median, 2i64, 1i64, "B") || !Is(odd.Mad, 2i64, 1i64, "B")) { return 7; }
+    let max = 9223372036854775807i64;
+    let min = -9223372036854775808i64;
+    let extremes: List<i64> = [min, max, 0i64, 1i64];
+    let big = statistics.Summarize(extremes[..], "ns")?;
+    if (big.Sum != 0i64 || !Is(big.Mad, max, 2i64, "ns")) { return 8; }
+    let single = statistics.Summarize(extremes[..1], "ns")?;
+    if (!Is(single.Median, min, 1i64, "ns") || !Is(single.Mad, 0i64, 1i64, "ns")) { return 9; }
+    if (!Is(statistics.PercentChange(6i64, 5i64)?, -50i64, 3i64, "%")) { return 10; }
+    if (!Is(statistics.PercentChange(max, 0i64)?, -100i64, 1i64, "%")) { return 11; }
+    if (!Is(statistics.BudgetDelta(5i64, 6i64, 1i64, 1i64, 4i64)?, -1i64, 4i64, "ns")) { return 12; }
+    if (!Is(statistics.BudgetDelta(5i64, 6i64, 2i64, 1i64, 4i64)?, -1i64, 1i64, "ns")) { return 13; }
+    if (!Is(statistics.BudgetDelta(max, max, 1i64, 25i64, 100i64)?, -max, 4i64, "ns")) { return 14; }
+    if (!Is(statistics.BudgetDelta(max, max, 1i64, max, max)?, -max, 1i64, "ns")) { return 15; }
+    match (statistics.Summarize(a[..0], "ns")) {
+        Ok(_) => { return 16; }
+        Err(e) => { if (e != statistics.Error.Empty) { return 17; } }
+    }
+    match (statistics.Paired(a[..2], b[..], "ns")) {
+        Ok(_) => { return 18; }
+        Err(e) => { if (e != statistics.Error.LengthMismatch) { return 19; } }
+    }
+    match (statistics.PercentChange(0i64, 5i64)) {
+        Ok(_) => { return 20; }
+        Err(e) => { if (e != statistics.Error.ZeroBaseline) { return 21; } }
+    }
+    match (statistics.Paired(extremes[..1], extremes[1..2], "ns")) {
+        Ok(_) => { return 22; }
+        Err(e) => { if (e != statistics.Error.Overflow(NumericError.Overflow)) { return 23; } }
+    }
+    match (statistics.Summarize(extremes[1..], "ns")) {
+        Ok(_) => { return 24; }
+        Err(e) => { if (e != statistics.Error.Overflow(NumericError.Overflow)) { return 25; } }
+    }
+    match (statistics.BudgetDelta(5i64, 6i64, 1i64, 1i64, 0i64)) {
+        Ok(_) => { return 26; }
+        Err(e) => { if (e != statistics.Error.InvalidArgument) { return 27; } }
+    }
+    return 0;
+}
+
+int Main() {
+    return match (Check()) { Ok(n) => n, Err(_) => 90 };
+}

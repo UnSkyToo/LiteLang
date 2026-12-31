@@ -1,0 +1,145 @@
+import std.env;
+import std.fs;
+import std.path;
+import std.json;
+import protocol;
+
+type Options {
+    string Project;
+    string Target;
+    string Exact;
+    string Input;
+    string Baseline;
+}
+
+Options Parse(List<string> args) throws Error {
+    if (args.Count == 0 || args[0] != "bench") { throw Error.Invalid("expected bench"); }
+    var opts = DictionaryBuilder<string, string>();
+    var i = 1;
+    while (i < args.Count) {
+        let key = args[i];
+        if (opts.ContainsKey(key)) { throw Error.Invalid($"duplicate {key}"); }
+        if (key == "--json") { opts.Add(key, "true"); }
+        else {
+            if (key != "--project" && key != "--target" && key != "--exact" &&
+                key != "--input" && key != "--baseline") {
+                throw Error.Invalid($"unknown argument {key}");
+            }
+            i += 1;
+            if (i == args.Count || args[i] == "") { throw Error.Invalid($"missing value for {key}"); }
+            opts.Add(key, args[i]);
+        }
+        i += 1;
+    }
+    let map = Dictionary<string, string>.From(move opts);
+    return Options(map.TryGet("--project") ?? "lite.toml", map.TryGet("--target") ?? "",
+        map.TryGet("--exact") ?? "", map.TryGet("--input") ?? "abcXYZ019-12345",
+        map.TryGet("--baseline") ?? "");
+}
+
+protocol.TestPlan Build(Session s, Options o) throws Error {
+    let compiler = Join(Parent(env.ExecutablePath()?(Error.Env))?, "lite.exe")?;
+    let manifest = path.Resolve(s.Home, path.Parse(o.Project)?(Error.Path))?(Error.Path);
+    let project = path.ToString(manifest);
+    let dir = path.ToString(Join(s.Dir, "build")?);
+    var args = ["test-plan", "--project", project, "--kind", "bench", "--build", dir, "--json"];
+    if (o.Target != "") {
+        args = ["test-plan", "--project", project, "--target", o.Target,
+            "--kind", "bench", "--build", dir, "--json"];
+    }
+    let reply = s.Invoke(compiler, args, "plan", true)?;
+    return protocol.ReadTestPlan(reply)?(Error.Json);
+}
+
+type Program {
+    path.Path Exe;
+    string Digest;
+    int Size;
+    string Snapshot;
+
+    void Verify() throws Error {
+        if (fs.FileDigest(this.Exe)?(Error.Read) != this.Digest) {
+            throw Error.Invalid("program changed");
+        }
+    }
+}
+
+pub bool Ordinary(json.Value config) {
+    return config.Get("profile").Text == "release" && config.Get("optimize").Text == "speed" &&
+        config.Get("platform").Text == "windows-x64" && config.Get("debug").Text == "none" &&
+        config.Get("emit").Text == "exe" && config.Get("linker").Text == "lld" &&
+        config.Get("no_gc").Raw() == "true" && config.Get("test_runtime").Raw() == "false" &&
+        config.Get("mir_opt").Text == "on" && config.Get("gc").Raw() == "false" &&
+        config.Get("coverage").Kind == "missing" && config.Get("allocation_probe").Kind == "missing";
+}
+
+pub bool OrdinaryRuntime(json.Value files) {
+    let rt = files.Get("rt");
+    return rt.Get("file").Kind == "string" && rt.Get("sha256").Text.ByteLength == 64 &&
+        files.Get("rt_test").Kind == "missing" && files.Get("gc_test").Kind == "missing" &&
+        files.Get("gc").Kind == "missing";
+}
+
+Program Load(path.Path dir, protocol.TestPlan plan, bool initial) throws Error {
+    let report = Document(Read(Join(dir, "build")?, "build.json")?)?;
+    var row = report;
+    if (report.Get("outputs").Kind == "array") {
+        if (report.Get("outputs").Count() != 1) { throw Error.Invalid("expected one build"); }
+        row = report.Get("outputs").At(0);
+    }
+    let generated = Join(Join(dir, "build")?, "generated")?;
+    let output = path.Resolve(generated, path.Parse(row.Get("output").Text)?(Error.Path))?(Error.Path);
+    let files = row.Get("toolchain").Get("files");
+    if (report.Get("ok").Raw() != "true" || report.Get("publication").Text != "published" ||
+        !Ordinary(row.Get("config")) || !OrdinaryRuntime(files) || path.ToString(output) != plan.Output) {
+        throw Error.Invalid("expected ordinary release build without probes");
+    }
+    let rt = files.Get("rt");
+    let library = path.Parse(rt.Get("file").Text)?(Error.Path);
+    if (path.FileName(library) != "lite_rt.lib" ||
+        (initial && fs.FileDigest(library)?(Error.Read) != rt.Get("sha256").Text)) {
+        throw Error.Invalid("invalid runtime identity");
+    }
+    let digest = row.Get("sha256").Get("exe").Text;
+    let exe = Join(dir, "program.exe")?;
+    if (initial) {
+        let file = path.Parse(plan.Output)?(Error.Path);
+        let data = fs.ReadBytes(file, 134217728)?(Error.Read);
+        fs.WriteBytes(exe, data[0..data.Count], fs.WriteMode.CreateNew)?(Error.Write);
+    }
+    if (fs.IsReparsePoint(exe)?(Error.Read)) { throw Error.Invalid("linked program"); }
+    let size = (fs.ReadBytes(exe, 134217728)?(Error.Read)).Count;
+    let program = Program(exe, digest, size, plan.Snapshot);
+    program.Verify()?;
+    return program;
+}
+
+string Identity(protocol.TestPlan plan, Options o) throws Error {
+    let host = env.Get("COMPUTERNAME")?(Error.Env) ?? "";
+    let cpu = env.Get("PROCESSOR_IDENTIFIER")?(Error.Env) ?? "";
+    if (host == "" || cpu == "") { throw Error.Invalid("missing host identity"); }
+    let names = $"[{json.Quote(plan.Project)},{json.Quote(plan.Target)},{json.Quote(o.Exact)}";
+    let values = $"{json.Quote(o.Input)},{json.Quote(host)},{json.Quote(cpu)}";
+    var selected = StringBuilder();
+    foreach (let item in plan.Cases) {
+        if (o.Exact == "" || o.Exact == item.Id) {
+            selected.Append($",{json.Quote(item.Id)},{json.Quote(item.Resource)}");
+        }
+    }
+    let rows = string.From(move selected);
+    return fs.TextDigest($"{names},{values},\"lite.bench-policy/1\"{rows}]")?(Error.Read);
+}
+
+Program Previous(path.Path root, string id, string key) throws Error {
+    let dir = Join(root, id)?;
+    if (fs.IsReparsePoint(dir)?(Error.Read)) { throw Error.Invalid("linked baseline"); }
+    let report = Document(Read(dir, "result.json")?)?;
+    let plan = protocol.ReadTestPlan(Document(Read(Join(dir, "plan")?, "stdout")?)?)?(Error.Json);
+    let program = Load(dir, plan, false)?;
+    if (report.Get("schema").Text != "lite.bench-run/1" || report.Get("runId").Text != id ||
+        report.Get("key").Text != key || report.Get("program").Text != program.Digest ||
+        report.Get("snapshot").Text != program.Snapshot || report.Get("cases").Count() == 0) {
+        throw Error.Invalid("incomparable baseline");
+    }
+    return program;
+}

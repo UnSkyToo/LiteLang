@@ -148,8 +148,11 @@ void InstDirect(mut World w, mut InstGraph g, InstScope scope, Invocation call, 
         kind = "dispatch";
         let receiver = InstSub(mut w, scope.Map, call.Receiver);
         if (w.Library && w.Kind(w.Types.Get(receiver).Def) == "type_parameter") {
-            // A public open contract does not choose a concrete provider.
-            g.Unresolved(scope.Frame, at);
+            // The contract identity is known, but its provider is still
+            // a library parameter. Preserve blocked instance effects and
+            // the API's conditional contracts. Only an unresolved function
+            // value belongs in the indirect-target diagnostic set.
+            g.Block(scope.Frame);
             return;
         }
         def = InstDispatch(mut w, scope, call, receiver);
@@ -272,6 +275,7 @@ int InstWalk(mut World w, mut InstGraph g, InstScope scope,
              mut DictionaryBuilder<int, int> env, ast.Node expr) {
     let kind = expr.Kind;
     let tree = scope.Tree;
+    if (kind == "Const") { return -1; }
     if (kind == "Call" || kind == "Shared") {
         return InstInvocation(mut w, mut g, scope, mut env, expr);
     }

@@ -20,7 +20,9 @@ World StartAnalysis(source.Project project, bool noGc, bool library) {
                  ListBuilder<Issue>(), ListBuilder<Instance>(), ListBuilder<CallEdge>(),
                  ListBuilder<Effect>(), 0, truncated, SetBuilder<IssueKey>(),
                  DictionaryBuilder<Site, int>(), false, DictionaryBuilder<Site, Ty>(), library, noGc, 0,
-                 DictionaryBuilder<int, int>(), DictionaryBuilder<int, HandleLimit>());
+                 DictionaryBuilder<int, int>(), DictionaryBuilder<int, HandleLimit>(),
+                 DictionaryBuilder<Site, string>(), DictionaryBuilder<int, string>(),
+                 DictionaryBuilder<int, int>(), ListBuilder<int>(), 0);
 }
 
 void IndexInput(mut World w) {
@@ -36,7 +38,9 @@ void IndexInput(mut World w) {
     while (i < w.Index.ProblemCount()) {
         let problem = w.Index.ProblemAt(i);
         if (problem.Code == "E0601") { missingImports = true; }
-        w.Error(Site(problem.File, problem.Start, problem.End), problem.Code, "source", Absent());
+        if (!MetadataIssue(mut w, i)) {
+            w.Error(Site(problem.File, problem.Start, problem.End), problem.Code, "source", Absent());
+        }
         i += 1;
     }
     if (missingImports) { CoreMissingImports(mut w); }

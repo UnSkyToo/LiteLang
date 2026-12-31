@@ -254,7 +254,7 @@ void ValidateLink(path.Path dir, bool gc, bool lines) throws Fault {
 // requires the exact image digest before it can be accepted.
 void CheckNativeVersion(path.Path native) throws Fault {
     let bytes = fs.ReadBytes(native, 134217728)?(Fault.Read);
-    if (!ContainsBytes(bytes, "native 0.7.0")) {
-        throw Fault.Invalid("expected native 0.7.0");
+    if (!ContainsBytes(bytes, "native 0.8.0")) {
+        throw Fault.Invalid("expected native 0.8.0");
     }
 }

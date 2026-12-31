@@ -1,0 +1,37 @@
+import std.test as testing;
+import std.env;
+import std.io;
+import std.path;
+import std.fs;
+import std.time;
+
+enum Error { Env(env.EnvError), Path(path.PathError), Write(fs.WriteError), Clock(time.Error), Out(io.OutputError) }
+
+// Give the independent reader a clock interval and the actual directory.
+// A single shared directory also makes CreateNew fail on the second case.
+void Probe(mut testing.Context t, int ms) throws Error {
+    let here = env.CurrentDirectory()?(Error.Env);
+    t.Equal(path.ToString(here), env.Get("TEMP")?(Error.Env) ?? "");
+    t.Equal(path.ToString(here), env.Get("TMP")?(Error.Env) ?? "");
+    t.Equal("", env.Get("TR_PRIVATE_SENTINEL")?(Error.Env) ?? "");
+    let marker = path.Join(here, "only-once")?(Error.Path);
+    fs.WriteUtf8(marker, "x", fs.WriteMode.CreateNew)?(Error.Write);
+    let before = (time.UtcNow()?(Error.Clock)).UnixNanoseconds()?(Error.Clock);
+    let start = time.MonotonicNow()?(Error.Clock);
+    let delay = time.Milliseconds(ms)?(Error.Clock);
+    while ((start.Elapsed()?(Error.Clock)).Nanoseconds < delay.Nanoseconds) {}
+    let after = (time.UtcNow()?(Error.Clock)).UnixNanoseconds()?(Error.Clock);
+    io.WriteLine($"{before} {after} {path.ToString(here)}")?(Error.Out);
+}
+
+case left(250)
+case right(120)
+test void Parallel(mut testing.Context t, int ms) throws Error { Probe(mut t, ms)?; }
+
+@Resource("db")
+case left(100)
+case right(100)
+test void Serial(mut testing.Context t, int ms) throws Error { Probe(mut t, ms)?; }
+
+@Resource("*")
+test void Exclusive(mut testing.Context t) throws Error { Probe(mut t, 50)?; }

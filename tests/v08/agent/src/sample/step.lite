@@ -1,0 +1,4 @@
+// 表示一个 UTF-8 区间。Next stays here.
+pub int Next(int value) {
+    return value + 1;
+}

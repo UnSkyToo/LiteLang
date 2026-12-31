@@ -1,0 +1,143 @@
+import std.env;
+import std.fs;
+import std.json;
+import std.path;
+import std.process;
+import std.random;
+import std.time;
+import protocol;
+
+// The plan never selects an executable. Only this binary's fixed child mode
+// is available, in a fresh working directory with no inherited variables.
+type Demo {
+    path.Path Plan;
+    string Digest;
+    path.Path Exe;
+    string Program;
+    u64 Seed;
+}
+
+Demo Load(path.Path file, string seed) throws Fault {
+    let text = fs.ReadUtf8(file, 4096)?(Fault.Read);
+    let root = json.Parse(text)?(Fault.Data);
+    let plan = protocol.ReadTestPlan(root)?(Fault.Data);
+    if (plan.Output != "" || plan.Project != "demo" || plan.Target != "codec" ||
+        plan.Snapshot != "demo-v1" || plan.Cases.Count != 1 ||
+        plan.Cases[0].Id != "demo/m/Echo" || plan.Cases[0].Kind != "test" ||
+        plan.Cases[0].Resource != "" || plan.Cases[0].RetrySafe) {
+        throw Fault.Invalid("plan_permission");
+    }
+    let exe = env.ExecutablePath()?(Fault.Env);
+    match (u64.Parse(seed)) {
+        Ok(n) => {
+            if (n.ToString() != seed) { throw Fault.Invalid("seed"); }
+            return Demo(file, fs.TextDigest(text)?(Fault.Read), exe, fs.FileDigest(exe)?(Fault.Read), n);
+        }
+        Err(_) => { throw Fault.Invalid("seed"); }
+    }
+}
+
+string Input(Demo demo, int index) throws Fault {
+    var sample = 0u64;
+    if (index == 1) { sample = 1u64; }
+    let id = random.Identity(random.Seed(demo.Seed), random.Purpose.Input, "demo", "m.Echo", "", "byte/1", sample);
+    let stream = random.Derive(id)?(Fault.Derive);
+    var rng = stream.Open();
+    let b = rng.NextByte();
+    let hex = "0123456789abcdef";
+    return $"{hex.CharAtByte(b / 16)}{hex.CharAtByte(b % 16)}";
+}
+
+string Manifest(Demo demo, int index, string hex) throws Fault {
+    let value = protocol.ReplayManifest("demo/m/Echo", "demo-v1", "codec 0.8.0", demo.Program,
+        demo.Digest, "echo/1", demo.Seed, index, "byte/1", hex);
+    return protocol.WriteReplayManifest(value, 4096)?(Fault.Data);
+}
+
+process.RunSpec Child(Demo demo, path.Path dir, List<string> args) {
+    return process.RunSpec(demo.Exe, args, dir, process.Environment.Explicit,
+        List<process.Variable>(), List<byte>(), 1048576, 1048576, 30000);
+}
+
+void Compare(process.RunResult child, string expected) throws Fault {
+    match (child.Termination) {
+        process.Termination.Exited(code) => {
+            if (code != 0) { throw Fault.Invalid($"child_exit {code}"); }
+        }
+        process.Termination.TimedOut => { throw Fault.Invalid("timeout"); }
+    }
+    if (child.Stdout.Truncated || child.Stderr.Truncated || child.Stderr.Total != 0 ||
+        child.Stdout.Bytes.Count != expected.ByteLength) { throw Fault.Invalid("child_output"); }
+    var i = 0;
+    while (i < expected.ByteLength) {
+        if (child.Stdout.Bytes[i] != expected.ByteAt(i)) { throw Fault.Invalid($"child_byte {i}"); }
+        i += 1;
+    }
+}
+
+string Result(string runId, int index, i64 ns, string hex) throws Fault {
+    let value = protocol.TestResult(runId, index + 1, "demo/m/Echo", "passed", "execute",
+        ns, 0, $"回声[{hex}]\n", "", false, true);
+    return protocol.WriteTestResult(value, 4096)?(Fault.Data);
+}
+
+string Execute(Demo demo, string runId, int index, string hex) throws Fault {
+    let directory = fs.CreateTempDirIn(env.CurrentDirectory()?(Fault.Env), "codec")?(Fault.Temp);
+    let spec = Child(demo, directory.Path(), ["echo", hex]);
+    let start = time.MonotonicNow()?(Fault.Clock);
+    let child = process.Run(spec)?(Fault.Program);
+    let elapsed = start.Elapsed()?(Fault.Clock);
+    fs.CloseTempDir(move directory)?(Fault.Temp);
+    Compare(child, $"回声[{hex}]\n")?;
+    return Result(runId, index, elapsed.Nanoseconds, hex)?;
+}
+
+string Summary(string runId, string hz, string digest) {
+    return $"{{\"clock\":\"QPC\",\"count\":2,\"digest\":\"{digest}\",\"frequencyHz\":\"{hz}\",\"runId\":\"{runId}\",\"schema\":\"lite.codec-summary/1\"}}\n";
+}
+
+string Run(Demo demo, path.Path file) throws Fault {
+    let now = time.UtcNow()?(Fault.Clock);
+    let ns = now.UnixNanoseconds()?(Fault.Clock);
+    let runId = fs.TextDigest($"{demo.Program}/{demo.Digest}/{demo.Seed.ToString()}/{ns.ToString()}")?(Fault.Read);
+    let clock = time.MonotonicNow()?(Fault.Clock);
+    if (clock.Source() != "QPC") { throw Fault.Invalid("clock_source"); }
+    var body = StringBuilder();
+    var i = 0;
+    while (i < 2) {
+        let hex = Input(demo, i)?;
+        body.Append(Manifest(demo, i, hex)?);
+        body.Append(Execute(demo, runId, i, hex)?);
+        i += 1;
+    }
+    let events = string.From(move body);
+    let digest = fs.TextDigest(events)?(Fault.Read);
+    let report = $"{events}{Summary(runId, clock.Frequency().ToString(), digest)}";
+    Publish(file, report)?;
+
+    // Start a one-byte reader while the host independently reads 23-byte chunks.
+    let args = ["inspect", path.ToString(demo.Plan), demo.Seed.ToString(), path.ToString(file)];
+    let spec = Child(demo, env.CurrentDirectory()?(Fault.Env), args);
+    let reader = process.Start(spec)?(Fault.Program);
+    let observed = ReadReport(file, 23)?;
+    let child = process.Wait(move reader)?(Fault.Program);
+    let verdict = Check(demo, observed)?;
+    Compare(child.Result, verdict)?;
+    if (child.Cancelled || fs.FileDigest(file)?(Fault.Read) != fs.TextDigest(report)?(Fault.Read)) {
+        throw Fault.Invalid("readback");
+    }
+    return verdict;
+}
+
+string Replay(Demo demo, path.Path file) throws Fault {
+    let rows = ReadReport(file, 7)?;
+    let verdict = Check(demo, rows)?;
+    var i = 0;
+    while (i < 2) {
+        let original = protocol.ReadReplayManifest(rows[i * 2])?(Fault.Data);
+        let actual = Execute(demo, "replay", i, original.InputHex)?;
+        if (actual == "") { throw Fault.Invalid("empty_result"); }
+        i += 1;
+    }
+    return verdict;
+}

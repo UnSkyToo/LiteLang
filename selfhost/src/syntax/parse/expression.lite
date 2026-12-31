@@ -3,7 +3,7 @@ import syntax.ast;
 bool StartsValue(Parser p) {
     if (p.Done()) { return false; }
     if (p.Current.Kind != "symbol" && p.Current.Kind != "word") { return true; }
-    return p.HasName() || p.At("(") || p.At("-") || p.At("!") || p.At("[") ||
+    return p.HasName() || p.At("(") || p.At("-") || p.At("!") || p.At("~") || p.At("[") ||
            p.At("{") || p.At("shared") || p.At("match") || p.At("true") ||
            p.At("false") || p.At("null");
 }
@@ -13,17 +13,32 @@ int Power(Parser p) {
     if (p.At("||")) { return 2; }
     if (p.At("&&")) { return 3; }
     if (p.At("==") || p.At("!=")) { return 4; }
+    // Keep angle tokens separate in the scanner. Only an infix expression
+    // combines an adjacent pair, never a type argument list or a gap.
+    if (p.At("<") || p.At(">")) {
+        let next = Peek(p);
+        if (next.At.Start == p.Current.At.End && Spells(p.Source, next, p.Text())) { return 9; }
+    }
     if (p.At("<") || p.At("<=") || p.At(">") || p.At(">=")) { return 5; }
-    if (p.At("+") || p.At("-")) { return 6; }
-    if (p.At("*") || p.At("/") || p.At("%")) { return 7; }
+    if (p.At("|")) { return 6; }
+    if (p.At("^")) { return 7; }
+    if (p.At("&")) { return 8; }
+    if (p.At("+") || p.At("-")) { return 10; }
+    if (p.At("*") || p.At("/") || p.At("%")) { return 11; }
     return 0;
 }
 
-// The syntax layer accepts signed-64-bit magnitudes. Keep the decimal
-// spelling so the checker can distinguish 2147483648 from -2147483648.
+// Preserve the historical parser diagnostic for plain decimal literals.
+// Typed and based integers keep their exact source spelling until checking.
 bool TooLarge(string digits) {
     let limit = "9223372036854775807";
     if (digits.ByteLength < limit.ByteLength) { return false; }
+    var index = 0;
+    while (index < digits.ByteLength) {
+        let c = digits.ByteAt(index);
+        if (c < b'0' || c > b'9') { return false; }
+        index += 1;
+    }
     var first = 0;
     while (first < digits.ByteLength && digits.ByteAt(first) == b'0') { first += 1; }
     let count = digits.ByteLength - first;
@@ -233,10 +248,10 @@ ast.NodeId Prefix(mut Parser p, int depth) {
         let location = p.Since(start);
         return p.Tree.AddSyntax(inner with { Location = location });
     }
-    if (p.At("-") || p.At("!")) {
+    if (p.At("-") || p.At("!") || p.At("~")) {
         let op = p.Text();
         p.Advance();
-        let operand = Expression(mut p, depth + 1, 8);
+        let operand = Expression(mut p, depth + 1, 12);
         return p.ThroughLast(ast.NodeKind.UnaryNode, start, [ast.Edge("operand", operand)], op);
     }
     if (p.Eat("shared")) {
@@ -369,8 +384,12 @@ ast.NodeId Expression(mut Parser p, int depth, int minimum) {
         let power = Power(p);
         let height = p.Deepest + 1;
         if (power >= minimum) {
-            let text = p.Text();
+            var text = p.Text();
             p.Advance();
+            if (power == 9) {
+                text = text + text;
+                p.Advance();
+            }
             var next = power + 1;
             if (power == 1) { next = power; }
             let right = Expression(mut p, depth + 1, next);

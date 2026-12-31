@@ -2,6 +2,16 @@
 
 LiteLang 的目标是生成原生程序，保留 C# 风格的表达便利，重视执行性能和部署体积。我们从以 AI 为主的开发过程出发，先讨论能观察到的行为，允许语法随原型演进。
 
+## v0.8.0 · AI 自主开发与持续自举（已批准，实施中）
+
+**[先看交付目标与实施边界](design/v0.8.0/README.md)。** [决策 0079](decisions/0079-ai-maintenance-release-scope.md)记录八项方向。[范围矩阵](design/v0.8.0/scope.md)区分正式交付、实验和后续版本。[集成记录](experiments/v0.8.0-integration.md)单列实际起点、实测与缺口。当前正式版仍为 v0.7.0。
+
+| 审阅问题 | 入口 |
+|---|---|
+| 哪些新语法、数据能力和验证工具进入本版 | [语言与派生](design/v0.8.0/language.md) · [标准库](design/v0.8.0/library.md) · [测试与基准](design/v0.8.0/testing.md) |
+| 新会话怎样理解、修改、复核真实编译器 | [离线知识](design/v0.8.0/knowledge.md) · [Agent 协议](design/v0.8.0/agent.md) · [工程维护](design/v0.8.0/quality.md) · [AI 评估](design/v0.8.0/ai-evaluation.md) |
+| 怎样持续自举、拆分工作和判定交付 | [整合契约](design/v0.8.0/integration.md) · [M0–M7 分工](design/v0.8.0/implementation.md) · [A01–A64 与 X01–X12](design/v0.8.0/acceptance.md) |
+
 ## v0.7.0 · 完整自举与默认工具链（已实现，Windows x64）
 
 **[先看六目标工具链](design/v0.7.0/README.md)。** [决策 0078](decisions/0078-self-hosting-release-scope.md)选定方案 B，汇总 0051–0077 的[交付与分期](design/v0.7.0/scope.md)。见[Windows x64 交接记录](experiments/v0.7.0-windows-x64.md)、[离线复建](design/v0.7.0/rebuild.md)和[迁移与回退](design/v0.7.0/migration.md)。

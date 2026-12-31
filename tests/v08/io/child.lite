@@ -1,0 +1,48 @@
+import std.env;
+import std.path;
+import std.process;
+
+process.RunSpec Spec(path.Path tool, path.Path cwd, string arg, int timeout) {
+    return process.RunSpec(tool, [arg], cwd, process.Environment.Explicit,
+                           List<process.Variable>(), List<byte>(), 32, 32, timeout);
+}
+
+int Check(path.Path tool, path.Path cwd) throws process.ProcessError {
+    var slow = process.Start(Spec(tool, cwd, "slow", 10000))?;
+    var failure = process.Start(Spec(tool, cwd, "fail", 5000))?;
+    match (slow.Poll(-1)) { Ok(_) => { return 1; } Err(_) => {} }
+    if (!failure.Poll(5000)?) { return 2; }
+    let first = process.Cancel(move failure)?;
+    if (first.Cancelled) { return 3; }
+    match (first.Result.Termination) {
+        process.Termination.Exited(code) => { if (code != 23) { return 4; } }
+        process.Termination.TimedOut => { return 5; }
+    }
+    if (slow.Poll(0)?) { return 6; }
+    let second = process.Cancel(move slow)?;
+    if (!second.Cancelled) { return 7; }
+    let last = process.Start(Spec(tool, cwd, "slow", 100))?;
+    let third = process.Wait(move last)?;
+    if (third.Cancelled) { return 8; }
+    return match (third.Result.Termination) {
+        process.Termination.Exited(_) => 9,
+        process.Termination.TimedOut => 0
+    };
+}
+
+int Main(List<string> args) {
+    if (args.Count > 0) {
+        if (args[0] == "fail") { return 23; }
+        if (args[0] != "slow") { return 25; }
+        // Use a process-local wait loop. The parent must enforce its deadline.
+        while (args.Count > 0) {}
+        return 24;
+    }
+    return match (env.ExecutablePath()) {
+        Err(_) => 90,
+        Ok(exe) => match (env.CurrentDirectory()) {
+            Err(_) => 91,
+            Ok(cwd) => match (Check(exe, cwd)) { Err(_) => 92, Ok(code) => code }
+        }
+    };
+}

@@ -1,0 +1,4 @@
+@Derive(EnumName)
+@Derive(EnumName)
+enum State { Cold, Hot }
+int Main() { return 0; }

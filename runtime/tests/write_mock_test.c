@@ -152,6 +152,90 @@ static void collision(LitePath file) {
     injection = NORMAL;
 }
 
+static void reports(LitePath file) {
+    LiteResource writer;
+    LiteWriteError error;
+    LiteFinish finish;
+    LiteProgress step;
+    int32_t replace = WRITE_REPLACE;
+    char data[] = "AB";
+    LiteListView view = {data, 2};
+    assert(lite_fs_begin_write(&writer, &error, &file, &replace));
+    injection = SHORT_WRITE;
+    lite_fs_write(&step, &writer, &view);
+    assert(step.written == 1 && !step.code);
+    lite_fs_write(&step, &writer, &(LiteListView){data + 1, 1});
+    assert(step.written == 1 && !step.code);
+    assert(lite_fs_flush(&error, &writer));
+    expect_content(file, "old");
+    memcpy(data, "CD", 2);
+    assert(lite_fs_write_bytes(&error, &writer, &view));
+    injection = CLOSE_ERROR;
+    lite_fs_commit_report(&finish, &writer);
+    assert(finish.state == WRITE_PUBLISHED && !finish.code && !finish.stage);
+    assert(finish.cleanup_code == ERROR_INVALID_HANDLE && !writer.handle);
+    expect_content(file, "ABCD");
+
+    assert(lite_fs_begin_write(&writer, &error, &file, &replace));
+    calls = 0;
+    injection = PARTIAL;
+    lite_fs_write(&step, &writer, &view);
+    assert(step.written == 1 && !step.code);
+    lite_fs_write(&step, &writer, &(LiteListView){data + 1, 1});
+    assert(!step.written && step.code == ERROR_DISK_FULL);
+    injection = CLEANUP_ERROR;
+    lite_fs_commit_report(&finish, &writer);
+    assert(!finish.state && finish.stage == WRITE_DATA && finish.code == ERROR_DISK_FULL);
+    assert(finish.cleanup_code == ERROR_ACCESS_DENIED && !writer.handle);
+    expect_content(file, "ABCD");
+
+    assert(lite_fs_begin_write(&writer, &error, &file, &replace));
+    injection = FLUSH_ERROR;
+    assert(!lite_fs_flush(&error, &writer) && error.stage == WRITE_FLUSH);
+    injection = NORMAL;
+    lite_fs_commit_report(&finish, &writer);
+    assert(!finish.state && finish.stage == WRITE_FLUSH && finish.code && !finish.cleanup_code);
+    expect_content(file, "ABCD");
+
+    LiteResource reader;
+    LiteFsError read_error;
+    LiteStreamError stream_error;
+    LiteChunk chunk = {0};
+    int32_t limit = 0;
+    assert(lite_fs_open_reader(&reader, &read_error, &file));
+    assert(!lite_fs_read_chunk(&chunk, &stream_error, &reader, &limit));
+    assert(!chunk.bytes && stream_error.tag == STREAM_INVALID_LIMIT);
+    limit = INT32_MAX;
+    calls = 0;
+    injection = READ_ERROR;
+    assert(lite_fs_read_chunk(&chunk, &stream_error, &reader, &limit));
+    assert(!chunk.eof && lite_list_count(chunk.bytes) == 1);
+    LiteList *saved = chunk.bytes;
+    assert(!lite_fs_read_chunk(&chunk, &stream_error, &reader, &limit));
+    assert(stream_error.tag == STREAM_SYSTEM && stream_error.code == ERROR_READ_FAULT);
+    assert(chunk.bytes == saved);
+    injection = NORMAL;
+    assert(lite_fs_read_chunk(&chunk, &stream_error, &reader, &limit));
+    LiteListView a, b;
+    lite_list_view(&a, saved);
+    lite_list_view(&b, chunk.bytes);
+    assert(a.count == 1 && !memcmp(a.data, "A", 1) && b.count == 3 && !memcmp(b.data, "BCD", 3));
+    lite_list_release(saved);
+    lite_list_release(chunk.bytes);
+    assert(lite_fs_read_chunk(&chunk, &stream_error, &reader, &limit) && chunk.eof);
+    assert(!lite_list_count(chunk.bytes));
+    lite_list_release(chunk.bytes);
+    injection = READ_CLOSE;
+    assert(!lite_fs_close_reader(&read_error, &reader) && !reader.handle);
+    lite_fs_drop_reader(&reader);
+    injection = NORMAL;
+
+    assert(lite_fs_begin_write(&writer, &error, &file, &replace));
+    lite_fs_abort_report(&finish, &writer);
+    assert(!finish.state && !finish.code && !finish.cleanup_code);
+    expect_content(file, "ABCD");
+}
+
 int main(void) {
     LitePath file = {lite_platform_string(L"manifest")};
     collision(file);
@@ -167,6 +251,7 @@ int main(void) {
     exercise(file, PARTIAL, WRITE_DATA, ERROR_DISK_FULL, 0, "old");
     exercise(file, FLUSH_ERROR, WRITE_FLUSH, ERROR_WRITE_FAULT, 0, "old");
     exercise(file, CLEANUP_ERROR, WRITE_CLEANUP, ERROR_ACCESS_DENIED, 0, "old");
+    reports(file);
     exercise(file, CLOSE_ERROR, WRITE_CLOSE, ERROR_INVALID_HANDLE, 1, "new");
     assert(DeleteFileW(L"manifest"));
     exercise(file, NAME_ERROR, WRITE_PUBLISH, ERROR_NOT_READY, 2, "new");

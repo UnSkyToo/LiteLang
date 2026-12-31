@@ -1,0 +1,55 @@
+import std.test as testing;
+
+// test void Ignored(mut testing.Context t) { t.Fail("comment"); }
+@Category("text")
+case empty("", 0)
+case ascii("abc", 3)
+case chinese("你好", 6)
+test void ByteLength(mut testing.Context t, string text, int expected) {
+    t.Equal(expected, text.ByteLength);
+    t.Equal(42, Hidden());
+}
+
+mutable type Counter {
+    mut int Value;
+    mut int Next() {
+        this.Value += 1;
+        return this.Value;
+    }
+    mut void Equal(int expected, int actual) {
+        this.Value += expected + actual;
+    }
+}
+
+Counter Fixture() { return Counter(0); }
+
+@Resource("store")
+test void Once(mut testing.Context t) {
+    var a = Fixture();
+    t.Equal(1, a.Next());
+    t.Equal(1, a.Value);
+    a.Equal(2, 3);
+    t.Equal(6, a.Value);
+    t.NotEqual(0, a.Value);
+    t.SequenceEqual([1, 2], [1, 2]);
+    t.False(false);
+    t.True(true);
+}
+
+List<int> EmptyItems() { return List<int>(); }
+
+test void RequireStops(mut testing.Context t) {
+    let items = EmptyItems();
+    if (!t.Require(items.Count > 0)) { return; }
+    t.Equal(0, items[0]);
+}
+
+enum Problem { Broken }
+test void UnexpectedThrow(mut testing.Context t) throws Problem {
+    throw Problem.Broken;
+}
+
+property void Identity(mut testing.Context t, mut testing.Generator g) {
+    let value = g.Int(0, 16);
+    t.True(value >= 0 && value < 16);
+}

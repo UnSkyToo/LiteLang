@@ -1,0 +1,205 @@
+import semantics.check;
+import syntax.ast;
+import semantics.source;
+
+type Finding { string Id; int Start; int End; int Related; }
+type Evidence { Set<int> Used; Set<int> Restricted; }
+
+Evidence Facts(check.World w) {
+    var used = SetBuilder<int>();
+    var restricted = SetBuilder<int>();
+    var i = 0;
+    while (i < check.ViewUseCount(w)) {
+        let binding = check.ViewUseBinding(w,i);
+        used.Add(binding.Def);
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewAccessCount(w)) {
+        let row = check.ViewAccessAt(w,i);
+        if (row.Action != "read") { restricted.Add(row.Def); }
+        i += 1;
+    }
+    i = 0;
+    while (i < check.ViewCaptureCount(w)) {
+        restricted.Add(check.ViewCaptureAt(w,i).Def);
+        i += 1;
+    }
+    return Evidence(Set<int>.From(move used), Set<int>.From(move restricted));
+}
+
+bool Scalar(string name) {
+    return name == "int" || name == "bool" || name == "byte" || name == "char" ||
+           name == "i64" || name == "u32" || name == "u64";
+}
+
+bool Stable(check.World w, int file, ast.Node x) {
+    if (x.Kind == "Boolean" || x.Kind == "Integer" || x.Kind == "Char" || x.Kind == "Byte") {
+        return true;
+    }
+    if (x.Kind != "Name") { return false; }
+    let def = check.ViewLookup(w, check.At(file,x));
+    if (let local = check.ViewLocal(w,def)) {
+        return !local.Writable && Scalar(check.ViewDisplay(w, local.Type));
+    }
+    return false;
+}
+
+bool SameValue(check.World w, int file, ast.Node x, ast.Node y) {
+    if (x.Kind != y.Kind || x.Data != y.Data || !Stable(w,file,x) || !Stable(w,file,y)) { return false; }
+    if (x.Kind != "Name") { return true; }
+    return check.ViewLookup(w,check.At(file,x)) == check.ViewLookup(w,check.At(file,y));
+}
+
+bool Comparison(string op) {
+    return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
+bool Repeated(check.World w, int file, ast.Tree tree, ast.Node x, ast.Node y) {
+    return x.Kind == "Binary" && y.Kind == "Binary" && Comparison(x.Data) && x.Data == y.Data &&
+           SameValue(w,file,check.Part(tree,x,"left"),check.Part(tree,y,"left")) &&
+           SameValue(w,file,check.Part(tree,x,"right"),check.Part(tree,y,"right"));
+}
+
+string CopyKey(check.World w, int file, ast.Tree tree, ast.Node stmt) {
+    if (stmt.Kind != "Bind" || stmt.Data != "let") { return ""; }
+    let call = check.Part(tree,stmt,"value");
+    if (call.Kind != "Call" || call.Children.Count != 3) { return ""; }
+    if (let info = check.ViewCall(w,check.At(file,call))) {
+        if (!info.Valid || info.Builtin != "string.SliceBytes") { return ""; }
+    } else { return ""; }
+    let receiver = check.Part(tree, check.Part(tree,call,"target"), "target");
+    if (receiver.Kind != "Name") { return ""; }
+    let def = check.ViewLookup(w,check.At(file,receiver));
+    if (let value = check.ViewLocal(w,def)) {
+        if (value.Writable) { return ""; }
+    } else { return ""; }
+    let a = check.Part(tree,check.Child(tree,call.Children[1].Child),"value");
+    let b = check.Part(tree,check.Child(tree,call.Children[2].Child),"value");
+    if (a.Kind != "Integer" || b.Kind != "Integer" || a.Data == b.Data) { return ""; }
+    return $"{def}:{a.Data}:{b.Data}";
+}
+
+void Visit(check.World w, Evidence facts, int file, ast.Tree tree, ast.Node node,
+           mut ListBuilder<Finding> rows) {
+    let start = node.Location.Start;
+    if (node.Kind == "Bind" && node.Data == "var") {
+        let name = check.Part(tree,node,"name");
+        let def = check.ViewLookup(w, check.At(file,name));
+        if (def >= 0 && !facts.Restricted.Contains(def)) {
+            if (let local = check.ViewLocal(w,def)) {
+                if (local.Writable && Scalar(check.ViewDisplay(w,local.Type))) {
+                    rows.Add(Finding("L1002",start,start + 3,-1));
+                }
+            }
+        }
+    }
+    if (node.Kind == "ExprStmt") {
+        let value = check.Part(tree,node,"value");
+        if (Stable(w,file,value)) { rows.Add(Finding("L1004",start,node.Location.End,-1)); }
+    }
+    if (node.Kind == "Binary" && (node.Data == "&&" || node.Data == "||")) {
+        let left = check.Part(tree,node,"left");
+        let right = check.Part(tree,node,"right");
+        if (Repeated(w,file,tree,left,right)) {
+            rows.Add(Finding("L1003",right.Location.Start,right.Location.End,left.Location.Start));
+        }
+    }
+    if (node.Kind == "If") {
+        let left = check.Part(tree,node,"condition");
+        let right = check.Part(tree,check.Part(tree,node,"else"),"condition");
+        if (Repeated(w,file,tree,left,right)) {
+            rows.Add(Finding("L1003",right.Location.Start,right.Location.End,left.Location.Start));
+        }
+    }
+    var prior = "";
+    var previous = -1;
+    foreach (let edge in node.Children) {
+        let child = check.Child(tree,edge.Child);
+        if (edge.Role == "stmt") {
+            let key = CopyKey(w,file,tree,child);
+            if (key != "" && key == prior) {
+                rows.Add(Finding("L2001",child.Location.Start,child.Location.End,previous));
+            }
+            previous = child.Location.Start;
+            prior = key;
+        }
+        Visit(w,facts,file,tree,child,mut rows);
+    }
+}
+
+int WordEnd(string text, int from) {
+    var i = from;
+    while (i < text.ByteLength && text.ByteAt(i) != b' ') { i += 1; }
+    return i;
+}
+
+// An exception is review evidence only. It never suppresses a finding or
+// grants permission to edit its subject. Only exact, supported scopes count.
+void Exceptions(string raw, List<Item> items, mut ListBuilder<Finding> rows) throws source.SourceError {
+    let prefix = "// lite:allow ";
+    foreach (let item in items) {
+        let s = item.Text;
+        if (item.Kind == "token" || !Starts(s,prefix)) { continue; }
+        let until = WordEnd(s,prefix.ByteLength);
+        let id = s.SliceBytes(prefix.ByteLength,until);
+        if (item.Kind != "tail" || (id != "L1002" && id != "L1004")) {
+            throw source.SourceError.Failure($"unsupported exception scope at {item.Start}");
+        }
+        var fields = s.SliceBytes(until,s.ByteLength);
+        if (!Starts(fields," owner=") || fields.ByteLength <= 7 || fields.ByteAt(7) == b' ') {
+            throw source.SourceError.Failure("exception owner required");
+        }
+        fields = fields.SliceBytes(WordEnd(fields,7),fields.ByteLength);
+        let expired = Starts(fields," review=0 reason=");
+        if ((!expired && !Starts(fields," review=1 reason=")) || fields.ByteLength <= 17) {
+            throw source.SourceError.Failure("expected review version and reason");
+        }
+        var pos = item.Start;
+        while (pos > 0 && raw.ByteAt(pos - 1) != b'\n') { pos -= 1; }
+        var count = 0;
+        var matched = false;
+        foreach (let part in items) {
+            if (part.Start >= pos && part.End <= item.Start && part.Text == ";") { count += 1; }
+        }
+        if (count != 1) { throw source.SourceError.Failure($"ambiguous exception at {item.Start}"); }
+        var i = 0;
+        while (i < rows.Count) {
+            let hit = rows[i];
+            if (hit.Id == id && hit.Start >= pos && hit.End <= item.Start) { matched = true; }
+            i += 1;
+        }
+        if (!matched || expired) { rows.Add(Finding("L5001",item.Start,item.End,pos)); }
+    }
+}
+
+List<Finding> Lint(check.World w, Evidence facts, int file, List<Item> items) throws source.SourceError {
+    let input = check.ViewProject(w).Files[file];
+    let tree = input.Tree;
+    var rows = ListBuilder<Finding>();
+    var i = 0;
+    while (i < check.ViewSymbolCount(w)) {
+        let symbol = check.ViewSymbolAt(w,i);
+        if (symbol.File == file && symbol.Kind == "alias" && !facts.Used.Contains(i)) {
+            let index = check.ViewAliasImport(w,i);
+            if (index >= 0) {
+                let edge = check.ViewImportAt(w,index);
+                if (edge.Alias != "_" && edge.Path != "std.option") {
+                    rows.Add(Finding("L1001",symbol.Start,symbol.End,-1));
+                }
+            }
+        }
+        i += 1;
+    }
+    Visit(w,facts,file,tree,check.Child(tree,tree.Root),mut rows);
+    Exceptions(input.Text,items,mut rows)?;
+    return List<Finding>.From(move rows);
+}
+
+List<Edit> Repairs(List<Finding> findings) {
+    var edits = ListBuilder<Edit>();
+    foreach (let hit in findings) {
+        if (hit.Id == "L1002") { edits.Add(Edit(hit.Start,hit.End,"let",hit.Id)); }
+    }
+    return List<Edit>.From(move edits);
+}

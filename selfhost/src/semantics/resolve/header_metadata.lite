@@ -1,0 +1,110 @@
+import syntax.ast;
+import syntax.scanner;
+import semantics.names;
+
+// Rules are compiler identities. Neither imports nor declarations named
+// Derive/EnumName participate in their lookup.
+pub type MetadataRule {
+    pub string Id;
+    pub string Since;
+    pub string Retention;
+    pub string Argument;
+    pub string Target;
+    pub bool Repeatable;
+}
+
+pub MetadataRule? MetadataRuleFor(string name) {
+    if (name == "Derive") {
+        return Some(MetadataRule("lite.Derive.EnumName", "0.8.0", "generation", "Name", "enum", false));
+    }
+    if (name == "Category" || name == "Resource") {
+        return Some(MetadataRule("lite." + name, "0.8.0", "registration", "String", "test_or_bench", false));
+    }
+    return None;
+}
+
+pub type MetadataItem {
+    pub MetadataRule Rule;
+    pub string Value;
+    pub scanner.Span Request;
+    pub scanner.Span Argument;
+}
+
+pub type MetadataError {
+    pub string Code;
+    pub scanner.Span At;
+    pub scanner.Span? Related;
+}
+
+pub type MetadataHeader {
+    pub List<MetadataItem> Items;
+    pub List<MetadataError> Errors;
+}
+
+void MetadataVariants(ast.Tree tree, ast.Node node, scanner.Span request, mut ListBuilder<MetadataError> errors) {
+    foreach (let edge in node.Children) {
+        if (edge.Role != "variant" && edge.Role != "member") { continue; }
+        let member = Child(tree, edge.Child);
+        if (let name = Part(tree, member, "name")) {
+            if (name.Data == "EnumName") {
+                errors.Add(MetadataError("E1906", name.Location, Some(request)));
+            }
+        }
+        if (let payload = Part(tree, member, "payload")) {
+            errors.Add(MetadataError("E1905", payload.Location, Some(request)));
+        }
+    }
+}
+
+// Called on the original, frozen header only. A partial result never grants
+// a derived member or authorizes registration.
+pub MetadataHeader MetadataRead(ast.Tree tree, ast.Node node) {
+    var items = ListBuilder<MetadataItem>();
+    var errors = ListBuilder<MetadataError>();
+    var seen = DictionaryBuilder<string, scanner.Span>();
+    foreach (let edge in node.Children) {
+        if (edge.Role != "annotation") { continue; }
+        let a = Child(tree, edge.Child);
+        if (let rule = MetadataRuleFor(a.Data)) {
+            if (let prior = seen.TryGet(rule.Id)) {
+                errors.Add(MetadataError("E1904", a.Location, Some(prior)));
+                continue;
+            }
+            seen.Add(rule.Id, a.Location);
+            let test = node.Kind == "Function" &&
+                (node.Flags == "test" || node.Flags == "property" || node.Flags == "bench");
+            if ((rule.Target == "enum" && node.Kind != "EnumDecl") ||
+                (rule.Target == "test_or_bench" && !test)) {
+                errors.Add(MetadataError("E1902", a.Location, None));
+                continue;
+            }
+            if (let arg = Part(tree, a, "argument")) {
+                if (arg.Kind != rule.Argument || arg.Data == "" ||
+                    (rule.Target == "enum" && arg.Data != "EnumName")) {
+                    errors.Add(MetadataError("E1903", arg.Location, None));
+                    continue;
+                }
+                if (rule.Target == "enum") { MetadataVariants(tree, node, a.Location, mut errors); }
+                items.Add(MetadataItem(rule, arg.Data, a.Location, arg.Location));
+            } else { errors.Add(MetadataError("E1903", a.Location, None)); }
+        } else {
+            var at = a.Location;
+            if (let name = Part(tree, a, "name")) { at = name.Location; }
+            errors.Add(MetadataError("E1901", at, None));
+        }
+    }
+    return MetadataHeader(List<MetadataItem>.From(move items), List<MetadataError>.From(move errors));
+}
+
+void MetadataBind(mut Index index, names.FileId file, ast.Tree tree, ast.Node node) {
+    foreach (let edge in node.Children) {
+        if (edge.Role != "annotation") { continue; }
+        let header = MetadataRead(tree, node);
+        foreach (let error in header.Errors) {
+            let at = Location(file, error.At);
+            if (let prior = error.Related) { index.Error(at, error.Code, Some(Location(file, prior))); }
+            else { index.Error(at, error.Code, None); }
+        }
+        return;
+    }
+}

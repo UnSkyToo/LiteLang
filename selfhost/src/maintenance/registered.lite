@@ -1,0 +1,37 @@
+import semantics.source;
+import std.fs;
+import workspace;
+import testplan;
+import json;
+
+string Digest(string text) throws source.SourceError {
+    match (fs.TextDigest(text)) {
+        Ok(value) => { return value; }
+        Err(error) => { throw source.Failure("test input digest",error); }
+    }
+}
+
+string TestReview(workspace.Snapshot base, string project, mut ListBuilder<string> findings)
+    throws source.SourceError
+{
+    if (!base.Project.Manifest || !ConfigPresent(base,"lite.test.toml")?) {
+        return "{\"status\":\"not_applicable\",\"reason\":\"no registered test project\"}";
+    }
+    let plan = testplan.Lint(project)?;
+    if (plan.Inputs.TryGet("lite.toml") != Some(base.ManifestText)) {
+        throw source.SourceError.Failure("test plan manifest changed");
+    }
+    foreach (let file in base.Project.Files) {
+        if (let text = plan.Inputs.TryGet(file.Path)) {
+            if (text != file.Text) { throw source.SourceError.Failure($"test product changed {file.Path}"); }
+        }
+    }
+    var evidence = StringBuilder();
+    foreach (let input in plan.Inputs) {
+        let digest = Digest(input.Value)?;
+        evidence.Append($"{input.Key.ByteLength}:{input.Key}{digest}");
+    }
+    let hash = Digest(string.From(move evidence))?;
+    TestFindings(plan.Project,plan.Origins,plan.Inputs,plan.Target,mut findings)?;
+    return $"{{\"status\":\"checked\",\"target\":{json.Quote(plan.Target)},\"inputs\":\"sha256:{hash}\"}}";
+}

@@ -52,3 +52,37 @@ RunResult RawRun(RunSpec spec) throws ProcessError;
 pub RunResult Run(RunSpec spec) throws ProcessError {
     return RawRun(spec)?;
 }
+
+// A live job owns its input, pipes and deadline. Dropping it terminates
+// the tree. Use Wait or Cancel to observe the outcome of cleanup.
+pub unique mutable type Child {
+    mut StringBuilder Handle;
+
+    pub mut bool Poll(int waitMs) throws ProcessError {
+        return RawPoll(mut this, waitMs)?;
+    }
+}
+
+pub type ChildResult {
+    pub RunResult Result;
+    // True only if cancellation interrupted the root process. In that
+    // case Result.Termination carries the observed forced exit status.
+    pub bool Cancelled;
+}
+
+Child RawStart(RunSpec spec) throws ProcessError;
+bool RawPoll(mut Child child, int waitMs) throws ProcessError;
+ChildResult RawWait(move Child child) throws ProcessError;
+ChildResult RawCancel(move Child child) throws ProcessError;
+
+pub Child Start(RunSpec spec) throws ProcessError {
+    return RawStart(spec)?;
+}
+
+pub ChildResult Wait(move Child child) throws ProcessError {
+    return RawWait(move child)?;
+}
+
+pub ChildResult Cancel(move Child child) throws ProcessError {
+    return RawCancel(move child)?;
+}

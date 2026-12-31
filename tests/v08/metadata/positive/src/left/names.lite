@@ -1,0 +1,13 @@
+/// 声明来自左模块。
+@Derive(EnumName)
+pub enum PartEnd { Quote, Hole }
+
+pub type Diagnostic {
+    pub constructor;
+    pub string Code;
+    pub int Byte;
+}
+
+pub type Opaque { pub int Id; }
+pub type Conflict { pub constructor; pub int Id; }
+pub const int Count = 2;

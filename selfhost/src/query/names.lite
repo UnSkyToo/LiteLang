@@ -42,6 +42,13 @@ NameSelection NameLookup(check.World w, List<int> ids, int hit, int offset) {
     }
     let b = NameBound(w, hit);
     if (b.State == "resolved" && b.Builtin != "") {
+        if (check.ViewUseName(w, hit) == "EnumName") {
+            let use = check.ViewUseAt(w, hit);
+            if (let request = check.MetadataOrigin(w, check.Site(use.File, use.Start, use.End))) {
+                let at = NamePlace(check.ViewProject(w), request.File, request.Start, request.End);
+                fields = fields + "\"generated_from\":" + at + ",";
+            }
+        }
         let word = json.Quote(b.Builtin);
         let value = $"{{\"kind\":\"builtin\",\"name\":{word},\"definition\":{{\"builtin\":{word}}}}}";
         return NameSelection("resolved", -1, b.Builtin, fields + "\"symbol\":" + value);

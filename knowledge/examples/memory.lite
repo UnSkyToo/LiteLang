@@ -1,0 +1,2 @@
+mutable type Node { mut Shared<Node>? Next; }
+int Main() { let xs = [1]; return xs.Count; }

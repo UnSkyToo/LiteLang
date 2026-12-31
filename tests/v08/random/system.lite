@@ -1,0 +1,20 @@
+import std.random;
+
+int Main() {
+    match (random.FromSystem()) {
+        Ok(seed) => {
+            var a = random.FromSeed(seed);
+            var b = random.FromSeed(random.Seed(seed.Value));
+            if (a.NextU64() != b.NextU64()) { return 1; }
+            return 0;
+        }
+        Err(error) => {
+            match (error) {
+                random.SeedError.System(code) => {
+                    if (code == 0) { return 2; }
+                    return 3;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,83 @@
+import std.json;
+import std.toml;
+
+List<byte> Bytes(string text) {
+    var data = ListBuilder<byte>();
+    var i = 0;
+    while (i < text.ByteLength) { data.Add(text.ByteAt(i)); i += 1; }
+    return List<byte>.From(move data);
+}
+
+bool At(json.Error e, string code, int start, int end) {
+    return match (e) {
+        json.Error.Invalid(issue) => issue.Code == code && issue.Start == start && issue.End == end
+    };
+}
+
+mutable type Compare : Receiver {
+    string Source;
+    List<string> Expected;
+    mut int Count;
+    mut bool Equal;
+
+    pub mut void Accept(Token token) {
+        if (this.Count >= this.Expected.Count || token.Raw != this.Expected[this.Count] ||
+            token.Raw != this.Source.SliceBytes(token.Start, token.End)) { this.Equal = false; }
+        this.Count += 1;
+    }
+}
+
+int TokenCases() throws json.Error {
+    let source = " { \"中\" : [ -1.2e+3, true, \"😀\\\"\\u4e2d\" ] }\r\n";
+    let expected = ["{", "\"中\"", ":", "[", "-1.2e+3", ",", "true", ",", "\"😀\\\"\\u4e2d\"", "]", "}"];
+    let bytes = Bytes(source);
+    var width = 1;
+    while (width <= bytes.Count) {
+        var scanner = Start(14);
+        var sink = Compare(source, expected, 0, true);
+        var pos = 0;
+        while (pos < bytes.Count) {
+            var end = pos + width;
+            if (end > bytes.Count) { end = bytes.Count; }
+            scanner.Feed(mut sink, bytes[pos..end])?;
+            pos = end;
+        }
+        scanner.Emit(mut sink)?;
+        if (!sink.Equal || sink.Count != expected.Count || scanner.Peak != 14 ||
+            scanner.Pending.Count != 0) { return 71; }
+        width += 1;
+    }
+    var short = Start(13);
+    var sink = Compare(source, expected, 0, true);
+    match (short.Feed(mut sink, bytes[..])) {
+        Ok => { return 72; }
+        Err(e) => { if (!At(e, "token_limit", 41, 42)) { return 73; } }
+    }
+    let bad = Bytes(" \"\\ud800\"");
+    var broken = Start(16);
+    match (broken.Feed(mut sink, bad[..])) {
+        Ok => { return 74; }
+        Err(e) => { if (!At(e, "surrogate", 2, 8)) { return 75; } }
+    }
+    return 0;
+}
+
+int EditCases() throws toml.Error {
+    let before = "\uFEFF# 中\r\n[check]\r\nlimit\t= 1_000  # 1_000\r\nother = 1_000\r\n";
+    let expected = "\uFEFF# 中\r\n[check]\r\nlimit\t= 7  # 1_000\r\nother = 1_000\r\n";
+    let actual = ReplaceScalar(before, "check", "limit", "7")? ?? "";
+    if (actual != expected) { return 76; }
+    foreach (let bad in ["\"7\"", "7 # more", "7\nz=2", " 7"]) {
+        if (let wrong = ReplaceScalar(before, "check", "limit", bad)?) { return 77; }
+    }
+    if (let wrong = ReplaceScalar("[[rule]]\nn=0", "rule", "n", "1")?) { return 78; }
+    return 0;
+}
+
+int Main() {
+    let code = match (TokenCases()) { Ok(n) => n, Err(_) => 79 };
+    if (code != 0) { return code; }
+    let edit = match (EditCases()) { Ok(n) => n, Err(_) => 80 };
+    if (edit != 0) { return edit; }
+    return match (SnapshotCases()) { Ok(n) => n, Err(_) => 100 };
+}

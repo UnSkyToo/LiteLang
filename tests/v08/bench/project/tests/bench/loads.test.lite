@@ -1,0 +1,69 @@
+import std.bench;
+
+// Move the starting offset on each iteration. The sum is invariant.
+// The wrap and index arithmetic are part of the measured operation.
+case ascii("")
+case mixed("中文")
+bench void Scan(mut bench.Context b, string extra) {
+    let input = $"{b.Input()}{extra}";
+    var start = 0;
+    while (b.Loop()) {
+        var i = 0;
+        var total = 0;
+        while (i < input.ByteLength) {
+            total += input.ByteAt((i + start) % input.ByteLength);
+            i += 1;
+        }
+        start = (start + 1) % input.ByteLength;
+        b.Consume(total);
+    }
+}
+
+bench void Text(mut bench.Context b) {
+    let input = b.Input();
+    while (b.Loop()) {
+        var text = StringBuilder();
+        text.Append(input);
+        text.Append(input);
+        let joined = string.From(move text);
+        b.Consume(joined.ByteLength + joined.ByteAt(input.ByteLength));
+    }
+}
+
+bench void Collection(mut bench.Context b) {
+    let input = b.Input();
+    while (b.Loop()) {
+        var items = SetBuilder<int>();
+        var i = 0;
+        while (i < input.ByteLength) {
+            let added = items.Add(input.ByteAt(i).ToInt());
+            i += 1;
+        }
+        b.Consume(items.Count);
+    }
+}
+
+bench void Boundary(mut bench.Context b) {
+    // 4096 sorted values. Keep 15 duplicated at indices 4 and 5.
+    var sorted = ListBuilder<int>();
+    foreach (let item in [1, 4, 8, 12, 15, 15, 17, 20, 23, 30, 45, 60, 72, 84, 96, 100]) {
+        sorted.Add(item);
+    }
+    var next = 101;
+    while (next <= 4180) {
+        sorted.Add(next);
+        next += 1;
+    }
+    let data = List<int>.From(move sorted);
+    let value = b.Input().ByteLength;
+    while (b.Loop()) {
+        var lo = 0;
+        var hi = data.Count;
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            if (data[mid] < value) { lo = mid + 1; }
+            else { hi = mid; }
+        }
+        b.Consume(lo);
+    }
+}

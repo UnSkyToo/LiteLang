@@ -90,7 +90,14 @@ MCall MExprPrepare(mut check.CoreInput w, mut MBuilder b, ast.Node node, check.I
             }
             listWrite = call.Builtin != "" && w.Info(base.Type).Name == "ListBuilder" &&
                         (name == "Add" || name == "Set");
-        } else { prefix = [MRead(base)]; }
+        } else {
+            // Read the numeric receiver before evaluating a nested argument
+            // that can rebind its slot.
+            if (call.Builtin != "" && MWidth(w.Info(base.Type).Name) > 0 && call.Modes.Count > 0) {
+                base = MExprSave(mut b, base, check.At(at.File, expr));
+            }
+            prefix = [MRead(base)];
+        }
     }
     if (call.Builtin == "") {
         if (kind == "function" || kind == "method" || call.Contracts.Count > 0) {

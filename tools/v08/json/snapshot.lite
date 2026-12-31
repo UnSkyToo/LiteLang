@@ -1,0 +1,37 @@
+import std.binary;
+import std.json;
+
+// X08 envelope: ASCII LJ, version 1, signed little-endian byte length,
+// and an exact JSON Lines payload. Explicit copy lets the caller reuse storage.
+unique mutable type SnapshotBuffer {
+    mut ListBuilder<byte> Storage;
+
+    mut List<byte> Capture(ListView<byte> payload, int limit) throws json.Error {
+        if (payload.Count > limit || payload.Count > 2147483640) {
+            throw json.Problem("bytes", "", 0, payload.Count, 0);
+        }
+        this.Storage.Clear();
+        this.Storage.Add(b'L');
+        this.Storage.Add(b'J');
+        this.Storage.Add(b'\x01');
+        binary.AppendI32LE(mut this.Storage, payload.Count);
+        foreach (let b in payload) { this.Storage.Add(b); }
+        return this.Storage.ToList();
+    }
+}
+
+// Only framing is validated here. The receiver checks JSONL and its summary.
+int PayloadSize(ListView<byte> bytes, int limit) throws json.Error {
+    if (bytes.Count < 7) { throw json.Problem("header", "", 0, bytes.Count, 0); }
+    if (bytes[0] != b'L' || bytes[1] != b'J' || bytes[2] != 1) {
+        throw json.Problem("version", "", 0, 3, 0);
+    }
+    match (binary.ReadI32LE(bytes, 3)) {
+        Err(_) => { throw json.Problem("header", "", 3, 7, 0); }
+        Ok(n) => {
+            if (n < 0 || n > limit) { throw json.Problem("length", "", 3, 7, 0); }
+            if (n != bytes.Count - 7) { throw json.Problem("size", "", 3, 7, 0); }
+            return n;
+        }
+    }
+}

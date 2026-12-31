@@ -177,9 +177,16 @@ void InstEffects(mut World w, mut InstGraph g, bool noGc) {
         let effect = w.Effects[i];
         if (effect.Operations.Count > 1) {
             var sorted = ListBuilder<string>();
-            foreach (let name in ["env.args", "env.cwd", "env.read", "fs.list", "fs.publish",
-                                 "fs.read", "fs.remove", "fs.write", "process.run", "stderr", "stdin", "stdout"]) {
-                if (InstIncludes(effect.Operations, name)) { sorted.Add(name); }
+            // Order the actual set. Enumerating a second platform whitelist
+            // loses new operations whenever a caller also has another effect.
+            foreach (let name in effect.Operations) {
+                var pos = sorted.Count;
+                sorted.Add(name);
+                while (pos > 0 && ReportBefore(name, sorted[pos - 1])) {
+                    sorted.Set(pos, sorted[pos - 1]);
+                    pos -= 1;
+                }
+                sorted.Set(pos, name);
             }
             w.Effects[i] = effect with { Operations = List<string>.From(move sorted) };
         }

@@ -1,0 +1,1 @@
+{"baseline":"s","expected":"oracle.json","operation":"task.verify","patch":"change.json","profile":"standard","project":"selfhost/lite.toml","requestId":"v","schema":"lite.task/1","targets":"lexer"}

@@ -10,6 +10,13 @@ pub int ViewBlocks(World w) { return w.Blocks; }
 pub int ViewBodyChecks(World w) { return CoreBodyChecks(w); }
 pub bool ViewValid(World w) { return ReportValid(w); }
 
+// Only explicit constants have observable compile-time values. Never expose
+// inferred let facts or use a definition index from another analysis.
+pub string? ViewConstant(World w, int def) {
+    if (w.Kind(def) != "constant") { return None; }
+    return w.Named.TryGet(def);
+}
+
 pub int ViewDeclCount(World w) { return w.Decls.Count; }
 pub Decl ViewDeclAt(World w, int i) { return w.Decls[i]; }
 

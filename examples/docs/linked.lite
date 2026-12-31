@@ -1,0 +1,8 @@
+import std.io;
+
+int Main() {
+    return match (io.WriteLine("linked")) {
+        Ok => 0,
+        Err(_) => 1
+    };
+}

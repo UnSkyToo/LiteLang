@@ -1,0 +1,12 @@
+pub interface Source { int Read(); }
+mutable type Node { mut Shared<Node>? Next; }
+int Heap() {
+    var p = shared Node(null);
+    p.Next = p;
+    return 1;
+}
+
+pub int Read<T>(T source) where T : Source {
+    let retained = Heap;
+    return source.Read();
+}

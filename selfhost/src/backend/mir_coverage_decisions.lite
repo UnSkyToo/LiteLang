@@ -1,0 +1,113 @@
+import semantics.check;
+import syntax.ast;
+
+// Mirror MCCondition's continuations. For (a && b) || c the false arm of
+// a both skips b and enters c. The true arm of a does neither. A shared
+// destination block alone cannot identify these events.
+void CovCondition(mut MCoverage cov, check.CoreInput w, int file, ast.Node node,
+                  List<CovMark> yes, List<CovMark> no) {
+    let tree = w.Project().Files[file].Tree;
+    let at = check.At(file, node);
+    if (node.Kind == "Unary" && node.Data == "!") {
+        CovCondition(mut cov, w, file, check.Part(tree, node, "operand"), no, yes);
+        return;
+    }
+    if (node.Kind == "Binary" && (node.Data == "&&" || node.Data == "||")) {
+        let skip = CovMark(at, "short_circuit", "skip");
+        let enter = CovMark(at, "short_circuit", "rhs");
+        let left = check.Part(tree, node, "left");
+        if (node.Data == "&&") {
+            CovCondition(mut cov, w, file, left, [enter], [skip, ..no]);
+        } else {
+            CovCondition(mut cov, w, file, left, [skip, ..yes], [enter]);
+        }
+        CovCondition(mut cov, w, file, check.Part(tree, node, "right"), yes, no);
+        return;
+    }
+    cov.Decisions.Add(at, CovDecision(yes, no, w.Truth(file, node)));
+    // The leaf itself can be a throwing call with ?, match, or ??.
+    // Record the inner operation as well as its boolean continuation.
+    CovWalk(mut cov, w, file, node);
+}
+
+void CovPresence(mut MCoverage cov, check.CoreInput w, int file, ast.Node node,
+                 List<CovMark> yes, List<CovMark> no) {
+    let tree = w.Project().Files[file].Tree;
+    let at = check.At(file, node);
+    var known = Option<bool>.None;
+    if (node.Kind == "Call") {
+        let callee = check.Part(tree, node, "target");
+        if (callee.Kind == "Name" && callee.Data == "Some" && w.Lookup(check.At(file, callee)) < 0) {
+            known = Some(true);
+        }
+    } else if (node.Kind == "Null" || (check.CoreBodyNone(node) && w.Lookup(at) < 0)) {
+        known = Some(false);
+    }
+    cov.Decisions.Add(at, CovDecision(yes, no, known));
+}
+
+void CovWalk(mut MCoverage cov, check.CoreInput w, int file, ast.Node node) {
+    if (node.Kind == "Lambda") { return; }
+    let tree = w.Project().Files[file].Tree;
+    let at = check.At(file, node);
+    if (node.Kind == "If" || node.Kind == "While") {
+        let condition = check.Part(tree, node, "condition");
+        let site = check.At(file, condition);
+        let yes = CovMark(site, "branch", "true");
+        let no = CovMark(site, "branch", "false");
+        if (check.Part(tree, node, "binding").Kind == "Name") {
+            CovPresence(mut cov, w, file, condition, [yes], [no]);
+            CovWalk(mut cov, w, file, condition);
+        } else { CovCondition(mut cov, w, file, condition, [yes], [no]); }
+        foreach (let edge in node.Children) {
+            if (edge.Role != "condition") { CovWalk(mut cov, w, file, check.Child(tree, edge.Child)); }
+        }
+        return;
+    }
+    if (node.Kind == "Binary" && (node.Data == "&&" || node.Data == "||")) {
+        CovCondition(mut cov, w, file, node, [CovMark(at, "branch", "true")], [CovMark(at, "branch", "false")]);
+        return;
+    }
+    if (node.Kind == "MatchExpr" || node.Kind == "MatchStmt") {
+        cov.Matches.Add(check.At(file, check.Part(tree, node, "subject")), node);
+    } else if (node.Kind == "Propagate") {
+        cov.Propagates.Add(check.At(file, check.Part(tree, node, "target")), at);
+    } else if (node.Kind == "Binary" && node.Data == "??") {
+        CovPresence(mut cov, w, file, check.Part(tree, node, "left"),
+            [CovMark(at, "short_circuit", "skip")], [CovMark(at, "short_circuit", "rhs")]);
+    } else if (node.Kind == "OptionalMember") {
+        CovPresence(mut cov, w, file, check.Part(tree, node, "target"),
+            [CovMark(at, "short_circuit", "rhs")], [CovMark(at, "short_circuit", "skip")]);
+    }
+    foreach (let edge in node.Children) { CovWalk(mut cov, w, file, check.Child(tree, edge.Child)); }
+}
+
+void CovBranch(mut MCoverage cov, mut LlWriter e, check.CoreInput w, check.Site at, bool yes) {
+    CovHit(mut cov, mut e, w, at, "branch", $"{yes}");
+    if (let decision = cov.Decisions.TryGet(at)) {
+        var marks = decision.No;
+        if (yes) { marks = decision.Yes; }
+        foreach (let mark in marks) {
+            if (mark.At != at || mark.Kind != "branch") {
+                CovHit(mut cov, mut e, w, mark.At, mark.Kind, mark.Outcome);
+            }
+        }
+    }
+}
+
+void CovArm(mut MCoverage cov, mut LlWriter e, check.CoreInput w, check.Site at, ast.Node node,
+            int armIndex, string result) {
+    let tree = w.Project().Files[at.File].Tree;
+    var i = 0;
+    foreach (let edge in node.Children) {
+        if (edge.Role != "arm") { continue; }
+        let arm = check.Child(tree, edge.Child);
+        let pattern = check.Part(tree, arm, "pattern");
+        if ((result == "" && i == armIndex) || (result != "" && pattern.Data == result)) {
+            CovHit(mut cov, mut e, w, check.At(at.File, arm), "match", pattern.Data);
+            return;
+        }
+        i += 1;
+    }
+    e.Fail("missing coverage arm");
+}

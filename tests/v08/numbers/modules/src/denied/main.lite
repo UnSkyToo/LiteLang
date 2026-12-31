@@ -1,0 +1,6 @@
+import limits;
+
+int Main() {
+    let value = limits.Private;
+    return 0;
+}

@@ -1,0 +1,338 @@
+import std.ascii;
+
+// Configuration syntax v1. The first table is always the unnamed root.
+// All source positions include a leading BOM, with ends excluded.
+pub type Document {
+    pub string Source;
+    pub List<Table> Tables;
+}
+
+pub type Table {
+    pub string Name;
+    pub bool Repeated;
+    pub int Start;
+    pub int End;
+    pub List<Field> Fields;
+}
+
+pub type Field {
+    pub string Name;
+    pub int Start;
+    pub int End;
+    pub Value Value;
+}
+
+pub type Value {
+    pub string Kind;
+    pub string Text;
+    pub int Start;
+    pub int End;
+    pub List<Scalar> Items;
+}
+
+pub type Scalar {
+    pub string Kind;
+    pub string Text;
+    pub int Start;
+    pub int End;
+}
+
+pub type Issue {
+    pub string Code;
+    pub int Start;
+    pub int End;
+}
+
+pub enum Error { Invalid(Issue) }
+
+Error Bad(string code, int start, int end) {
+    return Error.Invalid(Issue(code, start, end));
+}
+
+bool Space(byte c) { return c == b' ' || c == b'\t'; }
+
+bool Bare(byte c) {
+    return ascii.IsLetter(c) || ascii.IsDigit(c) || c == b'_' || c == b'-';
+}
+
+// The old loader accepts lower-case identifiers and no escapes.
+bool LegacyKey(string name) {
+    if (name.ByteLength == 0 || name.ByteAt(0) < b'a' || name.ByteAt(0) > b'z') { return false; }
+    var i = 1;
+    while (i < name.ByteLength) {
+        let c = name.ByteAt(i);
+        if ((c < b'a' || c > b'z') && c != b'_' && !ascii.IsDigit(c)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Validate the signed 64-bit decimal range without requiring wide arithmetic.
+// Text retains the original integer token, including its sign and separators.
+void Integer(string text, int start) throws Error {
+    let n = text.ByteLength;
+    var limit = "9223372036854775807";
+    var i = 0;
+    if (text.ByteAt(0) == b'-') { limit = "9223372036854775808"; i = 1; }
+    else if (text.ByteAt(0) == b'+') { i = 1; }
+    if (i == n) { throw Bad("integer", start, start + n); }
+    let zero = text.ByteAt(i) == b'0';
+    var digits = 0;
+    var order = 0;
+    while (i < n) {
+        let c = text.ByteAt(i);
+        if (c == b'_') {
+            if (digits == 0 || i == n - 1 || !ascii.IsDigit(text.ByteAt(i + 1))) {
+                throw Bad("integer", start + i, start + i + 1);
+            }
+        } else {
+            if (!ascii.IsDigit(c)) { throw Bad("unsupported_value", start, start + n); }
+            if (zero && digits > 0) { throw Bad("leading_zero", start, start + n); }
+            if (digits == 19) { throw Bad("overflow", start, start + n); }
+            if (order == 0) { order = c - limit.ByteAt(digits); }
+            digits += 1;
+        }
+        i += 1;
+    }
+    if (digits == 19 && order > 0) { throw Bad("overflow", start, start + n); }
+}
+
+unique mutable type Reader {
+    string Source;
+    bool Legacy;
+    mut int Pos;
+    mut int End;
+    mut ListBuilder<Table> Tables;
+    mut ListBuilder<Field> Fields;
+    mut SetBuilder<string> Names;
+    mut SetBuilder<string> Regular;
+    mut SetBuilder<string> Repeated;
+
+    bool At(byte c) {
+        return this.Pos < this.End && this.Source.ByteAt(this.Pos) == c;
+    }
+
+    Error Here(string code) {
+        var end = this.Pos;
+        if (end < this.End) { end += 1; }
+        return Bad(code, this.Pos, end);
+    }
+
+    mut void Skip() {
+        while (this.Pos < this.End && Space(this.Source.ByteAt(this.Pos))) { this.Pos += 1; }
+    }
+
+    mut char Escape() throws Error {
+        let start = this.Pos - 1;
+        if (this.Pos == this.End) { throw Bad("escape", start, this.End); }
+        let c = this.Source.ByteAt(this.Pos);
+        this.Pos += 1;
+        if (c == b'"') { return '"'; }
+        if (c == b'\\') { return '\\'; }
+        if (c == b'b') { return '\u0008'; }
+        if (c == b't') { return '\t'; }
+        if (c == b'n') { return '\n'; }
+        if (c == b'f') { return '\u000C'; }
+        if (c == b'r') { return '\r'; }
+        if (c != b'u' && c != b'U') { throw Bad("escape", start, this.Pos); }
+        var left = 4;
+        if (c == b'U') { left = 8; }
+        var value = 0;
+        while (left > 0) {
+            if (this.Pos == this.End) { throw Bad("escape", start, this.End); }
+            let digit = this.Source.ByteAt(this.Pos);
+            if (!ascii.IsHexDigit(digit)) { throw this.Here("escape"); }
+            value = value * 16;
+            if (ascii.IsDigit(digit)) { value += digit - b'0'; }
+            else if (digit >= b'a') { value += digit - b'a' + 10; }
+            else { value += digit - b'A' + 10; }
+            this.Pos += 1;
+            if (value > 1114111) { throw Bad("scalar", start, this.Pos); }
+            left -= 1;
+        }
+        match (char.FromInt(value)) {
+            Ok(ch) => { return ch; }
+            Err(_) => { throw Bad("scalar", start, this.Pos); }
+        }
+    }
+
+    mut string Quoted() throws Error {
+        this.Pos += 1;
+        let begin = this.Pos;
+        if (!this.Legacy && this.End - begin >= 2 && this.At(b'"') && this.Source.ByteAt(begin + 1) == b'"') {
+            throw Bad("unsupported_multiline", begin - 1, begin + 2);
+        }
+        var part = begin;
+        var out = StringBuilder();
+        while (this.Pos < this.End) {
+            if (this.At(b'"')) {
+                out.Append(this.Source.SliceBytes(part, this.Pos));
+                this.Pos += 1;
+                return string.From(move out);
+            }
+            if (!this.Legacy && this.At(b'\\')) {
+                out.Append(this.Source.SliceBytes(part, this.Pos));
+                this.Pos += 1;
+                out.AppendChar(this.Escape()?);
+                part = this.Pos;
+            } else { this.Pos += 1; }
+        }
+        throw Bad("unterminated_value", begin, this.End);
+    }
+
+    mut Scalar ReadScalar() throws Error {
+        let start = this.Pos;
+        if (this.At(b'"')) {
+            let text = this.Quoted()?;
+            return Scalar("string", text, start, this.Pos);
+        }
+        if (this.Legacy) { throw this.Here("expected_quoted_value"); }
+        if (this.At(b'[')) { throw this.Here("unsupported_nested_array"); }
+        while (this.Pos < this.End && !this.At(b',') && !this.At(b']') && !this.At(b'#') &&
+               !Space(this.Source.ByteAt(this.Pos))) { this.Pos += 1; }
+        if (this.Pos == start) { throw this.Here("expected_value"); }
+        let token = this.Source.SliceBytes(start, this.Pos);
+        if (token == "true" || token == "false") { return Scalar("bool", token, start, this.Pos); }
+        Integer(token, start)?;
+        return Scalar("integer", token, start, this.Pos);
+    }
+
+    mut Value ReadValue() throws Error {
+        if (this.Legacy || !this.At(b'[')) {
+            let item = this.ReadScalar()?;
+            return Value(item.Kind, item.Text, item.Start, item.End, List<Scalar>());
+        }
+        let start = this.Pos;
+        this.Pos += 1;
+        this.Skip();
+        var items = ListBuilder<Scalar>();
+        while (!this.At(b']')) {
+            if (this.Pos == this.End || this.At(b'#')) { throw this.Here("expected_close_bracket"); }
+            items.Add(this.ReadScalar()?);
+            this.Skip();
+            if (!this.At(b',')) { break; }
+            this.Pos += 1;
+            this.Skip();
+        }
+        if (!this.At(b']')) { throw this.Here("expected_close_bracket"); }
+        this.Pos += 1;
+        return Value("array", "", start, this.Pos, List<Scalar>.From(move items));
+    }
+
+    mut void Seal() {
+        let i = this.Tables.Count - 1;
+        let table = this.Tables[i];
+        this.Tables[i] = table with { Fields = this.Fields.ToList() };
+        this.Fields.Clear();
+        this.Names.Clear();
+    }
+
+    mut void Header() throws Error {
+        let start = this.Pos;
+        this.Pos += 1;
+        let repeated = this.At(b'[');
+        if (repeated) {
+            if (this.Legacy) { throw Bad("unsupported_table_array", start, this.Pos + 1); }
+            this.Pos += 1;
+        }
+        if (!this.Legacy) { this.Skip(); }
+        let nameStart = this.Pos;
+        while (this.Pos < this.End && Bare(this.Source.ByteAt(this.Pos))) { this.Pos += 1; }
+        if (this.Pos == nameStart) { throw this.Here("expected_table"); }
+        if (this.Legacy && this.At(b'.')) {
+            this.Pos += 1;
+            let second = this.Pos;
+            while (this.Pos < this.End && Bare(this.Source.ByteAt(this.Pos))) { this.Pos += 1; }
+            if (second == this.Pos) { throw this.Here("expected_table"); }
+        }
+        let name = this.Source.SliceBytes(nameStart, this.Pos);
+        if (!this.Legacy) { this.Skip(); }
+        if (this.At(b'.')) { throw this.Here("unsupported_dotted_table"); }
+        if (!this.At(b']')) { throw Bad("unterminated_table", start, this.End); }
+        this.Pos += 1;
+        if (repeated) {
+            if (!this.At(b']')) { throw this.Here("expected_close_bracket"); }
+            this.Pos += 1;
+        }
+        if (this.Regular.Contains(name) || (!repeated && this.Repeated.Contains(name))) {
+            throw Bad("duplicate_table", start, this.Pos);
+        }
+        if (repeated) { this.Repeated.Add(name); }
+        else { this.Regular.Add(name); }
+        this.Seal();
+        this.Tables.Add(Table(name, repeated, start, this.Pos, List<Field>()));
+    }
+
+    mut void Assignment() throws Error {
+        let start = this.Pos;
+        var name = "";
+        if (!this.Legacy && this.At(b'"')) { name = this.Quoted()?; }
+        else {
+            while (this.Pos < this.End && Bare(this.Source.ByteAt(this.Pos))) { this.Pos += 1; }
+            name = this.Source.SliceBytes(start, this.Pos);
+            if (name == "" || (this.Legacy && !LegacyKey(name))) { throw Bad("invalid_key", start, this.Pos); }
+        }
+        let end = this.Pos;
+        this.Skip();
+        if (this.At(b'.')) { throw this.Here("unsupported_dotted_key"); }
+        if (!this.At(b'=')) { throw this.Here("expected_equals"); }
+        this.Pos += 1;
+        this.Skip();
+        let value = this.ReadValue()?;
+        if (!this.Names.Add(name)) { throw Bad("duplicate_key", start, end); }
+        if (this.Tables.Count == 1) { this.Regular.Add(name); }
+        this.Fields.Add(Field(name, start, end, value));
+    }
+
+    mut void Line() throws Error {
+        let n = this.Source.ByteLength;
+        this.End = this.Pos;
+        while (this.End < n) {
+            let c = this.Source.ByteAt(this.End);
+            if (c == b'\r' || c == b'\n') { break; }
+            if ((c < 32 && c != b'\t') || c == 127) { throw Bad("control", this.End, this.End + 1); }
+            this.End += 1;
+        }
+        this.Skip();
+        if (this.Pos < this.End && !this.At(b'#')) {
+            if (this.At(b'[')) { this.Header()?; }
+            else { this.Assignment()?; }
+            this.Skip();
+            if (this.Pos < this.End && !this.At(b'#')) { throw this.Here("trailing"); }
+        }
+        this.Pos = this.End;
+        if (this.Pos < n && this.Source.ByteAt(this.Pos) == b'\r') {
+            this.Pos += 1;
+            if (this.Pos == n || this.Source.ByteAt(this.Pos) != b'\n') {
+                throw Bad("expected_crlf", this.End, this.Pos);
+            }
+        }
+        if (this.Pos < n) { this.Pos += 1; }
+    }
+}
+
+Document Read(string text, bool legacy) throws Error {
+    var start = 0;
+    if (text.ByteLength >= 3 && text.ByteAt(0) == 239 && text.ByteAt(1) == 187 && text.ByteAt(2) == 191) {
+        start = 3;
+    }
+    var reader = Reader(text, legacy, start, 0, ListBuilder<Table>(), ListBuilder<Field>(),
+                        SetBuilder<string>(), SetBuilder<string>(), SetBuilder<string>());
+    reader.Tables.Add(Table("", false, start, start, List<Field>()));
+    while (reader.Pos < text.ByteLength) { reader.Line()?; }
+    reader.Seal();
+    let Reader { Source: _, Legacy: _, Pos: _, End: _, Tables: tables, Fields: _,
+                 Names: _, Regular: _, Repeated: _ } = move reader;
+    return Document(text, List<Table>.From(move tables));
+}
+
+// Syntax only. Validate the application's version and allowed fields separately.
+pub Document Parse(string text) throws Error {
+    return Read(text, false)?;
+}
+
+// Legacy project syntax, including [profile.dev] and [profile.release].
+// The project loader owns the table names, module paths and target policy.
+pub Document ParseManifest(string text) throws Error {
+    return Read(text, true)?;
+}

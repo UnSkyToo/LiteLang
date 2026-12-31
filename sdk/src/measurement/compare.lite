@@ -1,0 +1,75 @@
+import std.statistics;
+import std.json;
+
+// 0 = A, 1 = same executable A2, 2 = B. Repeat all six orders twice.
+pub string Order(int round) {
+    let orders = ["012", "120", "201", "210", "102", "021"];
+    return orders[round % 6];
+}
+
+type Interval {
+    i64 Low;
+    i64 High;
+
+    string Status() {
+        if (this.High <= 0i64) { return "within"; }
+        if (this.Low > 0i64) { return "excess"; }
+        return "uncertain";
+    }
+}
+
+// Rank the twelve paired margins without rounding the relative budget.
+// Rank ties occupy their entire interval. Times are bounded by the child
+// deadline. The arithmetic is checked even on untrusted replay data.
+i64 Rank(List<i64> values, int k) {
+    foreach (let v in values) {
+        var lower = 0;
+        var equal = 0;
+        foreach (let other in values) {
+            if (other < v) { lower += 1; }
+            if (other == v) { equal += 1; }
+        }
+        if (lower < k && k <= lower + equal) { return v; }
+    }
+    return 0i64;
+}
+
+Interval Budget(List<i64> left, List<i64> right, i64 absolute) throws Error {
+    if (left.Count != 12 || right.Count != 12) { throw Error.Invalid("incomplete series"); }
+    var values = ListBuilder<i64>();
+    var i = 0;
+    while (i < 12) {
+        let a = left[i];
+        let b = right[i];
+        if (a <= 0i64 || b <= 0i64) { throw Error.Invalid("empty measurement"); }
+        var limit = absolute.CheckedMul(4i64)?(Error.Number);
+        if (a > limit) { limit = a; }
+        let delta = b.CheckedSub(a)?(Error.Number);
+        let scaled = delta.CheckedMul(4i64)?(Error.Number);
+        values.Add(scaled.CheckedSub(limit)?(Error.Number));
+        i += 1;
+    }
+    let sorted = List<i64>.From(move values);
+    return Interval(Rank(sorted, 3), Rank(sorted, 10));
+}
+
+pub string Compare(List<i64> a, List<i64> control, List<i64> candidate, i64 absolute) throws Error {
+    let forward = Budget(a, control, absolute)?;
+    let reverse = Budget(control, a, absolute)?;
+    let paired = Budget(a, candidate, absolute)?;
+    var status = paired.Status();
+    if (forward.Status() != "within" || reverse.Status() != "within") {
+        status = "unstable_control";
+    }
+    let checks = $"\"control\":\"{forward.Status()}\",\"reverse\":\"{reverse.Status()}\"";
+    let interval = $"\"denominator\":4,\"low\":\"{paired.Low}\",\"high\":\"{paired.High}\"";
+    return $"{{{checks},{interval},\"status\":\"{status}\"}}";
+}
+
+string Summary(List<i64> values) throws Error {
+    let stats = statistics.Summarize(values[0..values.Count], "ns")?(Error.Stats);
+    let median = stats.Median;
+    let mad = stats.Mad;
+    let m = $"\"medianNs\":[\"{median.Numerator}\",\"{median.Denominator}\"]";
+    return $"{{{m},\"madNs\":[\"{mad.Numerator}\",\"{mad.Denominator}\"]}}";
+}

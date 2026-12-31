@@ -1,0 +1,44 @@
+[
+  {
+    "id": "ok",
+    "input": "\ufeff#中\r\n[project]\r\nname = \"p\"\r\nsource=\"lib/src\" #x\r\n[targets]\nz=\"cmd.last\"\na=\"cmd.first\"\n[build]\ngc=\"auto\"\nplatform=\"windows-x64\"\n[profile.dev]\noptimize=\"fast-build\"\n[profile.release]\noptimize=\"speed\"",
+    "exit": 0,
+    "output": "ok.toml OK"
+  },
+  {
+    "id": "path",
+    "input": "[project]\nsource=\"../src\"",
+    "exit": 2,
+    "output": "path.toml byte 18 invalid source directory"
+  },
+  {
+    "id": "duplicate",
+    "input": "[targets]\n[targets]",
+    "exit": 2,
+    "output": "duplicate.toml byte 10 unknown or repeated table"
+  },
+  {
+    "id": "unknown",
+    "input": "[project]\nextra=\"x\"",
+    "exit": 2,
+    "output": "unknown.toml byte 10 unexpected or repeated project field"
+  },
+  {
+    "id": "cr",
+    "input": "[project]\nname=\"p\"\r",
+    "exit": 2,
+    "output": "cr.toml byte 18 expected CRLF"
+  },
+  {
+    "id": "combined",
+    "input": "a=\"x\"\r",
+    "exit": 2,
+    "output": "combined.toml byte 0 unexpected or repeated project field"
+  },
+  {
+    "id": "badkey",
+    "input": "\ufeff[project]\r\nName=\"bad\"",
+    "exit": 2,
+    "output": "badkey.toml byte 14 invalid bare key"
+  }
+]

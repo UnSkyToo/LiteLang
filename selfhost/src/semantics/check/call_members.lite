@@ -7,7 +7,8 @@ string CallStatic(World w, int file, ast.Node base, ast.Node prefix) {
     if (base.Kind != "Name") { return ""; }
     let n = prefix.Data;
     if (n == "Option" || n == "InsertResult" || n == "List" || n == "Set" ||
-        n == "Dictionary" || n == "string" || n == "byte" || n == "char") { return "builtin"; }
+        n == "Dictionary" || n == "string" || IntegerType(NumericName(n)) ||
+        n == "NumericError" || n == "char") { return "builtin"; }
     return "";
 }
 
@@ -143,6 +144,9 @@ CallSignature CallMethod(mut World w, CallContext ctx, ValueInfo value, ast.Node
     if (w.Kind(info.Def) == "type_parameter") {
         CallRejectTypes(mut w, ctx.Target, name);
         sig = CallConstrained(mut w, ctx, receiver, info.Def, name.Data);
+    } else if (name.Data == "EnumName" && MetadataDerived(w, info.Def)) {
+        CallRejectTypes(mut w, ctx.Target, name);
+        sig = MetadataMethod(mut w, ctx, receiver);
     } else if (info.Def >= 0) {
         let member = w.Member(info.Def, name.Data);
         if (w.Kind(member) != "method") {

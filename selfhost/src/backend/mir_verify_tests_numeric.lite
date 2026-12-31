@@ -1,0 +1,48 @@
+import semantics.check;
+
+// Fixtures deliberately bypass the lowerer. Equal LLVM widths do not make
+// signed/unsigned values interchangeable in the verified graph.
+void VTestNumeric(check.CoreInput w, AbiPlan abi, VFixture f, mut VTrials t) {
+    let zero = f.Put(MOp.Integer(0), 0, []);
+    let min = f.Put(MOp.Decimal("-9223372036854775808"), 10, []);
+    let max = f.Put(MOp.Decimal("18446744073709551615"), 11, []);
+    let word = f.Put(MOp.Decimal("4294967295"), 12, []);
+    let byteValue = f.Put(MOp.Integer(255), 13, []);
+    let x = MRead(f.P(10));
+    let y = MRead(f.P(11));
+    let n = MRead(f.P(0));
+    let good = f.Linear([zero, min, max, word, byteValue]);
+    t.Expect(w, abi, "wide-limits", good, "");
+    t.Expect(w, abi, "truncate-u64", f.Linear([zero, f.Put(MOp.Decimal("18446744073709551616"), 11, [])]),
+             "decimal literal");
+    foreach (let value in ["-0", "01", "9223372036854775808", "-9223372036854775809", "1e3", "+1"]) {
+        t.Expect(w, abi, "invalid-i64:" + value, f.Linear([zero, f.Put(MOp.Decimal(value), 10, [])]),
+                 "decimal literal");
+    }
+    t.Expect(w, abi, "reinterpret-comparison", f.Linear([zero, min, max, f.Put(MOp.Binary("<"), 2, [x, y])]),
+             "binary types");
+    t.Expect(w, abi, "shift-u32-count", f.Linear([zero, max, word,
+             f.Put(MOp.Binary(">>"), 11, [y, MRead(f.P(12))])]), "binary types");
+    t.Expect(w, abi, "promoted-bits", f.Linear([zero, byteValue,
+             f.Put(MOp.Binary("&"), 1, [MRead(f.P(13)), MRead(f.P(13))])]), "binary types");
+    t.Expect(w, abi, "unsigned-negation", f.Linear([zero, max, f.Put(MOp.Unary("-"), 11, [y])]), "unary types");
+    t.Expect(w, abi, "implicit-sign-change", f.Linear([zero, min, f.Put(MOp.Convert, 11, [x])]), "conversion types");
+    let widen = MOp.Invoke(MCallee.Builtin("ToI64"));
+    t.Expect(w, abi, "wrong-extension", f.Linear([zero, f.Put(widen, 11, [n])]), "numeric builtin signature");
+    let checked = MCallee.Builtin("CheckedAdd");
+    t.Expect(w, abi, "missing-overflow-edge", f.Linear([zero, f.Put(MOp.Invoke(checked), 1, [n, n])]),
+             "numeric builtin signature");
+    let call = MCall(checked, [n, n], f.P(1));
+    let attempt = MTry(call, f.P(14), f.B(1), f.B(2));
+    let start = f.Block(0, 0, 1, MTerm.TryCall(attempt));
+    let ok = f.Block(1, 1, 1, MTerm.Return(f.P(1)));
+    let fail = f.Block(2, 1, 1, MTerm.Return(f.P(0)));
+    let valid = f.Main with { Code = [zero], Blocks = [start, ok, fail] };
+    t.Expect(w, abi, "checked-edges", valid, "");
+    let wrong = attempt with { Error = f.P(4) };
+    t.Expect(w, abi, "wrong-overflow-slot", valid with {
+        Blocks = [start with { Term = MTerm.TryCall(wrong) }, ok, fail]
+    }, "numeric builtin signature");
+    let layout = abi.Get(f.P(11).Type);
+    t.Expect(w, VBadLayout(abi, layout with { Ll = "i32" }), "narrow-register", good, "physical representation");
+}

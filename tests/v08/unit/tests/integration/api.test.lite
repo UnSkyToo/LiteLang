@@ -1,0 +1,6 @@
+import std.test as testing;
+import data;
+
+test void Public(mut testing.Context t) {
+    t.Equal(42, data.Answer());
+}

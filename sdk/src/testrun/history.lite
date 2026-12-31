@@ -1,0 +1,118 @@
+import std.ascii;
+import std.path;
+import std.json;
+import protocol;
+import propertycheck;
+
+type History {
+    path.Path Dir;
+    string Text;
+    json.Value Report;
+    List<string> Args;
+    int Number;
+}
+
+History Load(path.Path root, string id, bool replay) throws Fault {
+    if (id.ByteLength < 34 || !Starts(id, "r-")) { throw Fault.Invalid("invalid run ID"); }
+    var i = 2;
+    while (i < 34) {
+        if (!ascii.IsHexDigit(id.ByteAt(i))) { throw Fault.Invalid("invalid run ID"); }
+        i += 1;
+    }
+    let run = id.SliceBytes(0, 34);
+    var number = 0;
+    if (replay) {
+        if (id.ByteLength <= 35 || id.ByteAt(34) != b'.') { throw Fault.Invalid("expected run.attempt"); }
+        number = Number(id.SliceBytes(35, id.ByteLength), 1, 2147483647)?;
+    } else if (id != run) { throw Fault.Invalid("invalid run ID"); }
+    let dir = Join(root, run)?;
+    if (!Exists(dir)?) { throw Fault.Invalid("history missing"); }
+    let text = Read(dir, "report.json")?;
+    if (Read(dir, "complete")? != Hash(text)? + "\n") { throw Fault.Invalid("report digest mismatch"); }
+    let report = json.Parse(text)?(Fault.Json);
+    let attempts = report.Get("attempts");
+    if (report.Get("schema").Text != "lite.test-run/1" || report.Get("runId").Text != run ||
+        report.Get("complete").Raw() != "true" || attempts.Kind != "array" ||
+        report.Get("attemptCount").AsInt()?(Fault.Json) != attempts.Count() || number > attempts.Count()) {
+        throw Fault.Invalid("incomplete history");
+    }
+    let raw = Read(dir, "args.json")?;
+    if (Hash(raw)? != report.Get("argsHash").Text) { throw Fault.Invalid("arguments changed"); }
+    let args = json.Parse(raw)?(Fault.Json);
+    if (args.Kind != "array") { throw Fault.Invalid("invalid historical arguments"); }
+    var list = ListBuilder<string>();
+    i = 0;
+    while (i < args.Count()) {
+        list.Add(args.At(i).AsString()?(Fault.Json));
+        i += 1;
+    }
+    return History(dir, text, report, List<string>.From(move list), number);
+}
+
+type Original {
+    Work Work;
+    protocol.TestResult Result;
+    propertycheck.Result Property;
+}
+
+string CheckedFile(History h, string file, string digest) throws Fault {
+    let raw = Read(h.Dir, file)?;
+    if (Hash(raw)? != digest) { throw Fault.Invalid($"changed historical file {file}"); }
+    return raw;
+}
+
+Original CheckReplay(History h, Build b, List<protocol.TestCase> rows) throws Fault {
+    let entry = h.Report.Get("attempts").At(h.Number - 1);
+    let name = $"{h.Number}";
+    let raw = CheckedFile(h, name + ".result.json", entry.Get("resultHash").Text)?;
+    if (raw != entry.Get("result").Raw() + "\n") { throw Fault.Invalid("historical result mismatch"); }
+    let result = protocol.ReadTestResult(json.Parse(raw)?(Fault.Json))?(Fault.Json);
+    let evidence = CheckedFile(h, name + ".replay.json", entry.Get("replay").Text)?;
+    let manifest = protocol.ReadReplayManifest(json.Parse(evidence)?(Fault.Json))?(Fault.Json);
+    if (result.RunId != h.Report.Get("runId").Text || result.AttemptId != h.Number ||
+        result.Id != manifest.Id || result.Status == "passed" || result.Status == "not_run" ||
+        !result.Reclaimed || manifest.Sample != entry.Get("sample").AsInt()?(Fault.Json) ||
+        result.Stdout != name + ".stdout" || result.Stderr != name + ".stderr" ||
+        Digest(Join(h.Dir, result.Stdout)?)? != entry.Get("stdoutHash").Text ||
+        Digest(Join(h.Dir, result.Stderr)?)? != entry.Get("stderrHash").Text) {
+        throw Fault.Invalid("invalid failure evidence");
+    }
+    let old = CheckedFile(h, "plan.json", h.Report.Get("planHash").Text)?;
+    let plan = protocol.ReadTestPlan(json.Parse(old)?(Fault.Json))?(Fault.Json);
+    let previous = b.S with { Dir = h.Dir };
+    let build = Verify(previous, plan, 0i64)?;
+    if (Digest(Join(Join(h.Dir, "build")?, "build.json")?)? != h.Report.Get("buildHash").Text ||
+        build.Registry != b.Registry || build.Inputs != b.Inputs || build.Toolchain != b.Toolchain ||
+        build.Program != b.Program || b.Registry != h.Report.Get("registry").Text ||
+        b.Program != h.Report.Get("program").Text || b.Toolchain != h.Report.Get("toolchain").Text ||
+        b.Inputs != h.Report.Get("inputs").Text) { throw Fault.Invalid("replay identity mismatch"); }
+    foreach (let row in rows) {
+        if (row.Id != result.Id) { continue; }
+        var tape = "";
+        var prop = propertycheck.Read("");
+        if (row.Kind == "property") {
+            prop = propertycheck.Read(CheckedFile(h, name + ".property", entry.Get("propertyHash").Text)?);
+            if (!prop.Valid) { throw Fault.Invalid("missing original sample"); }
+            tape = prop.Tape;
+        }
+        let work = Work(row, manifest.Sample, tape, "replay", h.Number);
+        let current = protocol.WriteReplayManifest(Manifest(b, work, tape), 1048576)?(Fault.Json);
+        if (current != evidence) { throw Fault.Invalid("replay manifest mismatch"); }
+        return Original(work, result, prop);
+    }
+    throw Fault.Invalid("test absent from current selection");
+}
+
+void Replay(mut Journal log, Build b, Original original) throws Fault {
+    let o = Attempt(mut log, b, original.Work)?;
+    let expected = original.Result;
+    let r = o.Result;
+    if (r.Status != expected.Status || r.Stage != expected.Stage || r.Exit != expected.ExitCode ||
+        r.Truncated != expected.Truncated || !o.Clean || !r.Reaped ||
+        (o.Work.Row.Kind == "property" && (!o.Property.Valid ||
+            o.Property.Tape != original.Property.Tape || o.Property.Signature != original.Property.Signature))) {
+        log.Unstable = true;
+        log.Blocked += 1;
+        log.Stop = "replay_diverged";
+    }
+}

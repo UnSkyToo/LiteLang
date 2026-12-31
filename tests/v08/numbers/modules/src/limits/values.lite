@@ -1,0 +1,2 @@
+const u64 Private = 1u64 << 63;
+pub const u64 Exported = Private + 42u64;

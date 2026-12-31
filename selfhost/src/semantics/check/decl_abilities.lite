@@ -16,8 +16,8 @@ bool DeclStructural(mut World w, Ty actual, bool key, int depth,
             }
             return true;
         }
-        return name == "int" || name == "bool" || name == "byte" || name == "char" ||
-               name == "string" || (!key && (name == "ByteError" || name == "ScalarError"));
+        return IntegerType(name) || name == "bool" || name == "char" ||
+               name == "string" || (!key && (name == "NumericError" || name == "ByteError" || name == "ScalarError"));
     }
     let d = w.Get(info.Def);
     let kind = w.Kind(info.Def);

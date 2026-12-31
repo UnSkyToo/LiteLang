@@ -222,7 +222,7 @@ Payload Module(workspace.Snapshot snap, check.World w, string module, bool expor
     var fields = $"\"ok\":true,\"module\":{Q(module)},{Status(snap, w, summary)}";
     if (paths.Count == 1) {
         fields = $"{fields},\"file\":{Q(paths[0])}";
-        if (paths[0] == module) { fields = $"{fields},\"stdlib_version\":\"0.7.0\""; }
+        if (paths[0] == module) { fields = $"{fields},\"stdlib_version\":\"0.8.0\""; }
     }
     var imports = ListBuilder<string>();
     var i = 0;

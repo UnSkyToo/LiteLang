@@ -1,0 +1,106 @@
+import std.env;
+import std.fs;
+import std.path;
+import std.process;
+import std.time;
+import std.statistics;
+import std.json;
+
+pub enum Error {
+    Invalid(string),
+    Path(path.PathError),
+    Read(fs.FsError),
+    Write(fs.WriteError),
+    Temp(fs.TempError),
+    Env(env.EnvError),
+    Process(process.ProcessError),
+    Json(json.Error),
+    Clock(time.Error),
+    Stats(statistics.Error),
+    Number(NumericError)
+}
+
+string Describe(Error e) {
+    return match (e) {
+        Error.Invalid(message) => message,
+        Error.Path(_) => "invalid path or run id",
+        Error.Read(_) => "cannot read benchmark evidence",
+        Error.Write(_) => "cannot publish benchmark evidence",
+        Error.Temp(_) => "cannot create run directory",
+        Error.Env(_) => "environment unavailable",
+        Error.Process(p) => match (p) {
+            process.ProcessError.Failed(f) => $"process stage {f.Stage}, system {f.Code}"
+        },
+        Error.Json(j) => match (j) {
+            json.Error.Invalid(issue) => $"protocol {issue.Code} at {issue.Path}"
+        },
+        Error.Clock(_) => "clock failure",
+        Error.Number(_) => "invalid or overflowing measurement",
+        Error.Stats(_) => "statistics unavailable"
+    };
+}
+
+path.Path Join(path.Path root, string leaf) throws Error {
+    return path.Join(root, leaf)?(Error.Path);
+}
+
+path.Path Parent(path.Path file) throws Error {
+    if (let dir = path.Parent(file)) { return dir; }
+    throw Error.Invalid("missing parent directory");
+}
+
+string Read(path.Path root, string name) throws Error {
+    return fs.ReadUtf8(Join(root, name)?, 16777216)?(Error.Read);
+}
+
+void Save(path.Path root, string name, string text) throws Error {
+    fs.WriteUtf8(Join(root, name)?, text, fs.WriteMode.CreateNew)?(Error.Write);
+}
+
+json.Value Document(string text) throws Error {
+    return json.Parse(text)?(Error.Json);
+}
+
+type Session {
+    path.Path Home;
+    path.Path Dir;
+    time.Instant Start;
+    string Windows;
+
+    int Remaining() throws Error {
+        let elapsed = this.Start.Elapsed()?(Error.Clock);
+        let ms = elapsed.TimeoutMilliseconds()?(Error.Clock);
+        if (ms >= 1800000) { throw Error.Invalid("round timeout"); }
+        if (ms > 1770000) { return 1800000 - ms; }
+        return 30000;
+    }
+
+    json.Value Invoke(path.Path exe, List<string> args, string label, bool build) throws Error {
+        let cwd = Join(this.Dir, label)?;
+        fs.EnsureDirectory(cwd)?(Error.Write);
+        let local = path.ToString(cwd);
+        var mode = process.Environment.Explicit;
+        var variables = List<process.Variable>();
+        if (build) { mode = process.Environment.Inherit; }
+        else {
+            variables = [process.Variable("SystemRoot", this.Windows),
+                process.Variable("TEMP", local), process.Variable("TMP", local)];
+        }
+        let spec = process.RunSpec(exe, args, cwd, mode, variables, List<byte>(),
+            1048576, 1048576, this.Remaining()?);
+        let result = process.Run(spec)?(Error.Process);
+        let out = result.Stdout.Bytes;
+        let err = result.Stderr.Bytes;
+        fs.WriteBytes(Join(cwd, "stdout")?, out[0..out.Count], fs.WriteMode.CreateNew)?(Error.Write);
+        fs.WriteBytes(Join(cwd, "stderr")?, err[0..err.Count], fs.WriteMode.CreateNew)?(Error.Write);
+        let status = match (result.Termination) {
+            process.Termination.Exited(code) => $"{code}",
+            process.Termination.TimedOut => "timeout"
+        };
+        Save(cwd, "status", $"{status} {result.Stdout.Total} {result.Stderr.Total}\n")?;
+        if (status != "0" || result.Stdout.Truncated || result.Stderr.Truncated || err.Count != 0) {
+            throw Error.Invalid($"{label}: exit {status}, stderr or output limit");
+        }
+        return json.ParseBytes(out[0..out.Count], json.DefaultLimits())?(Error.Json);
+    }
+}
